@@ -4,7 +4,7 @@
 
 ## Reproducible evidence
 
-[GitHub Actions workflow run #43706296868](https://github.com/blondahouse/missLea/actions/runs/43706296868) succeeded on revision `82e435c3108ec74098b8ddd62296351d9ac2eee8`. Ubuntu `apt` supplied **restic 0.16.4** (this is the tested version, not the newest upstream release).
+[GitHub Actions workflow run #43706296868](https://github.com/misslea931/missLea/actions/runs/43706296868) succeeded on revision `82e435c3108ec74098b8ddd62296351d9ac2eee8`. Ubuntu `apt` supplied **restic 0.16.4** (this is the tested version, not the newest upstream release).
 
 Test passed:
 - SQLite coherent snapshot of original evidence/provenance, decision, unresolved obligation and a revoked grant.

@@ -1,6 +1,6 @@
 # STO-003 — Restricted remote services and clean-runner recovery: results
 
-**Date:** 2026-11-15 · **Evidence:** [GitHub Actions run #43716887347](https://github.com/blondahouse/missLea/actions/runs/43716887347), revision `6ac4fa1372c5188d9bbe5ca522e931ad73648c20`. Both jobs **PASS**. [Predeclared protocol](remote-recovery-protocol.md).
+**Date:** 2026-11-15 · **Evidence:** [GitHub Actions run #43716887347](https://github.com/misslea931/missLea/actions/runs/43716887347), revision `6ac4fa1372c5188d9bbe5ca522e931ad73648c20`. Both jobs **PASS**. [Predeclared protocol](remote-recovery-protocol.md).
 
 **Decision:** remote-protocol recovery mechanics demonstrated in an **ephemeral, non-production, same-platform laboratory**. Actual independent storage provider selection **DEFERRED**. Neither production storage nor root-key custody was provisioned.
 
@@ -12,7 +12,7 @@
 4. Only the encrypted repository directories and a **synthetic checksum manifest** were packed into a 1-day GitHub Actions artifact. No primary database, cleartext source, SSH private key or original running services were exported.
 5. A **new GitHub-hosted runner** downloaded and reconstructed the repositories. It checked both formats and restored the original records and attachment **bit-for-bit** into quarantine from each tool. After making the REST copy inaccessible, it recovered using Borg. After making the Borg copy inaccessible, it recovered using restic. Every recovery left authority **inactive**.
 
-The first CI attempt failed because a completely fresh Ubuntu environment lacked `/run/sshd`; [the fix](https://github.com/blondahouse/missLea/pull/22) created that standard OpenSSH runtime directory. That was a **test-environment initialization defect**, not a repository corruption or backup engine failure.
+The first CI attempt failed because a completely fresh Ubuntu environment lacked `/run/sshd`; [the fix](https://github.com/misslea931/missLea/pull/22) created that standard OpenSSH runtime directory. That was a **test-environment initialization defect**, not a repository corruption or backup engine failure.
 
 ## Gate status — strict claims
 

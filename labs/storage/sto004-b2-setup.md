@@ -19,7 +19,7 @@ The permanent Credential Broker from Security Lab has **not** been implemented o
 
 After this PR is merged:
 
-1. Go to `blondahouse/missLea → Settings → Environments → New environment`. Name **`sto004-b2`**.
+1. Go to `misslea931/missLea → Settings → Environments → New environment`. Name **`sto004-b2`**.
 2. Restrict **Deployment branches and tags** to **Selected branches and tags → `main`**. Configure **Required reviewers** with the repository owner; keep `Prevent self-review` **off** if only that account will manually trigger and approve the trial.
 3. Under **Environment secrets** (NOT repository variables or code), save:
    - `STO004_B2_KEY_ID` — Backblaze B2 `keyID` / S3 access key ID.

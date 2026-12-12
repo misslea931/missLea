@@ -4,7 +4,7 @@
 
 ## Verified real run
 
-- [GitHub Actions run #43772924787](https://github.com/blondahouse/missLea/actions/runs/43772924787), manually launched on `main` at commit `bb94d01d6ca1dbf32191e9fd4ce1bd2d671a9998`.
+- [GitHub Actions run #43772924787](https://github.com/misslea931/missLea/actions/runs/43772924787), manually launched on `main` at commit `bb94d01d6ca1dbf32191e9fd4ce1bd2d671a9998`.
 - Workflow `STO-005 Google Drive second-provider trial (MANUAL ONLY)`: `completed / success`.
 - **`upload-drive`** passed. A temporary GitHub-hosted runner generated a consistent SQLite fixture (4 original synthetic records and an attachment), encrypted it using real restic, packed only the encrypted repository, verified the local archive, and uploaded the compressed repository directly through the official Google Drive API using the `drive.file` OAuth scope to the **separate Miss Lea Google account**.
 - **`clean-runner-drive-recovery`** passed on a different runner with **no Backblaze access** and no original SQLite database. The runner retrieved the Google Drive file, checked its SHA-256, unpacked it under path/size restrictions, ran `restic check --read-data`, and restored the original snapshot into quarantine.

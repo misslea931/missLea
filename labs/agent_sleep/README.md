@@ -47,7 +47,7 @@ Sources:
 
 This research is **not deployed** just because CI passes. Only anonymous synthetic records are used. Do not modify the existing `late-glade-5dde` Worker or real TinyFund resources. The two clouds are independent at runtime; GitHub is only a source-code host for Cloudflare's one-time deployment.
 
-1. Under Cloudflare Workers Free, create a **new** Worker linked to GitHub repository `blondahouse/missLea`; name it `misslea-anonymous-sleep-lab` and set **Root directory** to `labs/agent_sleep`. Use `npx wrangler deploy`, the committed `wrangler.toml`, and SQLite-backed Durable Objects; disable preview builds. Cloudflare's integrated build system can create its own deployment token without storing it in this repo.
+1. Under Cloudflare Workers Free, create a **new** Worker linked to GitHub repository `misslea931/missLea`; name it `misslea-anonymous-sleep-lab` and set **Root directory** to `labs/agent_sleep`. Use `npx wrangler deploy`, the committed `wrangler.toml`, and SQLite-backed Durable Objects; disable preview builds. Cloudflare's integrated build system can create its own deployment token without storing it in this repo.
 2. In Worker Settings → Variables and Secrets, add `LAB_ADMIN_TOKEN` as a random 32+-character **Secret** (distinct from all other tokens), `EXECUTOR_TOKEN` as a **Secret** (same value as the external compute provider's `LAB_EXECUTOR_TOKEN`), and `EXECUTOR_URL` as the chosen executor's HTTPS URL (ordinary variable, since URLs are not confidential).
 3. Open `https://<NEW-WORKER>.workers.dev/control` in a phone browser. Enter only the lab-specific admin token, then select **Start two wakes**. The page sends it through a same-origin HTTPS Authorization header and clears the field; it does not save it locally, add it to URLs, or call any third-party script.
 4. Select **Check status**. Only real Cloudflare alarms can produce `{"role":"wake_dispatcher","status":"completed","wakes":2,"completed":true}`. No GitHub runner participates in the actual wake/compute cycle. The authorized `/status` endpoint gives full synthetic events; public `/health` gives sanitized state.
@@ -55,7 +55,7 @@ This research is **not deployed** just because CI passes. Only anonymous synthet
 
 ## Optional disposable Deno alternative (sunsets April 2027)
 
-The experimental `executor.mjs` can also run on the **new** Deno Deploy Free (https://console.deno.com) as a second provider, but is **not preferred** for the first persistent assembly because Deno Deploy is being shut down. If used temporarily: create a Free app linked to `blondahouse/missLea`, App directory `labs/agent_sleep`, with the committed `deno.json`; configure Production Secret `LAB_EXECUTOR_TOKEN`, and set Cloudflare `EXECUTOR_URL` to the deployed HTTPS URL. No paid features or card.
+The experimental `executor.mjs` can also run on the **new** Deno Deploy Free (https://console.deno.com) as a second provider, but is **not preferred** for the first persistent assembly because Deno Deploy is being shut down. If used temporarily: create a Free app linked to `misslea931/missLea`, App directory `labs/agent_sleep`, with the committed `deno.json`; configure Production Secret `LAB_EXECUTOR_TOKEN`, and set Cloudflare `EXECUTOR_URL` to the deployed HTTPS URL. No paid features or card.
 
 **Not done by repository changes:** provider login, new isolated account/project creation, connecting GitHub to Cloudflare, configuring secrets, actual live invocation, and cleanup. These require authorized access to the provider dashboards.
 

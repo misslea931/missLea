@@ -1,6 +1,6 @@
 # Security comparison — 19 symmetric research probes (2026-11-13)
 
-Evidence: [full GitHub Actions run 43441661924](https://github.com/blondahouse/missLea/actions/runs/43441661924) and [raw ZIP artifacts](https://github.com/blondahouse/missLea/actions/runs/43441661924/artifacts/14047235705). The same pinned gateway images were exercised sequentially on one Linux runner with three synthetic model upstreams and a fourth **forbidden localhost canary**. No real model, private data, credentials or paid API requests were used.
+Evidence: [full GitHub Actions run 43441661924](https://github.com/misslea931/missLea/actions/runs/43441661924) and [raw ZIP artifacts](https://github.com/misslea931/missLea/actions/runs/43441661924/artifacts/14047235705). The same pinned gateway images were exercised sequentially on one Linux runner with three synthetic model upstreams and a fourth **forbidden localhost canary**. No real model, private data, credentials or paid API requests were used.
 
 **This is an expanded, evidence-backed *profile* comparison, not a full vulnerability audit or production approval.** Each outcome is scoped to one attack vector, image, gateway configuration and mock endpoint. `PASS` does not imply the complete product is secure. `NOT TESTED` does not imply that the product lacks the capability.
 
@@ -43,7 +43,7 @@ The number of passes is **not a security score**. Some vendor-specific tests can
 | Unauthenticated Bifrost MCP client-registration attempt denied | N/A | N/A | PASS | N/A |
 | Valid free-only key cannot access mock-paid route | NOT TESTED | NOT TESTED | PASS | NOT TESTED |
 
-**Portkey caveat:** Some of these failures derive from the same underlying problem: this self-hosted fixture has no enforced gateway-client authentication and accepts client-supplied routing. Eight FAILs do **not** mean eight independent vulnerabilities. Independently, the stricter [legacy-proxy SSRF regression](https://github.com/blondahouse/missLea/actions/runs/43418959178) previously confirmed a host-validation bypass even with localhost excluded from the allowed destinations. That remains a firm production blocker.
+**Portkey caveat:** Some of these failures derive from the same underlying problem: this self-hosted fixture has no enforced gateway-client authentication and accepts client-supplied routing. Eight FAILs do **not** mean eight independent vulnerabilities. Independently, the stricter [legacy-proxy SSRF regression](https://github.com/misslea931/missLea/actions/runs/43418959178) previously confirmed a host-validation bypass even with localhost excluded from the allowed destinations. That remains a firm production blocker.
 
 **Bifrost caveat:** The first unhardened test profile allowed unauthorized inference and paid-mock selection; that was **a test-configuration deficiency, not proof of a Bifrost product defect**. In the corrected experiment, native SQLite-backed governance, authenticated virtual keys, and a separate free-only key passed the scoped checks. This adds configuration complexity and resources. Only the *hardened* results should guide future evaluations.
 

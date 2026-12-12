@@ -4,7 +4,7 @@
 
 ## Primary reproducible evidence
 
-- [GitHub Actions workflow #43775893336](https://github.com/blondahouse/missLea/actions/runs/43775893336): `completed / success` on `main`, SHA `606b7c099a1b68d32b4f68af9739f5bc043effc3`.
+- [GitHub Actions workflow #43775893336](https://github.com/misslea931/missLea/actions/runs/43775893336): `completed / success` on `main`, SHA `606b7c099a1b68d32b4f68af9739f5bc043effc3`.
 - `build-one-generation` — **PASS**: one application-consistent synthetic SQLite snapshot encrypted with restic once, packed once into the common synthetic artifact, with one original SHA-256 manifest.
 - `upload-drive` — **PASS**: that same artifact uploaded using the pre-existing separate Google `drive.file` OAuth environment `sto005-drive`.
 - `upload-b2` — **PASS**: that same artifact uploaded via the real Backblaze B2 S3-compatible API with the pre-existing bucket-scoped environment `sto004-b2` and pinned boto3 client.
@@ -37,7 +37,7 @@ This is evidence for **byte-for-byte identity of the encrypted archive from both
 
 ## Earlier failure and resolution
 
-Initial [run #43774602100](https://github.com/blondahouse/missLea/actions/runs/43774602100) failed at the **Ubuntu system package installation** stage (`awscli` absent), before it contacted B2; Drive had already accepted the same synthetic artifact, recoveries were skipped. The fix [PR #28](https://github.com/blondahouse/missLea/pull/28) replaced the unavailable system tool with pinned `boto3==1.44.3`, limited secret exposure to the actual S3 steps, and added offline SDK round-trip and corruption tests. All CI passed before this successful *new* manual run.
+Initial [run #43774602100](https://github.com/misslea931/missLea/actions/runs/43774602100) failed at the **Ubuntu system package installation** stage (`awscli` absent), before it contacted B2; Drive had already accepted the same synthetic artifact, recoveries were skipped. The fix [PR #28](https://github.com/misslea931/missLea/pull/28) replaced the unavailable system tool with pinned `boto3==1.44.3`, limited secret exposure to the actual S3 steps, and added offline SDK round-trip and corruption tests. All CI passed before this successful *new* manual run.
 
 ## Retention and credential retirement
 
