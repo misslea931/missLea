@@ -17,4 +17,4 @@ This is a **targeted public-advisory inventory**, not a vulnerability scan, SBOM
 4. Never ship a real API key into GitHub Actions or this public repository. Real provider access, hard financial spending caps and production hardening require isolated private trials.
 5. Dependency updates or new advisories should trigger a fresh security and functional matrix; the agent should not silently roll out a different digest.
 
-Run evidence: `reports/<candidate>-version.txt`, `reports/<candidate>-image.txt`, `reports/<candidate>-security.json`, `reports/fair-comparison.json` from the [Fair Comparison GitHub Actions workflow](https://github.com/blondahouse/missLea/actions/workflows/llm-router-lab.yml).
+Run evidence: `reports/<candidate>-version.txt`, `reports/<candidate>-image.txt`, `reports/<candidate>-security.json`, `reports/fair-comparison.json` from the [Fair Comparison GitHub Actions workflow](https://github.com/misslea931/missLea/actions/workflows/llm-router-lab.yml).

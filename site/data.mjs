@@ -2,7 +2,7 @@ export const metadata={
   "version": "1.0",
   "asOf": "2026-11-18",
   "description": "Observed source and provider evidence, not a live-system dashboard. All architecture data is public-safe.",
-  "repo": "blondahouse/missLea",
+  "repo": "misslea931/missLea",
   "operator": "blondahouse/misslea-operator"
 };
 
@@ -80,7 +80,7 @@ export const nodes=[
       "Authority",
       "Recovery"
     ],
-    "source": "https://github.com/blondahouse/missLea/blob/main/docs/digital-independence.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/digital-independence.md"
   },
   {
     "id": "git-private",
@@ -161,7 +161,7 @@ export const nodes=[
       "Account Tokens",
       "Provision"
     ],
-    "source": "https://github.com/blondahouse/missLea/tree/main/labs/operator_control"
+    "source": "https://github.com/misslea931/missLea/tree/main/labs/operator_control"
   },
   {
     "id": "email",
@@ -177,7 +177,7 @@ export const nodes=[
       "Gmail API",
       "Registration"
     ],
-    "source": "https://github.com/blondahouse/missLea/blob/main/docs/digital-independence.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/digital-independence.md"
   },
   {
     "id": "registry",
@@ -193,7 +193,7 @@ export const nodes=[
       "Grants",
       "Audit"
     ],
-    "source": "https://github.com/blondahouse/missLea/tree/main/labs/identity"
+    "source": "https://github.com/misslea931/missLea/tree/main/labs/identity"
   },
   {
     "id": "broker",
@@ -209,7 +209,7 @@ export const nodes=[
       "Auditing",
       "Provider APIs"
     ],
-    "source": "https://github.com/blondahouse/missLea/tree/main/labs/operator_control"
+    "source": "https://github.com/misslea931/missLea/tree/main/labs/operator_control"
   },
   {
     "id": "worker",
@@ -225,7 +225,7 @@ export const nodes=[
       "Free",
       "10ms CPU"
     ],
-    "source": "https://github.com/blondahouse/missLea/tree/main/labs/cloudflare_agent"
+    "source": "https://github.com/misslea931/missLea/tree/main/labs/cloudflare_agent"
   },
   {
     "id": "agent-sdk",
@@ -241,7 +241,7 @@ export const nodes=[
       "Session",
       "Tools"
     ],
-    "source": "https://github.com/blondahouse/missLea/tree/main/labs/cloudflare_agent/src"
+    "source": "https://github.com/misslea931/missLea/tree/main/labs/cloudflare_agent/src"
   },
   {
     "id": "alarms",
@@ -257,7 +257,7 @@ export const nodes=[
       "Wake",
       "Sleep"
     ],
-    "source": "https://github.com/blondahouse/missLea/tree/main/labs/cloudflare_agent"
+    "source": "https://github.com/misslea931/missLea/tree/main/labs/cloudflare_agent"
   },
   {
     "id": "state",
@@ -273,7 +273,7 @@ export const nodes=[
       "Events",
       "Single writer"
     ],
-    "source": "https://github.com/blondahouse/missLea/blob/main/labs/cloudflare_agent/README.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/labs/cloudflare_agent/README.md"
   },
   {
     "id": "tools",
@@ -289,7 +289,7 @@ export const nodes=[
       "Allowlist",
       "38"
     ],
-    "source": "https://github.com/blondahouse/missLea/tree/main/labs/cloudflare_agent/src"
+    "source": "https://github.com/misslea931/missLea/tree/main/labs/cloudflare_agent/src"
   },
   {
     "id": "telegram",
@@ -305,7 +305,7 @@ export const nodes=[
       "Webhook",
       "Initiative"
     ],
-    "source": "https://github.com/blondahouse/missLea/blob/main/docs/architecture-principles.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/architecture-principles.md"
   },
   {
     "id": "quota",
@@ -321,7 +321,7 @@ export const nodes=[
       "Stop",
       "Metering"
     ],
-    "source": "https://github.com/blondahouse/missLea/blob/main/labs/cloudflare_agent/README.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/labs/cloudflare_agent/README.md"
   },
   {
     "id": "observability",
@@ -337,7 +337,7 @@ export const nodes=[
       "Errors",
       "Health"
     ],
-    "source": "https://github.com/blondahouse/missLea/blob/main/labs/cloudflare_agent/README.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/labs/cloudflare_agent/README.md"
   },
   {
     "id": "workers-ai",
@@ -353,7 +353,7 @@ export const nodes=[
       "Gemma",
       "Neurons"
     ],
-    "source": "https://github.com/blondahouse/missLea/blob/main/labs/cloudflare_agent/README.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/labs/cloudflare_agent/README.md"
   },
   {
     "id": "llm-router",
@@ -369,7 +369,7 @@ export const nodes=[
       "Fallback",
       "Free models"
     ],
-    "source": "https://github.com/blondahouse/missLea/blob/main/docs/router-decision-record.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/router-decision-record.md"
   },
   {
     "id": "memory",
@@ -385,7 +385,7 @@ export const nodes=[
       "Retrieval",
       "Consolidation"
     ],
-    "source": "https://github.com/blondahouse/missLea/blob/main/docs/memory-concept.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/memory-concept.md"
   },
   {
     "id": "memory-manager",
@@ -397,7 +397,7 @@ export const nodes=[
     "subtitle": "Stable subjective memory API",
     "detail": "The deployed Worker calls the project's own replaceable Memory Manager: remember, read, recall, revise and reinterpret over a restricted D1 port. It is a module, not a separate service; full decay and eviction are future work.",
     "tags": ["Remember", "Recall", "Revise", "Reinterpret"],
-    "source": "https://github.com/blondahouse/missLea/blob/main/labs/living_memory/README.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/labs/living_memory/README.md"
   },
   {
     "id": "d1",
@@ -409,7 +409,7 @@ export const nodes=[
     "subtitle": "Persistent indexed synthetic memories",
     "detail": "One existing dedicated D1 database stores subjective synthetic records for the integrated Cloudflare Core. The latest safe status confirmed two writes and subsequent D1-backed context. No independent replica, complete cost audit or historical rollback tool is deployed.",
     "tags": ["D1", "FTS5", "Persistence"],
-    "source": "https://github.com/blondahouse/missLea/blob/main/labs/cloudflare_agent/CORE_MEMORY_INTEGRATION.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/labs/cloudflare_agent/CORE_MEMORY_INTEGRATION.md"
   },
   {
     "id": "edge",
@@ -425,7 +425,7 @@ export const nodes=[
       "Edge",
       "Serverless"
     ],
-    "source": "https://github.com/blondahouse/missLea/tree/main/labs/agent_sleep"
+    "source": "https://github.com/misslea931/missLea/tree/main/labs/agent_sleep"
   },
   {
     "id": "services",
@@ -441,7 +441,7 @@ export const nodes=[
       "Container",
       "Scale-to-zero"
     ],
-    "source": "https://github.com/blondahouse/missLea/tree/main/labs/compute"
+    "source": "https://github.com/misslea931/missLea/tree/main/labs/compute"
   },
   {
     "id": "jobs",
@@ -457,7 +457,7 @@ export const nodes=[
       "Container",
       "Logging"
     ],
-    "source": "https://github.com/blondahouse/missLea/blob/main/labs/compute/README.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/labs/compute/README.md"
   },
   {
     "id": "sandbox",
@@ -473,7 +473,7 @@ export const nodes=[
       "Code exec",
       "Cleanup"
     ],
-    "source": "https://github.com/blondahouse/missLea/blob/main/labs/compute/README.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/labs/compute/README.md"
   },
   {
     "id": "vm",
@@ -489,7 +489,7 @@ export const nodes=[
       "ARM",
       "Fallback"
     ],
-    "source": "https://github.com/blondahouse/missLea/blob/main/labs/compute/README.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/labs/compute/README.md"
   },
   {
     "id": "hybrid",
@@ -505,7 +505,7 @@ export const nodes=[
       "External compute",
       "Fallback"
     ],
-    "source": "https://github.com/blondahouse/missLea/tree/main/labs/agent_sleep"
+    "source": "https://github.com/misslea931/missLea/tree/main/labs/agent_sleep"
   },
   {
     "id": "snapshot",
@@ -521,7 +521,7 @@ export const nodes=[
       "SHA-256",
       "Quarantine"
     ],
-    "source": "https://github.com/blondahouse/missLea/blob/main/labs/storage/README.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/labs/storage/README.md"
   },
   {
     "id": "restic",
@@ -537,7 +537,7 @@ export const nodes=[
       "Archive",
       "Integrity"
     ],
-    "source": "https://github.com/blondahouse/missLea/blob/main/labs/storage/sto006-dual-provider-results-2026-11-16.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/labs/storage/sto006-dual-provider-results-2026-11-16.md"
   },
   {
     "id": "b2",
@@ -553,7 +553,7 @@ export const nodes=[
       "Remote replica",
       "STO-006"
     ],
-    "source": "https://github.com/blondahouse/missLea/blob/main/labs/storage/sto006-dual-provider-results-2026-11-16.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/labs/storage/sto006-dual-provider-results-2026-11-16.md"
   },
   {
     "id": "drive",
@@ -569,7 +569,7 @@ export const nodes=[
       "OAuth",
       "STO-006"
     ],
-    "source": "https://github.com/blondahouse/missLea/blob/main/labs/storage/sto006-dual-provider-results-2026-11-16.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/labs/storage/sto006-dual-provider-results-2026-11-16.md"
   },
   {
     "id": "restore",
@@ -585,7 +585,7 @@ export const nodes=[
       "Quarantine",
       "No authority"
     ],
-    "source": "https://github.com/blondahouse/missLea/blob/main/labs/storage/sto006-dual-provider-results-2026-11-16.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/labs/storage/sto006-dual-provider-results-2026-11-16.md"
   },
   {
     "id": "keyrecovery",
@@ -601,7 +601,7 @@ export const nodes=[
       "Unseal",
       "Failover"
     ],
-    "source": "https://github.com/blondahouse/missLea/blob/main/docs/architecture-principles.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/architecture-principles.md"
   },
   {
     "id": "kv",
@@ -617,7 +617,7 @@ export const nodes=[
       "Eventual consistency",
       "R2"
     ],
-    "source": "https://github.com/blondahouse/missLea/blob/main/labs/cloudflare_agent/README.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/labs/cloudflare_agent/README.md"
   },
   {
     "id": "portability",
@@ -633,7 +633,7 @@ export const nodes=[
       "Identity",
       "Restore"
     ],
-    "source": "https://github.com/blondahouse/missLea/blob/main/docs/digital-independence.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/digital-independence.md"
   }
 ];
 

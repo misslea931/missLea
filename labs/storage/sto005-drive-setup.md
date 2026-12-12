@@ -38,7 +38,7 @@ Visit [Google OAuth 2.0 Playground](https://developers.google.com/oauthplaygroun
 
 ### 3. Protect the GitHub secrets
 
-Create a **separate** GitHub environment at `blondahouse/missLea → Settings → Environments` named `sto005-drive`. As with B2, select **only `main`** for deployment; enable **Required reviewers** with the founder account, **Prevent self-review off** for this manual trial, and **Admin bypass off**. Save rules.
+Create a **separate** GitHub environment at `misslea931/missLea → Settings → Environments` named `sto005-drive`. As with B2, select **only `main`** for deployment; enable **Required reviewers** with the founder account, **Prevent self-review off** for this manual trial, and **Admin bypass off**. Save rules.
 
 Under this environment's **Environment secrets** (never repository variables), add exactly:
 
@@ -52,7 +52,7 @@ Do **not** reuse `sto004-b2` environment or paste its B2 keys here. The Google O
 
 ### 4. Manual launch after the PR is merged
 
-Go to [STO-005 workflow](https://github.com/blondahouse/missLea/actions/workflows/storage-sto005-real-drive.yml) → **Run workflow**, choose **main**, approve both environment deployments if requested. Expected two green jobs: `upload-drive` and `clean-runner-drive-recovery`.
+Go to [STO-005 workflow](https://github.com/misslea931/missLea/actions/workflows/storage-sto005-real-drive.yml) → **Run workflow**, choose **main**, approve both environment deployments if requested. Expected two green jobs: `upload-drive` and `clean-runner-drive-recovery`.
 
 Success writes a small encrypted **synthetic-only** file named `misslea-sto005-synthetic-<run-id>.tar.gz` to the **root of Miss Lea's Google Drive**, visible in its web UI. There is **no automatic deletion** of unrelated files. This file remains available until we decide and verify remote cleanup. The SHA manifest GitHub artifact expires after **one day**.
 

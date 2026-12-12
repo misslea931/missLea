@@ -38,7 +38,7 @@ If several candidates satisfy G1–G4 on equivalent hardened profiles, choose th
 | **LiteLLM** (without PostgreSQL key governance) | 6/6 | **UNKNOWN** in tested profile | 14 PASS / 0 FAIL / 3 untested / 2 N/A | ~658 MiB | Reserve alternative; extra persistence dependency/footprint |
 | **Portkey** | 6/6 | Not established | 8 observed failures plus a separately reproduced legacy proxy SSRF bypass | ~81 MiB | **BLOCKED** |
 
-Source: [19-vector security results](router-security-results-2026-11-13.md), [fair testing methodology](router-fair-comparison.md) and [CI evidence](https://github.com/blondahouse/missLea/actions/runs/43442556101). These are configuration-specific synthetic results, not product-wide rankings. The memory numbers are **single snapshots**, not peak RSS.
+Source: [19-vector security results](router-security-results-2026-11-13.md), [fair testing methodology](router-fair-comparison.md) and [CI evidence](https://github.com/misslea931/missLea/actions/runs/43442556101). These are configuration-specific synthetic results, not product-wide rankings. The memory numbers are **single snapshots**, not peak RSS.
 
 The GoModel project documents managed keys, user paths and model allowlists ([upstream guide](https://github.com/ENTERPILOT/GoModel/blob/main/docs/features/user-path.mdx)), but our **pinned profile** has not demonstrated the same restricted free-only identity. Its very small measured footprint is a genuine reason to keep it on the shortlist, not to bypass G2.
 

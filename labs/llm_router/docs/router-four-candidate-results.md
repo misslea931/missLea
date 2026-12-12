@@ -16,7 +16,7 @@ The same deterministic synthetic providers are used for LiteLLM, GoModel, Bifros
 | Budget enforcement with real keys | NOT TESTED | NOT TESTED | NOT TESTED | NOT TESTED |
 | Localhost SSRF security diagnostic | NOT TESTED | NOT TESTED | NOT TESTED | **VULNERABLE** |
 
-This table begins with the verified results of PR #2, not guessed results for new candidates. The new candidates have been exercised and verified in [PR #3 CI](https://github.com/blondahouse/missLea/actions/runs/43417421036); the previous candidates were also rerun successfully. More tests are still needed before choosing a router. Do not infer ranking from one CI run or raw latency across independently allocated runners.
+This table begins with the verified results of PR #2, not guessed results for new candidates. The new candidates have been exercised and verified in [PR #3 CI](https://github.com/misslea931/missLea/actions/runs/43417421036); the previous candidates were also rerun successfully. More tests are still needed before choosing a router. Do not infer ranking from one CI run or raw latency across independently allocated runners.
 
 Each gateway runs as its own Docker image against **three fake local model APIs**. No real provider calls or charges. Reports in GitHub Actions artifacts include per-case results, simulated paid-request counter, and a single CPU/RAM snapshot (not peak usage). Images of all four gateways are pinned to digests in the repository after CI validation.
 
@@ -53,7 +53,7 @@ Run on a disposable Linux host with Docker and Python 3.11+: `bash labs/llm_rout
 
 ### Confirmed pinned-image security result — 2026-11-13
 
-The [local-only regression run](https://github.com/blondahouse/missLea/actions/runs/43418959178) executed the **exact pinned Portkey Docker image** with `TRUSTED_CUSTOM_HOSTS=api.openai.com`, no provider keys, and a mock server on `127.0.0.1:19100`.
+The [local-only regression run](https://github.com/misslea931/missLea/actions/runs/43418959178) executed the **exact pinned Portkey Docker image** with `TRUSTED_CUSTOM_HOSTS=api.openai.com`, no provider keys, and a mock server on `127.0.0.1:19100`.
 
 | Route | HTTP result | Unexpected calls to localhost mock |
 | --- | ---: | ---: |

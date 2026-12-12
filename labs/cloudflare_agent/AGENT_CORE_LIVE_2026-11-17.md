@@ -7,7 +7,7 @@ two-wake autonomous loop without modifying the earlier two-wake demonstration.
 
 - Worker: misslea-agent-core-lab
 - Public synthetic status: https://misslea-agent-core-lab.misslea931.workers.dev/status
-- Public reviewed source: blondahouse/missLea@43b52db34a485ed7967d973aebb7a9016c0915a4
+- Public reviewed source: misslea931/missLea@43b52db34a485ed7967d973aebb7a9016c0915a4
 - Private operator run: https://github.com/blondahouse/misslea-operator/actions/runs/44111379745
 - Start confirmed: 2026-11-17 15:12:04 UTC
 - Verified receipt: 2026-11-17 15:14:13 UTC
