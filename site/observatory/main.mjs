@@ -63,7 +63,7 @@ function chart(){
  }
  const details=group=>group.map(w=>'№ '+w.wake+' · '+when(w.at)+':'+new Date(w.at).toISOString().slice(17,19)+(w.ms!=null?' · '+span(w.ms)+(w.reactive?' · Reactive':' · Scheduled'):'')+(w.route?' · '+({cloudflare:"Cloudflare",gemini:"Google",custom:"Custom"})[w.route]:'')).join("<br>");
  const graph=document.querySelector("#graph");
- graph.innerHTML='<div class="plot">'+gaps+html+'</div><div class="ticks">'+ticks+'</div><div class="readout"><span>'+rows.length+' recorded wakes · UTC</span><span id="detail"></span></div>';
+ graph.innerHTML='<div class="plot">'+gaps+html+'</div><div class="ticks">'+ticks+'</div><div class="readout"><span>'+rows.length+' recorded wake'+(rows.length===1?"":"s")+' · UTC</span><span id="detail"></span></div>';
  const show=i=>{graph.querySelectorAll("button").forEach(b=>b.classList.toggle("selected",+b.dataset.i===i));document.querySelector("#detail").innerHTML=details(groups[i]);};
  for(const b of graph.querySelectorAll("button"))for(const event of ["focus","mouseenter","click"])b.addEventListener(event,()=>show(+b.dataset.i));
  if(groups.length)show(groups.length-1);
@@ -126,7 +126,7 @@ function render(){
  ${lines([["Conversations initiated",sum(t.map(r=>Number(r.initiated)))],["Time without messages",s.length?"~ "+Math.floor((d.asOf-s[0].last)/hour)+" h":null],["Correspondents",d.people]])}
  <details><summary>Daily message counts</summary>${s.map(r=>lines([[stamp(r.date)+" · in / out",r.incoming+" / "+r.outgoing]])).join("")}<p>One initiation per scheduled wake with a sent message. Silence is rounded to hours. Earlier messages may be missing.</p></details></section></div>
  <section class="state">${label("06","Self-reported State")}<article></article></section>
- <footer><p>Reading � ${when(d.asOf)} UTC � ${stale?"Last available snapshot":"Host online"}<br>First wake · 12 Dec 2026 · UTC<br>Detailed wake records: ${t.length}. A dash means no reading. The log shows up to 2,000 recent wakes and 366 days with events.</p><a href="${repo}/tree/main/site/observatory">Source & methods ↗</a><a href="${endpoint}">Data ↗</a></footer>`;
+ <footer><p>Reading · ${when(d.asOf)} UTC · ${stale?"Last available snapshot":"Host online"}<br>First wake · 12 Dec 2026 · UTC<br>Detailed wake records: ${t.length}. A dash means no reading. The log shows up to 2,000 recent wakes and 366 days with events.</p><a href="${repo}/tree/main/site/observatory">Source & methods ↗</a><a href="${endpoint}">Data ↗</a></footer>`;
  showNote();
  age();orbit();chart();
 }
