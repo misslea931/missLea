@@ -1,5 +1,5 @@
 export const metadata={
-  "version": "3.0",
+  "version": "3.1",
   "asOf": "2026-12-13",
   "description": "Observed source and provider evidence, not a live-system dashboard. All architecture data is public-safe.",
   "repo": "misslea931/missLea",
@@ -90,7 +90,7 @@ export const nodes=[
     "owner": "external",
     "status": "verified",
     "subtitle": "Release and diagnostic workflow",
-    "detail": "The private repository holds recovery and credential code. The agent installation can write only to the public repository.",
+    "detail": "The private repository holds recovery and credential code. The organization installation currently includes the public repository. Private recovery remains outside it.",
     "tags": [
       "GitHub Actions",
       "Recovery"
@@ -184,7 +184,7 @@ export const nodes=[
     "owner": "internal",
     "status": "verified",
     "subtitle": "Origin-bound bearer credentials",
-    "detail": "Generate or acquire, rotate, use and forget encrypted handles. Local deletion and remote revocation are separate operations.",
+    "detail": "Edit provider settings independently. Generate, acquire or rotate handles bound to their original HTTPS service. Local deletion and remote revocation are separate.",
     "tags": [
       "AES-GCM",
       "HTTPS"
@@ -199,7 +199,7 @@ export const nodes=[
     "owner": "internal",
     "status": "verified",
     "subtitle": "Isolated credential use",
-    "detail": "The vault applies dedicated grants to provider requests. It has no role in planning, motivation or scheduling.",
+    "detail": "The vault applies dedicated grants and supports custom HTTPS profiles. Records are editable by the agent. Signing keys remain separate.",
     "tags": [
       "GitHub App",
       "OAuth",
@@ -226,7 +226,7 @@ export const nodes=[
     "id": "agent-sdk",
     "stage": "runtime",
     "title": "Replaceable agent",
-    "provider": "Private JavaScript Worker",
+    "provider": "Replaceable JavaScript Worker",
     "owner": "hybrid",
     "status": "verified",
     "subtitle": "No assigned goal",
@@ -275,7 +275,7 @@ export const nodes=[
     "owner": "internal",
     "status": "verified",
     "subtitle": "Tools and provider connections",
-    "detail": "Use HTTPS, write code, query D1, send messages or use authenticated APIs through the broker. New grants may require provider consent.",
+    "detail": "Agent code can add tools, create named Workers, choose provider APIs and edit broker profiles. Provider consent can still be required.",
     "tags": [
       "HTTPS",
       "Code",
@@ -290,8 +290,8 @@ export const nodes=[
     "provider": "Telegram Bot API",
     "owner": "external",
     "status": "verified",
-    "subtitle": "Private owner conversation",
-    "detail": "Plain text triggered wake 19 with a silent decision. A separate technical receipt verified outbound delivery. The agent may initiate a message.",
+    "subtitle": "Bot API and webhook events",
+    "detail": "The bot can address accessible chats and handle media. The owner role is separate from other Telegram data. A technical receipt verified delivery.",
     "tags": [
       "Webhook",
       "Dialogue"
@@ -353,7 +353,7 @@ export const nodes=[
     "owner": "hybrid",
     "status": "verified",
     "subtitle": "Workers AI and Gemini",
-    "detail": "The seed tries a second route on failure and can reduce submitted context while retaining stored memory.",
+    "detail": "Editable route order and model IDs, OpenAI-compatible profiles and custom JavaScript clients. A quota response skips that route for the rest of the seed wake.",
     "tags": [
       "Fallback",
       "JSON"
@@ -542,7 +542,7 @@ export const nodes=[
     "owner": "external",
     "status": "verified",
     "subtitle": "Dedicated bucket prefix",
-    "detail": "Authorization checked. List, read, save and delete by version within the grant. No automatic mirror is assumed.",
+    "detail": "Write and delete by version verified. This B2 grant omits file read and file listing. Keep the file ID returned by uploads.",
     "tags": [
       "Storage",
       "Grant"
@@ -557,7 +557,7 @@ export const nodes=[
     "owner": "external",
     "status": "verified",
     "subtitle": "Application files",
-    "detail": "OAuth renewal and dedicated identity checked. The broker supports Drive v3 within drive.file scope.",
+    "detail": "OAuth renewal and file creation, metadata readback and deletion verified within drive.file.",
     "tags": [
       "OAuth",
       "Storage"
