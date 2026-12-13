@@ -1,5 +1,5 @@
 export const metadata={
-  "version": "2.0",
+  "version": "3.0",
   "asOf": "2026-12-13",
   "description": "Observed source and provider evidence, not a live-system dashboard. All architecture data is public-safe.",
   "repo": "misslea931/missLea",
@@ -70,33 +70,32 @@ export const nodes=[
   {
     "id": "founder",
     "stage": "control",
-    "title": "Delegated control",
-    "provider": "Independent custody",
+    "title": "Independent recovery",
+    "provider": "Human custody",
     "owner": "policy",
     "status": "verified",
-    "subtitle": "Human recovery and required approvals",
-    "detail": "Routine tools use dedicated free resources. The founder handles required human verification. No personal infrastructure or payment authority is delegated.",
+    "subtitle": "Required verification and recovery",
+    "detail": "Routine decisions require no approval. Dedicated free accounts exclude personal resources and payment authority.",
     "tags": [
-      "Authority",
-      "Recovery"
+      "Recovery",
+      "Consent"
     ],
-    "source": "https://github.com/misslea931/missLea/blob/main/docs/operator-v2.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/free-runtime.md"
   },
   {
     "id": "git-private",
     "stage": "control",
-    "title": "Operator repository",
+    "title": "Private recovery",
     "provider": "misslea931/misslea-operator",
     "owner": "external",
     "status": "verified",
-    "subtitle": "Private release authority",
-    "detail": "The app can write only to the public repository. Private release code, policy and recovery controls stay outside the editable program.",
+    "subtitle": "Release and diagnostic workflow",
+    "detail": "The private repository holds recovery and credential code. The agent installation can write only to the public repository.",
     "tags": [
       "GitHub Actions",
-      "OIDC",
-      "CI"
+      "Recovery"
     ],
-    "source": "https://github.com/misslea931/missLea/blob/main/docs/operator-v2.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/free-runtime.md"
   },
   {
     "id": "infisical-root",
@@ -150,114 +149,108 @@ export const nodes=[
   {
     "id": "admin-api",
     "stage": "control",
-    "title": "Account provisioning",
-    "provider": "Private compiler",
+    "title": "Worker deployment",
+    "provider": "Cloudflare API",
     "owner": "hybrid",
     "status": "verified",
-    "subtitle": "Test and deploy a bounded program",
-    "detail": "The compiler publishes only the isolated wake module. Live acceptance verified module bytes and rollback through the dedicated Cloudflare API.",
+    "subtitle": "Replace live JavaScript",
+    "detail": "Miss Lea can publish, inspect and restore her own module and manage auxiliary Workers. A live test published, retrieved and removed an isolated Worker.",
     "tags": [
-      "Workers Admin",
-      "Account Tokens",
-      "Provision"
+      "Versions",
+      "Deploy"
     ],
-    "source": "https://github.com/misslea931/missLea/blob/main/docs/operator-v2.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/free-runtime.md"
   },
   {
     "id": "email",
     "stage": "control",
-    "title": "Dedicated email and accounts",
-    "provider": "Gmail • dedicated account",
+    "title": "Dedicated email",
+    "provider": "Gmail",
     "owner": "external",
     "status": "planned",
-    "subtitle": "Separate agent identity and recovery",
-    "detail": "Miss Lea has a dedicated email account. Trusted operator access through this account's OAuth and recovery workflow is a separate capability; do not use the founder's personal mailbox.",
+    "subtitle": "Interactive enrollment",
+    "detail": "A dedicated identity exists. Mailbox automation and general registration have no standing grant here.",
     "tags": [
-      "Google OAuth",
-      "Gmail API",
-      "Registration"
+      "Consent",
+      "Identity"
     ],
-    "source": "https://github.com/misslea931/missLea/blob/main/docs/digital-independence.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/free-runtime.md"
   },
   {
     "id": "registry",
     "stage": "control",
-    "title": "Authority registry",
-    "provider": "Private catalog",
+    "title": "Credential handles",
+    "provider": "Private SQLite",
     "owner": "internal",
     "status": "verified",
-    "subtitle": "Scoped adapter admission",
-    "detail": "The current cloud catalog advertises authorized service handles. New providers require an independent ownership and free-tier check.",
+    "subtitle": "Origin-bound bearer credentials",
+    "detail": "Generate or acquire, rotate, use and forget encrypted handles. Local deletion and remote revocation are separate operations.",
     "tags": [
-      "SQLite",
-      "Grants",
-      "Audit"
+      "AES-GCM",
+      "HTTPS"
     ],
-    "source": "https://github.com/misslea931/missLea/blob/main/docs/operator-v2.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/free-runtime.md"
   },
   {
     "id": "broker",
     "stage": "control",
-    "title": "Credential Broker",
-    "provider": "Trusted Operator V2",
+    "title": "Secret Broker",
+    "provider": "Private Worker",
     "owner": "internal",
     "status": "verified",
-    "subtitle": "Encrypted short-lived sessions",
-    "detail": "The private Worker issues, stores, verifies, rotates and revokes scoped GitHub sessions. Only fixed receipts enter wake context.",
+    "subtitle": "Isolated credential use",
+    "detail": "The vault applies dedicated grants to provider requests. It has no role in planning, motivation or scheduling.",
     "tags": [
-      "Privileged ops",
-      "Auditing",
-      "Provider APIs"
+      "GitHub App",
+      "OAuth",
+      "B2"
     ],
-    "source": "https://github.com/misslea931/missLea/blob/main/docs/operator-v2.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/free-runtime.md"
   },
   {
     "id": "worker",
     "stage": "runtime",
-    "title": "Cloudflare Worker",
+    "title": "Continuity host",
     "provider": "Cloudflare Workers Free",
     "owner": "external",
     "status": "verified",
-    "subtitle": "Active first Demo",
-    "detail": "The original first Demo and its native alarm remain in place. A service binding connects it to the private Operator.",
+    "subtitle": "Same first Demo instance",
+    "detail": "The original Durable Object retains the clock, identity and dialogue. A private RPC channel provides model access and Telegram sends.",
     "tags": [
-      "HTTP",
-      "Free",
-      "10ms CPU"
+      "RPC",
+      "Cloudflare"
     ],
-    "source": "https://github.com/misslea931/missLea/blob/main/docs/operator-v2.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/free-runtime.md"
   },
   {
     "id": "agent-sdk",
     "stage": "runtime",
-    "title": "Agent Engine",
-    "provider": "FirstDemo Durable Object",
+    "title": "Replaceable agent",
+    "provider": "Private JavaScript Worker",
     "owner": "hybrid",
     "status": "verified",
-    "subtitle": "Optional actions and no assigned goal",
-    "detail": "One decision per wake. A private executable module selects route order and recall budget within fixed limits.",
+    "subtitle": "No assigned goal",
+    "detail": "Order actions, request another decision, edit the entire module or do nothing. The public source records the starting point.",
     "tags": [
-      "Agent",
-      "Session",
-      "Tools"
+      "JavaScript",
+      "D1"
     ],
-    "source": "https://github.com/misslea931/missLea/blob/main/docs/operator-v2.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/free-runtime.md"
   },
   {
     "id": "alarms",
     "stage": "runtime",
-    "title": "Sleep / wake scheduler",
-    "provider": "Cloudflare native alarms",
+    "title": "Wake scheduler",
+    "provider": "Native alarms",
     "owner": "external",
     "status": "verified",
-    "subtitle": "Autonomous sleep and wake",
-    "detail": "The agent may set a delay, pause or do nothing. Operator acceptance preserved the existing physical alarm.",
+    "subtitle": "Optional timing and pause",
+    "detail": "Miss Lea may choose any supported delay. Incoming messages wake an active idle agent. Two hours is the fallback when no schedule is chosen.",
     "tags": [
-      "Schedule",
-      "Wake",
-      "Sleep"
+      "Alarm",
+      "Inactivity"
     ],
-    "source": "https://github.com/misslea931/missLea/blob/main/docs/operator-v2.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/free-runtime.md"
   },
   {
     "id": "state",
@@ -266,78 +259,75 @@ export const nodes=[
     "provider": "SQLite Durable Object",
     "owner": "external",
     "status": "verified",
-    "subtitle": "Persisted wake history",
-    "detail": "The original instance owns the clock, event queue, counters and lease. The broker stores encrypted sessions separately.",
+    "subtitle": "One continuous history",
+    "detail": "The host keeps counters, pending input, dialogue and wake receipts. The latest eight receipts form the status view.",
     "tags": [
       "SQLite",
-      "Events",
-      "Single writer"
+      "Events"
     ],
-    "source": "https://github.com/misslea931/missLea/blob/main/docs/operator-v2.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/free-runtime.md"
   },
   {
     "id": "tools",
     "stage": "runtime",
-    "title": "Bounded tools",
-    "provider": "Fixed capabilities",
+    "title": "Agent tools",
+    "provider": "Mutable JavaScript",
     "owner": "internal",
     "status": "verified",
-    "subtitle": "Memory, messages and optional administration",
-    "detail": "The agent can use scoped sessions and publish tested programs. No arbitrary URLs, shell commands or authority changes.",
+    "subtitle": "Tools and provider connections",
+    "detail": "Use HTTPS, write code, query D1, send messages or use authenticated APIs through the broker. New grants may require provider consent.",
     "tags": [
-      "SQUARES",
-      "Allowlist",
-      "38"
+      "HTTPS",
+      "Code",
+      "Storage"
     ],
-    "source": "https://github.com/misslea931/missLea/blob/main/docs/operator-v2.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/free-runtime.md"
   },
   {
     "id": "telegram",
     "stage": "runtime",
-    "title": "Communication",
+    "title": "Telegram",
     "provider": "Telegram Bot API",
     "owner": "external",
     "status": "verified",
-    "subtitle": "Private owner transport",
-    "detail": "Dedicated webhook and owner-only replies. Live ingress and reply verified during commissioning.",
+    "subtitle": "Private owner conversation",
+    "detail": "Plain text triggered wake 19 with a silent decision. A separate technical receipt verified outbound delivery. The agent may initiate a message.",
     "tags": [
-      "Messages",
       "Webhook",
-      "Initiative"
+      "Dialogue"
     ],
-    "source": "https://github.com/misslea931/missLea/blob/main/docs/operator-v2.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/free-runtime.md"
   },
   {
     "id": "quota",
     "stage": "runtime",
-    "title": "Budget and free-tier limits",
-    "provider": "Free plans and runtime ceilings",
+    "title": "Free resources",
+    "provider": "Provider quotas",
     "owner": "internal",
     "status": "verified",
     "subtitle": "No paid fallback",
-    "detail": "Daily wake and provider reservations, separate service checks and provider quota handling bound use.",
+    "detail": "Daily counters record usage. Platform execution limits and provider capacity govern available work.",
     "tags": [
-      "Zero spend",
-      "Stop",
-      "Metering"
+      "Free plans",
+      "Capacity"
     ],
-    "source": "https://github.com/misslea931/missLea/blob/main/docs/operator-v2.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/free-runtime.md"
   },
   {
     "id": "observability",
     "stage": "runtime",
-    "title": "Health and monitoring",
-    "provider": "Cloudflare metrics + own receipts",
+    "title": "Recovery checks",
+    "provider": "Private Actions",
     "owner": "hybrid",
-    "status": "planned",
-    "subtitle": "Receipts, errors, limits and watchdog",
-    "detail": "Operational monitoring, wake timing, error records, budget reporting and independent recovery signals remain to be developed. A lab health endpoint is not production observability.",
+    "status": "verified",
+    "subtitle": "Status and service probes",
+    "detail": "Authenticated controls verify clock continuity, webhook, vault and D1 without showing chat content. Independent recovery remains available.",
     "tags": [
-      "Receipt",
-      "Errors",
-      "Health"
+      "Health",
+      "Pause",
+      "Resume"
     ],
-    "source": "https://github.com/misslea931/missLea/blob/main/labs/cloudflare_agent/README.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/free-runtime.md"
   },
   {
     "id": "workers-ai",
@@ -353,56 +343,52 @@ export const nodes=[
       "Gemma",
       "Neurons"
     ],
-    "source": "https://github.com/misslea931/missLea/blob/main/docs/operator-v2.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/free-runtime.md"
   },
   {
     "id": "llm-router",
     "stage": "compute",
-    "title": "Multi-model router",
-    "provider": "Direct provider adapters",
+    "title": "Model selection",
+    "provider": "Agent JavaScript",
     "owner": "hybrid",
     "status": "verified",
-    "subtitle": "Bounded failover",
-    "detail": "Fixed free models, fallback on invalid decisions or transport trouble and quota deferral.",
+    "subtitle": "Workers AI and Gemini",
+    "detail": "The seed tries a second route on failure and can reduce submitted context while retaining stored memory.",
     "tags": [
-      "Bifrost",
       "Fallback",
-      "Free models"
+      "JSON"
     ],
-    "source": "https://github.com/misslea931/missLea/blob/main/docs/operator-v2.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/free-runtime.md"
   },
   {
     "id": "memory",
     "stage": "compute",
-    "title": "Unified Living Memory — Phase 1",
-    "provider": "Own Memory Manager + Cloudflare D1",
+    "title": "Living Memory",
+    "provider": "Cloudflare D1",
     "owner": "internal",
     "status": "verified",
-    "subtitle": "D1/FTS5 integration verified; mature memory features pending",
-    "detail": "The adopted unified memory concept is broader than the current Phase 1 implementation. The Cloudflare integrated lab used one authoritative D1 store through our own Manager: 2 writes, 4 reads and 3 model contexts across four native wakes. Decay, associations, eviction, personal memory and independent replication are not deployed.",
+    "subtitle": "Persistent experience",
+    "detail": "The same database remains bound across deployment. The model context can be reduced independently of memory storage.",
     "tags": [
-      "SQLite",
-      "Retrieval",
-      "Consolidation"
+      "Continuity",
+      "D1"
     ],
-    "source": "https://github.com/misslea931/missLea/blob/main/docs/memory-concept.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/free-runtime.md"
   },
   {
     "id": "memory-manager",
     "stage": "compute",
-    "title": "Memory Manager",
-    "provider": "Own • in-process module",
+    "title": "Memory access",
+    "provider": "Agent JavaScript",
     "owner": "internal",
     "status": "verified",
-    "subtitle": "Stable subjective memory API",
-    "detail": "The deployed Worker calls the project's own replaceable Memory Manager: remember, read, recall, revise and reinterpret over a restricted D1 port. It is a module, not a separate service; full decay and eviction are future work.",
+    "subtitle": "Direct D1 access",
+    "detail": "The seed reads and revises experiences. The agent can run SQL on its own database. Stored experience has no application count cutoff.",
     "tags": [
-      "Remember",
-      "Recall",
-      "Revise",
-      "Reinterpret"
+      "SQL",
+      "Revision"
     ],
-    "source": "https://github.com/misslea931/missLea/blob/main/labs/living_memory/README.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/free-runtime.md"
   },
   {
     "id": "d1",
@@ -551,34 +537,32 @@ export const nodes=[
   {
     "id": "b2",
     "stage": "storage",
-    "title": "Replica A — B2 (synthetic trial)",
+    "title": "B2 storage",
     "provider": "Backblaze B2",
     "owner": "external",
     "status": "verified",
-    "subtitle": "Real external object-store test",
-    "detail": "STO-006 uploaded synthetic encrypted archive bytes to real Backblaze B2. An isolated runner verified the hash and restored source fixtures without Drive access.",
+    "subtitle": "Dedicated bucket prefix",
+    "detail": "Authorization checked. List, read, save and delete by version within the grant. No automatic mirror is assumed.",
     "tags": [
-      "S3 API",
-      "Remote replica",
-      "STO-006"
+      "Storage",
+      "Grant"
     ],
-    "source": "https://github.com/misslea931/missLea/blob/main/labs/storage/sto006-dual-provider-results-2026-11-16.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/free-runtime.md"
   },
   {
     "id": "drive",
     "stage": "storage",
-    "title": "Replica B — Drive (synthetic trial)",
-    "provider": "Google Drive • Miss Lea",
+    "title": "Drive storage",
+    "provider": "Google Drive",
     "owner": "external",
     "status": "verified",
-    "subtitle": "Independent test-only recovery",
-    "detail": "STO-006 uploaded matching synthetic archive bytes into the dedicated Google Drive. A separate runner recovered exact data without B2 access.",
+    "subtitle": "Application files",
+    "detail": "OAuth renewal and dedicated identity checked. The broker supports Drive v3 within drive.file scope.",
     "tags": [
-      "drive.file",
       "OAuth",
-      "STO-006"
+      "Storage"
     ],
-    "source": "https://github.com/misslea931/missLea/blob/main/labs/storage/sto006-dual-provider-results-2026-11-16.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/free-runtime.md"
   },
   {
     "id": "restore",
@@ -655,7 +639,7 @@ export const edges=[
   {
     "from": "git-private",
     "to": "oidc",
-    "label": "short-lived JWT"
+    "label": "historical JWT trial"
   },
   {
     "from": "oidc",
@@ -680,12 +664,12 @@ export const edges=[
   {
     "from": "infisical-ops",
     "to": "admin-api",
-    "label": "operational tokens"
+    "label": "historical grant trial"
   },
   {
     "from": "admin-api",
     "to": "worker",
-    "label": "provisions"
+    "label": "deployment history"
   },
   {
     "from": "email",
@@ -745,12 +729,12 @@ export const edges=[
   {
     "from": "telegram",
     "to": "worker",
-    "label": "planned webhook"
+    "label": "private webhook"
   },
   {
     "from": "agent-sdk",
     "to": "quota",
-    "label": "budget controls"
+    "label": "provider capacity"
   },
   {
     "from": "worker",
@@ -861,5 +845,30 @@ export const edges=[
     "from": "portability",
     "to": "registry",
     "label": "grants after restore"
+  },
+  {
+    "from": "agent-sdk",
+    "to": "broker",
+    "label": "private binding"
+  },
+  {
+    "from": "broker",
+    "to": "drive",
+    "label": "drive.file"
+  },
+  {
+    "from": "broker",
+    "to": "b2",
+    "label": "prefix grant"
+  },
+  {
+    "from": "admin-api",
+    "to": "agent-sdk",
+    "label": "module versions"
+  },
+  {
+    "from": "worker",
+    "to": "telegram",
+    "label": "owner delivery"
   }
 ];

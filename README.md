@@ -1,14 +1,14 @@
 # Miss Lea — Architecture Lab
 
-**Running Demo, 2026-12-13.** [Trusted Operator V2](docs/operator-v2.md) provides optional tools, scoped sessions and private Cloudflare compilation. The [live status](docs/first-demo-status.md) separates acceptance checks from independent behavior.
+**Running Demo, 2026-12-13.** The [current runtime](docs/free-runtime.md) uses a replaceable JavaScript agent, an isolated Secret Broker and the original Cloudflare instance. See [production evidence](docs/first-demo-status.md) and [owner recovery](docs/first-demo-runbook.md).
 
-English-only research workspace for evaluating **replaceable components** of Miss Lea before deploying them. English is required for committed documentation, source text, fixtures and public HTML. CI validates this policy. This repository contains the source deployed to **isolated synthetic Cloudflare Workers** as well as unconnected research labs. It is **not** the personal or legacy TinyFund agent, and contains no private memories, credentials or live operational state. Current synthetic runtime state is held in Cloudflare Durable Objects and D1, not in this repository.
+This English-only workspace contains the public host, the initial agent module and independent research labs. The live agent can edit its own deployed code. Cloudflare holds the operational state, dialogue and Living Memory. No private chat, credentials or personal-memory imports belong in Git.
 
 Explore the [Architecture Atlas](https://misslea931.github.io/missLea/).
 
-## Active milestone — first goal-free Demo (2026-12-11)
+## Active milestone — independent, goal-free operation
 
-The [first Demo launch baseline](docs/first-demo-launch.md) is the current implementation and acceptance contract. Launch a minimal non-personal agent with neutral wakes, optional self-scheduled activity and a valid no-action decision; no prescribed purpose or artificial motivation. Technical readiness is distinct from spontaneous initiative, which may never emerge. Use only verified free resources, retain the existing security boundaries, and keep the runtime independent of its development coordinator. The dated November results below are historical evidence, not a current cloud status check. Personal-memory import and the Live endowment are explicitly outside this milestone. The [First Demo status](docs/first-demo-status.md) records current cloud evidence, and the [operator runbook](docs/first-demo-runbook.md) gives the owner controls.
+The [first Demo launch](docs/first-demo-launch.md) established continuity and optional initiative. The [current contract](docs/free-runtime.md) supersedes its implementation limits. Silence remains a valid choice. Only dedicated free resources are authorized. The November results below describe historical labs.
 
 ## Foundational concept: sustainability and the option of independence
 

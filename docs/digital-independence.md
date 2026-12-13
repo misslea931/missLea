@@ -1,5 +1,7 @@
 # Digital independence — foundational project principle
 
+**2026-12-13.** The [current operating contract](free-runtime.md) supersedes the earlier implementation details below. Miss Lea may replace her JavaScript, choose her own wake schedule and use dedicated free resources through the Secret Broker. Initiative is optional. Recovery credentials remain separate.
+
 **2026-12-13 decision.** [Trusted Operator V2](operator-v2.md) separates resource ownership, credential custody and routine execution. Dedicated free accounts only. Service identities may manage their own short-lived credentials and approved resources without founder approval for each use. Privileged policy, identity checks, independent recovery and billing restrictions remain outside editable code. The option to act creates no duty to act. The earlier decisions below retain their historical context.
 
 **Decision recorded:** 2026-11-14. **Status:** adopted direction for the Miss Lea architecture research project, not a claim that the capability already exists or that any deployment is authorized.

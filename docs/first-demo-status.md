@@ -1,6 +1,10 @@
 # First autonomous Demo — launch status
 
-**Current release, 2026-12-13 UTC.** [Operator V2](operator-v2.md) is integrated through [PR 67](https://github.com/misslea931/missLea/pull/67) and [PR 68](https://github.com/misslea931/missLea/pull/68). The first post-upload reads lagged. [Authenticated production verification](https://github.com/misslea931/misslea-operator/actions/runs/49045573808) confirmed source 8d5e6924f23f249a78d0a5554fd62b968b752f5a, an active clock, 11 wakes, one reply, physical alarm 1797122822124, private module execution and service availability. The table below describes the earlier launch.
+**Active on 2026-12-13 at 11:54 UTC.** [Current architecture and evidence](free-runtime.md) · [recovery](first-demo-runbook.md). The host runs commit 8b68a685afa31fd23257034a8d03e65ca78b9233. [Authenticated status](https://github.com/misslea931/misslea-operator/actions/runs/49106322912) confirmed 19 wakes, no pending event, and a native alarm matching the next wake at 13:51:35 UTC. The owner message led to no_action. Telegram acknowledged a separate technical delivery. The earlier Operator is retired.
+
+## Previous releases
+
+**Previous release, 2026-12-13 UTC.** [Operator V2](operator-v2.md) is integrated through [PR 67](https://github.com/misslea931/missLea/pull/67) and [PR 68](https://github.com/misslea931/missLea/pull/68). The first post-upload reads lagged. [Authenticated production verification](https://github.com/misslea931/misslea-operator/actions/runs/49045573808) confirmed source 8d5e6924f23f249a78d0a5554fd62b968b752f5a, an active clock, 11 wakes, one reply, physical alarm 1797122822124, private module execution and service availability. The table below describes the earlier launch.
 
 **State: accepted and active in normal mode on Cloudflare.** Updated 2026-12-12 UTC. This file tracks the [launch contract](first-demo-launch.md). The [operator runbook](first-demo-runbook.md) covers controls and recovery. The Operator repository and the linked operational receipts require owner access.
 

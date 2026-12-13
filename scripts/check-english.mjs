@@ -1,7 +1,8 @@
 // Repository-wide text language check. Architecture, code UI, fixtures and docs must be English.
 import {readdirSync,readFileSync,statSync} from "node:fs";
-import {join,relative,resolve} from "node:path";
-const root=resolve(new URL("..",import.meta.url).pathname);
+import {join,relative} from "node:path";
+import {fileURLToPath} from "node:url";
+const root=fileURLToPath(new URL("..",import.meta.url));
 const extensions=new Set([".md",".html",".css",".mjs",".js",".ts",".py",".json",".yaml",".yml",".toml",".sh",".txt"]);
 const ignored=new Set([".git","node_modules",".venv","venv","__pycache__","reports"]);
 let checked=0;const offenders=[];

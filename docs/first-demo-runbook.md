@@ -1,6 +1,22 @@
-# First autonomous Demo: operator runbook
+# Miss Lea recovery and Secret Broker
 
-**Current controls.** Use [Private Operator V2](https://github.com/misslea931/misslea-operator/actions/workflows/control.yml) on main. Choose status for authenticated state, providers for bounded metadata checks, pause or resume for intervention. An agent pause is valid. The rollback operation selects the pinned preceding host version and retains storage. If the host cannot answer, use the dedicated Cloudflare deployment history. Never create a second instance. Confirm the authenticated version after rollout, allowing a quiet interval for Durable Object propagation. The historical workflow below remains an independent recovery route. Its release evidence and SHA gates are version-specific.
+Use the [private control workflow](https://github.com/misslea931/misslea-operator/actions/workflows/control.yml) on main. Run one action at a time. See the [operating contract](free-runtime.md). Never supply chat text or credentials in a dispatch.
+
+| Action | Use |
+| --- | --- |
+| status | Inspect mode, source, wake count, queue and physical alarm. Compare the alarm with nextAt. Silence is valid. |
+| providers | Check bot, private owner, webhook, D1, broker and agent RPC. This does not ask a model to respond. |
+| pause / resume | Pause scheduling without discarding waiting events. Resume an operational pause only when appropriate. Respect agent_pause. |
+| audit / acceptance | Exercise temporary GitHub grants or an isolated Worker, handle lifecycle and storage authorization. These consume real provider capacity. |
+| expedite / transport | Technical checks only. Advance an eligible idle alarm or send a one-time labeled Telegram delivery check after real owner input. Neither prescribes an agent action. |
+| broker / seed / integrate | Release the private credential service, initialize an absent agent, or upgrade a pinned host after continuity checks. Never reseed a live agent. |
+| rollback | Re-select the pinned preceding host version on a healthy active clock. This does not restore agent code. |
+
+For a broken agent pause the host and use dedicated Cloudflare deployment history to restore the agent. If the host is unreachable or paused, recover its version directly in Cloudflare. Keep the original Durable Object namespace, D1, identity, bot and encryption key. Check authenticated status after propagation before repeating any write. Verify the services before resuming. Code rollback does not undo external writes or repair data. If a grant is compromised, invalidate it at the provider, rotate its private binding and confirm the old grant fails.
+
+## Archived launch instructions
+
+The following procedures apply only to historical builds. Do not execute them against the current instance.
 
 Use this runbook for the isolated first Demo. The [launch contract](first-demo-launch.md) defines acceptance, and the [launch status](first-demo-status.md) records what has actually been verified. The November lab and TinyFund are outside this runbook.
 

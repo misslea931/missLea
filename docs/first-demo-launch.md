@@ -1,5 +1,7 @@
 # First autonomous Demo — launch baseline
 
+**2026-12-13.** The [current operating contract](free-runtime.md) supersedes the earlier implementation details below. Miss Lea may replace her JavaScript, choose her own wake schedule and use dedicated free resources through the Secret Broker. Initiative is optional. Recovery credentials remain separate.
+
 **Decision date:** 2026-12-11. **Status:** adopted technical launch baseline. The [live status](first-demo-status.md) tracks deployed behavior and acceptance evidence.
 
 This is an engineering contract for the first goal-free, non-personal Miss Lea experiment. It is not an instruction to the runtime model, a new authorization for privileged actions, or a claim of achieved autonomy. The earlier bounded synthetic trials remain historical evidence. This baseline governs the launch milestone where older research plans imply additional prerequisites or mandatory agent activity.
