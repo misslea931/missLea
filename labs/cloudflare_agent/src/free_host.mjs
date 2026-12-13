@@ -1,6 +1,6 @@
 import {enqueue,publish} from "./publish.mjs";
 import {snapshot,setup,metrics,memory,reading} from "./observatory.mjs";
-import {DurableObject,RpcTarget} from "cloudflare:workers";
+import {DurableObject,RpcTarget,WorkerEntrypoint} from "cloudflare:workers";
 
 const instance="first-goal-free-v1",key="demo-v1-state";
 const idle=7200000;
@@ -145,6 +145,7 @@ export class FirstDemo extends DurableObject {
    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS wake_log(sequence INTEGER PRIMARY KEY,receipt TEXT)");
    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS obs_sent(at INTEGER,peer INTEGER)");
    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS dialog(seq INTEGER PRIMARY KEY, update_id INTEGER UNIQUE, role TEXT, text TEXT, at INTEGER, waiting INTEGER)");
+   ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS event_inbox(id TEXT PRIMARY KEY,body TEXT)");
    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS updates(update_id INTEGER PRIMARY KEY,payload TEXT)");
  }
  get sql(){return this.ctx.storage.sql;}
@@ -173,7 +174,7 @@ export class FirstDemo extends DurableObject {
    const {mode,nextAt,wakes,replies,replyAttempts,memoryWrites,sequence,recentWakes,lastOutcome,daily}=s;
    return {demo:instance,sourceSha:this.env.DEMO_SOURCE_SHA,status:mode==="active"&&physicalAlarm===null?"blocked":mode,
      mode,nextAt,physicalAlarm,wakes,replies,replyAttempts,memoryWrites,sequence,recentWakes,lastOutcome,daily,
-     hasInFlight:!!s.pending,queuedEvents:s.queue.length+this.sql.exec("SELECT count(*) n FROM dialog WHERE waiting=1").one().n};
+     hasInFlight:!!s.pending,queuedEvents:s.queue.length+this.sql.exec("SELECT count(*) n FROM event_inbox").one().n+this.sql.exec("SELECT count(*) n FROM dialog WHERE waiting=1").one().n};
  }
  async control(op){
    return this.mutate((s,now)=>{
@@ -186,13 +187,27 @@ export class FirstDemo extends DurableObject {
    });
  }
  async enqueue(e){
+   // Routing has no model, alarm, channel or implicit priority. A missing hook defers.
+   let early=false;
+   const state=await this.ctx.storage.get(key);
+   if(state?.mode==="active"||state?.mode==="listening"){
+     try{early=(await this.env.AGENT.onEvent({...e,source:e.source??"telegram"}))===true;}catch{}
+   }
    return this.mutate((s,now)=>{
-     if(s.mode==="stopped"||s.seen.some(x=>x.id===e.id))return {accepted:false};
+     if(s.mode==="stopped")return {accepted:false};
+     if(e.source==="external"){
+       this.sql.exec("INSERT INTO event_inbox(id,body) VALUES(?,?)",e.id,JSON.stringify(e));
+     }else{
+     if(s.seen.some(x=>x.id===e.id))return {accepted:false};
      const r=this.sql.exec("INSERT OR IGNORE INTO dialog(update_id,role,text,at,waiting) VALUES(?,?,?,?,1)",e.id,e.role,e.text,now);
      if(!r.rowsWritten)return {accepted:false};
      this.sql.exec("INSERT INTO updates VALUES(?,?)",e.id,JSON.stringify(e.update));
      s.daily.ingress++;
-     if(s.mode==="active"&&!s.pending)s.nextAt=now;
+     }
+     if(early&&(s.mode==="active"||s.mode==="listening")){
+       if(s.pending)s.interrupt=true;
+       else{s.mode="active";s.nextAt=Math.min(now,s.nextAt??now);}
+     }
      return {accepted:true};
    });
  }
@@ -217,12 +232,15 @@ export class FirstDemo extends DurableObject {
      const incoming=this.sql.exec("SELECT update_id id,text,role,payload FROM dialog LEFT JOIN updates USING(update_id) WHERE waiting=1 ORDER BY seq").toArray()
        .map(({payload,...v})=>payload?{...v,update:JSON.parse(payload)}:v);
      this.sql.exec("UPDATE dialog SET waiting=0 WHERE waiting=1");
-     const messages=[...s.queue.splice(0),...incoming];
+     const extra=this.sql.exec("SELECT body FROM event_inbox ORDER BY rowid").toArray().map(x=>JSON.parse(x.body));
+     this.sql.exec("DELETE FROM event_inbox");
+     const messages=[...s.queue.splice(0),...incoming,...extra];
+     s.interrupt=false;
      s.wakes++;s.daily.wakes++;s.lastWake=now;
      if(s.wakeDays.at(-1)!==s.daily.date)s.wakeDays.push(s.daily.date);
      // A pre-armed alarm recovers from platform interruption. No retry of uncertain sends.
      s.nextAt=now+idle;s.pending={sequence,expires:s.nextAt};
-     return {sequence,now,messages,wake:messages.length?"telegram":"scheduled"};
+     return {sequence,now,messages,wake:extra.length?"event":messages.length?"telegram":"scheduled"};
    });
    if(!job)return;
    let r;
@@ -246,7 +264,9 @@ export class FirstDemo extends DurableObject {
      s.recentWakes=[...(s.recentWakes??[]),entry].slice(-8);
      const due=now+(Number.isFinite(r?.afterMs)&&r.afterMs>=0?r.afterMs:idle);
      s.nextAt=Number.isFinite(new Date(due).getTime())?Math.trunc(due):now+idle;
-     if(this.sql.exec("SELECT 1 FROM dialog WHERE waiting=1 LIMIT 1").toArray().length)s.nextAt=now;
+     if(r?.listen===true){s.mode="listening";s.nextAt=null;}
+     if(s.interrupt){s.mode="active";s.nextAt=now;}
+     s.interrupt=false;
      if(r?.pause===true){s.mode="agent_paused";s.nextAt=null;}
      // Commit the reading with the receipt. Network I/O starts only after rearming.
      try{enqueue(this,s,reading(this,s,mem,now));}catch{/* The permanent receipt survives a projection failure. */}
@@ -293,6 +313,13 @@ export class FirstDemo extends DurableObject {
    return this.env.AGENT.check(new Channel(this,null));
  }
 }
+// This named service binding only submits untrusted data. No admin channel.
+export class EventSink extends WorkerEntrypoint{
+ async emit(kind,data){
+   if(typeof kind!=="string"||!kind)return {accepted:false};
+   return this.env.FirstDemo.getByName(instance).enqueue({id:crypto.randomUUID(),source:"external",kind,role:"external",data});
+ }
+}
 export default {async fetch(req,env){
  const path=new URL(req.url).pathname;
  if(path==="/health")return json({demo:instance,sourceSha:env.DEMO_SOURCE_SHA});
@@ -301,6 +328,12 @@ export default {async fetch(req,env){
  if(path==="/telegram"&&req.method==="POST"){
    if(!matches(req.headers.get("x-telegram-bot-api-secret-token"),env.TELEGRAM_WEBHOOK_SECRET))return json({},401);
    const item=event(await req.json(),env.TELEGRAM_OWNER_ID);
+   if(item?.role==="owner"&&/^\/browser_done [A-Za-z0-9_-]+$/.test(item.text)){
+     const id=item.text.split(" ")[1];
+     const done=await env.OWNER_RETURN.release(id);
+     if(done)await stub.enqueue({id:crypto.randomUUID(),source:"external",kind:"browser_return",role:"external",data:{id}});
+     return json({accepted:done});
+   }
    return json(item?await stub.enqueue(item):{accepted:false});
  }
  if(!matches(req.headers.get("authorization"),"Bearer "+env.DEMO_ADMIN_TOKEN)||!env.DEMO_ADMIN_TOKEN)return json({},401);
@@ -309,6 +342,7 @@ export default {async fetch(req,env){
  if(["/pause","/resume","/stop"].includes(path))return json(await stub.control(path.slice(1)));
  if(path==="/publish-observatory")return json(await stub.exportReading());
  if(path==="/setup-observatory"){await setup(env.MEMORY_DB);return json({ready:!!await memory(env.MEMORY_DB)});}
+ if(path==="/digital")return json(await digital(env));
  if(path==="/resources")return json(await resources(env));
  if(path==="/acceptance")return json(await acceptance(env));
  if(path==="/transport")return json(await stub.transport());
@@ -402,6 +436,37 @@ async function resources(env){
    const fileId=saved.value.fileId;
    const deleted=await call("b2","delete",{name,fileId});
    checks.b2Delete=deleted.value?.fileId===fileId||deleted.error||false;
+ }
+ return checks;
+}
+
+// No model call, alarm mutation, outgoing chat, account registration or inbox read.
+async function digital(env){
+ const call=async command=>(await env.BROKER.fetch("https://broker.internal/",{method:"POST",body:JSON.stringify(command)})).json();
+ const id="check-"+crypto.randomUUID();
+ const b=(op,opts={})=>call({action:"browser",id,op,...opts});
+ const key=op=>call({action:"secret",op,id,origin:"https://misslea931.github.io"});
+ const checks={routing:await env.AGENT.checkRouting()};
+ const inventory=(await call({action:"inventory"})).value;
+ checks.mail=inventory?.gmail?(await call({action:"gmail",op:"grant"})).value?.owner===true:"not_enrolled";
+ try{
+   checks.password=(await key("generate")).value?.status==="stored"&&(await key("rotate")).value?.status==="stored";
+   const start=await b("open",{keepAlive:60000});
+   checks.open=start.value?.status==="open"||start.error;
+   if(start.error)return checks;
+   const page=await b("go",{url:"https://misslea931.github.io/missLea/"});
+   checks.browser=!!page.value?.view?.text||page.error||false;
+   const custody=await b("handoff");
+   const denied=await b("read");
+   const refused=await b("return");
+   const returned=await env.OWNER_RETURN.release(id);
+   checks.handoff=custody.value?.status==="human"&&denied.error==="human"&&refused.error==="scope"&&returned;
+   const read=await b("read");
+   checks.resumed=!!read.value?.view?.text||read.error||false;
+ }finally{
+   await key("forget");
+   const end=await b("close");
+   checks.closed=end.value?.closed===true||end.error||false;
  }
  return checks;
 }

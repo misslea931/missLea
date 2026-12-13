@@ -44,6 +44,7 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
   {...common,name:"agent",modules:modules(["../src/agent.mjs"]),d1Databases:{MEMORY_DB:id},
     serviceBindings:{BROKER:async req=>{
      const d=await req.json();
+     if(d.action==="config"&&d.id==="wake")return Response.json({value:{rules:[{sender:42,wake:true}]}});
      if(d.action==="config")return Response.json({value:[{profile:"any-model",model:"chosen"},{provider:"cloudflare"}]});
      if(d.action==="api"){
        profiles.push(d.body.model);
@@ -67,7 +68,10 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
  const post=async(from,id=5)=>mf.dispatchFetch("https://local/telegram",{method:"POST",
    headers:{"x-telegram-bot-api-secret-token":token},
    body:JSON.stringify({update_id:id,message:{text:"Hello",from:{id:from,is_bot:false},chat:{id:from,type:"private"}}})});
+ const scheduled=(await status()).nextAt;
  assert.equal((await (await post(21,4)).json()).accepted,true);
+ assert.equal((await status()).physicalAlarm,scheduled);
+ assert.equal((await status()).wakes,25);
  assert.equal((await (await post(42)).json()).accepted,true);
  assert.equal((await (await post(42)).json()).accepted,false);
  for(let i=0;i<80&&((await status()).recentWakes??[]).length<2;i++)await new Promise(r=>setTimeout(r,100));
