@@ -1,4 +1,4 @@
-import worker,{FirstDemo} from "../../src/free_host.mjs";
+import worker,{FirstDemo,telegram,infer,event} from "../../src/free_host.mjs";
 import {initialState} from "../../src/demo_policy.mjs";
 export class Fixture extends FirstDemo{
  constructor(ctx,env){
@@ -6,6 +6,13 @@ export class Fixture extends FirstDemo{
    super(ctx,{...env,AI:{run:async()=>({response:JSON.stringify(++n===1?{
      actions:[{action:"remember",text:"X".repeat(16500)},{action:"reply",text:"a".repeat(4095)+"🌙"},{action:"send",text:"ok"}],again:true
    }:n===2?{afterMs:100}:{actions:[]})})}});
+ }
+ async channels(){
+  const blocked=await telegram(this.env,"sendMessage",{allow_paid_broadcast:true});
+  const media=event({update_id:30,message:{from:{id:42,is_bot:false},chat:{id:42,type:"private"},photo:[{file_id:"sample"}]}},"42");
+  const other=event({update_id:31,callback_query:{data:"sample"}},"42");
+  const model=await infer({AI:{run:async name=>({response:name})}},"cloudflare","","","@cf/other/model");
+  return {blocked:blocked.error,media:media.role,other:other.role,model:model.raw};
  }
  async seed(){
   const s=initialState(Date.now());

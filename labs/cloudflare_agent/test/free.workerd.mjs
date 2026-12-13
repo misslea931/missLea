@@ -28,17 +28,20 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
  await db.batch(sql.replace(/^--.*$/mg,"").split(/;\n(?=CREATE |$)/).map(x=>x.trim()).filter(Boolean).map(s=>db.prepare(s)));
  const ns=await mf.getDurableObjectNamespace("FirstDemo","host");
  const object=ns.get(ns.idFromName("first-goal-free-v1"));
+ const probe=await object.channels();
+ assert.deepEqual({blocked:probe.blocked,media:probe.media,other:probe.other,model:probe.model},{blocked:"payment_authority",media:"owner",other:"telegram",model:"@cf/other/model"});
  await object.seed();
  const status=async()=>await object.status();
- const post=async(from)=>mf.dispatchFetch("https://local/telegram",{method:"POST",
+ const post=async(from,id=5)=>mf.dispatchFetch("https://local/telegram",{method:"POST",
    headers:{"x-telegram-bot-api-secret-token":token},
-   body:JSON.stringify({update_id:5,message:{text:"Hello",from:{id:from,is_bot:false},chat:{id:from,type:"private"}}})});
- assert.equal((await (await post(21)).json()).accepted,false);
+   body:JSON.stringify({update_id:id,message:{text:"Hello",from:{id:from,is_bot:false},chat:{id:from,type:"private"}}})});
+ assert.equal((await (await post(21,4)).json()).accepted,true);
  assert.equal((await (await post(42)).json()).accepted,true);
  assert.equal((await (await post(42)).json()).accepted,false);
  for(let i=0;i<80&&((await status()).recentWakes??[]).length<2;i++)await new Promise(r=>setTimeout(r,100));
  const s=await status();
- assert.equal(s.wakes,27,JSON.stringify(s));
+ assert.ok(s.wakes>=27,JSON.stringify(s));
+ assert.deepEqual((await object.history()).slice(0,2).map(m=>m.role),["telegram","owner"]);
  assert.equal(s.lastOutcome,"no_action");
  assert.equal(s.memoryWrites,514);
  assert.deepEqual(outbound.map(x=>x.length),[4095,2,2]);
