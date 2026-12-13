@@ -1,5 +1,7 @@
 # Cloudflare-only Agent + Memory + Sleep Lab
 
+**Active deployment.** See [current architecture](../../docs/free-runtime.md), [host](src/free_host.mjs), [agent seed](src/agent.mjs) and [workerd verification](test/free.workerd.mjs). Earlier experiments and first_demo.mjs below are historical.
+
 **Status: LIVE VERIFIED (2026-11-17) for bounded synthetic test.** Trusted operator deployed to `misslea-cloudflare-only-lab`. Actual receipt: `status=completed, wakes=2, modelCalls=2, events=3, blockedReason=null` after two native scheduled wakes, two Workers AI calls and retained tool output (38). [Verified private operator run](https://github.com/blondahouse/misslea-operator/actions/runs/43979791125) and [public synthetic status endpoint](https://misslea-cloudflare-only-lab.misslea931.workers.dev/status). Cloudflare Free usage/billing metrics have **not** been independently inspected; there is no claim of measured ongoing zero cost.
 Independent of running TinyFund. No user data, personal conversations, model API keys, paid providers, autonomous purchases, or external side effects.
 

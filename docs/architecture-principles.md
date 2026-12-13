@@ -1,5 +1,7 @@
 # Architectural principles
 
+**2026-12-13.** The [current operating contract](free-runtime.md) supersedes the earlier implementation details below. Miss Lea may replace her JavaScript, choose her own wake schedule and use dedicated free resources through the Secret Broker. Initiative is optional. Recovery credentials remain separate.
+
 These are guiding commitments for the research project, not a production deployment specification or permission to perform external actions.
 
 Miss Lea is intended to be portable and composed primarily of replaceable, existing solutions. The design must keep **code, actual operational state, valid authority records, external commitments and retained documents** portable across providers. The agent's **current subjective memory** should also remain portable to the extent that it still exists; intentionally forgotten experiences and lost historical personality states need not be reconstructed. The LLM, router, compute, storage, scheduler, channel and agent engine remain replaceable. See the [adopted Unified Living Memory concept](memory-concept.md) and [Cloudflare-first roadmap](memory-cloudflare-roadmap.md).

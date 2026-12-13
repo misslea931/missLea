@@ -1,5 +1,7 @@
 # Trusted Operator V2 and digital independence
 
+**2026-12-13.** The [current operating contract](free-runtime.md) supersedes the earlier implementation details below. Miss Lea may replace her JavaScript, choose her own wake schedule and use dedicated free resources through the Secret Broker. Initiative is optional. Recovery credentials remain separate.
+
 Updated 2026-12-13 UTC. [Public runtime](../labs/cloudflare_agent/src/first_demo.mjs) and [private control plane](https://github.com/misslea931/misslea-operator) are in the same organization with different write authorities.
 
 ## Operating agreement
