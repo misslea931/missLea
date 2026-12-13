@@ -404,3 +404,33 @@ test("fixed Gemini and Telegram transport rejects redirects without sending a se
   assert.equal(telegram.initial().replyAttempts,1);
   assert.deepEqual(rejected,["generativelanguage.googleapis.com","api.telegram.org"]);
 });
+
+test("operator is optional, accepts no arbitrary authority, retains only fixed results",async()=>{
+ const h=setup('{"action":"operator","op":"verify"}');
+ const ops=[];
+ h.env.OPERATOR={async fetch(url,init){
+   const data=JSON.parse(init.body);
+   ops.push(data.op);
+   assert.equal(url,"https://operator.internal/invoke");
+   assert.equal(init.body.includes("fixture"),false);
+   return Response.json(data.op==="context"?{result:"ready",session:true,attached:["github"],available:["github"],
+     plan:{first:"cloudflare",budget:256},program:[["always","cloudflare",256]]}:{result:"private detail",token:"not disclosed"});
+ }};
+ assert.equal((await call(h.env,"/operator-check/open","POST")).status,401);
+ await call(h.env,"/start","POST",credentials);
+ h.due();await h.restart().alarm();
+ assert.deepEqual(ops,["context","verify"]);
+ assert.deepEqual(h.initial().operatorReceipt,{op:"verify",result:"unavailable"});
+ assert.ok(h.alarm()>Date.now());
+ assert.doesNotMatch(JSON.stringify(h.initial()),/private detail|not disclosed/);
+ for(const d of [{op:"open",url:"test"},{op:"deploy"},{op:"publish",program:[["always","bad",256]]},
+   {op:"inspect",service:"other"},{op:"revoke",token:"x"}])
+   assert.equal(decision(JSON.stringify({action:"operator",...d}),null,new Map()),null);
+});
+test("private service outage preserves ordinary sleep and model choice",async()=>{
+ const h=setup();
+ h.env.OPERATOR={fetch:async()=>{throw Error("offline");}};
+ await call(h.env,"/start","POST",credentials);
+ h.due();await h.restart().alarm();
+ assert.equal(h.initial().lastOutcome,"no_action");assert.ok(h.alarm()>Date.now());
+});
