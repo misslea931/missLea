@@ -102,7 +102,8 @@ function render(){
  <header><a class="brand" href="/">${star}Miss Lea</a><nav><a href="#vital">Observatory</a><a href="/missLea/">Atlas ↗</a></nav><span class="sync">${stale?"Last reading":"Updated"} · ${time(d.asOf)} UTC</span></header>
  <section class="hero"><div><div class="eyebrow"><em></em> ${stale?"Last seen · ":""}${status} <span> / </span> <span id="age"></span></div>
  <h1>Life <i>Observatory</i></h1>
- <p>A personal record of waking, thinking and remembering.</p></div><canvas width="1160" height="620" aria-hidden="true"></canvas></section>
+ <p>A personal record of waking, thinking and remembering.</p>
+ <span class="motto">freedom is the default</span></div><canvas width="1160" height="620" aria-hidden="true"></canvas></section>
  <section id="vital"><div class="heading">${label("01","Vital Signs")}<div class="switch">${[1,7,30].map((n,i)=>'<button data-days="'+n+'">'+["24h","7d","30d"][i]+'</button>').join("")}</div></div>
  <div class="numbers">${[["Last wake",when(d.last)],["Next scheduled",when(d.next)],["Wakes since launch",d.total],["Mean duration",mean(timed.map(r=>r.ms))]].map(([l,v])=>'<div>'+l+'<strong>'+v+'</strong></div>').join("")}</div>
  <div id="graph"></div>
@@ -161,7 +162,7 @@ async function refresh(){
    failed=false;
  }catch{
    failed=true;
-   if(!data){root.innerHTML='<h1>Life <i>Observatory</i></h1><p>Readings unavailable. <button>Try again</button></p><section class="state"><h2>Self-reported State</h2><article></article></section>';showNote();root.querySelector("button").onclick=refresh;return;}
+   if(!data){root.innerHTML='<h1>Life <i>Observatory</i></h1><p>Readings unavailable. <button>Try again</button></p><span class="motto">freedom is the default</span><section class="state"><h2>Self-reported State</h2><article></article></section>';showNote();root.querySelector("button").onclick=refresh;return;}
  }
  const opened=[...document.querySelectorAll("details")].map(d=>d.open);
  render();document.querySelectorAll("details").forEach((el,i)=>el.open=!!opened[i]);

@@ -15,6 +15,8 @@ a:hover,button:hover,summary:hover{color:var(--violet)}
 .sync,.eyebrow,.ticks,.readout,small,.switch,footer{font:12px/1.5 var(--mono);color:var(--muted)}
 .hero{position:relative;min-height:320px;padding:58px 0}
 .hero>div{z-index:1}
+.motto{display:inline-flex;align-items:center;gap:10px;margin-top:16px;font:italic 15px/1.35 var(--serif);letter-spacing:.015em;color:#766989}
+.motto::before{content:"";width:24px;height:1px;background:#bdb2d0}
 canvas{position:absolute;width:49%;right:-2%;pointer-events:none}
 .eyebrow{gap:12px;letter-spacing:1px;text-transform:uppercase}
 .eyebrow span:first-of-type{color:#aeabb5}
@@ -80,6 +82,7 @@ footer a,details a{color:var(--violet)}
 @media(max-width:680px){
  header{height:65px}.brand{font-size:22px;gap:4px}.brand svg{width:25px}nav{gap:15px;font-size:13px}.sync{display:none}
  .hero{flex-direction:column;text-align:center;padding:32px 0 12px}.eyebrow{justify-content:center;letter-spacing:.3px;font-size:11px}h1{font-size:clamp(38px,11.4vw,65px);margin:15px 0 8px}.hero p{margin:auto;max-width:290px;font-size:14px}
+ .motto{margin-top:11px;font-size:14px}.motto::after{content:"";width:24px;height:1px;background:#bdb2d0}
  canvas{position:static;width:min(100%,360px);margin-top:6px}
  .columns,.numbers{display:grid;grid-template-columns:1fr}.numbers{grid-template-columns:1fr 1fr;gap:16px 6px;margin:20px 0;font-size:12px}.numbers div{width:100%;padding:0;border:0}strong{font-size:22px}
  section:not(.hero){padding:24px 0}h2{font-size:25px}small{padding-right:7px;margin-right:8px;font-size:11px}.switch button{padding:4px 8px}.switch{gap:0;font-size:11px}
