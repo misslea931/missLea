@@ -10,6 +10,7 @@ const token="a".repeat(40);
 const modules=list=>list.map(path=>({type:"ESModule",path:fileURLToPath(new URL(path,import.meta.url))}));
 const common={modulesRoot:fileURLToPath(new URL("..",import.meta.url)),compatibilityDate:"2026-11-16",cf:false};
 test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and memory",async t=>{
+ let listen=false;
  const outbound=[],profiles=[],commits=[];
  let sha="1".repeat(40),attempts=0;
  const broker=async req=>{
@@ -46,6 +47,7 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
      const d=await req.json();
      if(d.action==="config"&&d.id==="wake")return Response.json({value:{rules:[{sender:42,wake:true}]}});
      if(d.action==="config")return Response.json({value:[{profile:"any-model",model:"chosen"},{provider:"cloudflare"}]});
+     if(d.action==="api"&&listen)return Response.json({value:{data:{actions:[{action:"listen"}]}}});
      if(d.action==="api"){
        profiles.push(d.body.model);
        return Response.json({value:{status:429}});
@@ -116,4 +118,22 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
  assert.ok((await object.transport()).delivered);assert.ok((await object.transport()).delivered);
  assert.equal(outbound.length,4);assert.equal((await status()).replies,3);
  const p=await object.probe();assert.ok(p.db && p.rpc && p.vault);
+ listen=true;
+ await post(42,101);
+ for(let i=0;i<60&&(await status()).mode!=="listening";i++)await new Promise(r=>setTimeout(r,50));
+ const waiting=await status();
+ assert.equal(waiting.mode,"listening");
+ assert.equal(waiting.physicalAlarm,null);
+ await object.enqueue({id:"external",source:"external",data:{sender:10},kind:"example",role:"external"});
+ await post(31,102);
+ assert.equal((await status()).queuedEvents,2);
+ assert.equal((await status()).physicalAlarm,null);
+ await post(42,103);
+ for(let i=0;i<60&&(await status()).wakes===waiting.wakes;i++)await new Promise(r=>setTimeout(r,50));
+ assert.equal((await status()).wakes,waiting.wakes+1);
+ assert.equal((await status()).queuedEvents,0);
+ await object.control("pause");
+ await post(42,104);
+ assert.equal((await status()).physicalAlarm,null);
+ assert.equal((await status()).mode,"paused");
 });

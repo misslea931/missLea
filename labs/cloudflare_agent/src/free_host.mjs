@@ -343,6 +343,20 @@ export default {async fetch(req,env){
  if(path==="/publish-observatory")return json(await stub.exportReading());
  if(path==="/setup-observatory"){await setup(env.MEMORY_DB);return json({ready:!!await memory(env.MEMORY_DB)});}
  if(path==="/digital")return json(await digital(env));
+ if(path==="/mail-probe"){
+   const call=async d=>(await env.BROKER.fetch("https://broker.internal/",{method:"POST",body:JSON.stringify({action:"gmail",...d})})).json();
+   const marker="mail-"+crypto.randomUUID().replace(/[-0-9]/g,"x");
+   const created=await call({op:"draft",to:"misslea931@gmail.com",subject:marker,text:"Private draft check"});
+   const id=created.value?.data?.id;
+   if(!id)return json({created:false});
+   const result={created:true};
+   const path="drafts/"+id;
+   try{
+     const read=await call({path});
+     result.read=read.value?.data?.message?.text?.trim()==="Private draft check";
+   }finally{result.deleted=(await call({path,method:"DELETE"})).value?.status===204;}
+   return json(result);
+ }
  if(path==="/resources")return json(await resources(env));
  if(path==="/acceptance")return json(await acceptance(env));
  if(path==="/transport")return json(await stub.transport());
@@ -456,6 +470,8 @@ async function digital(env){
    if(start.error)return checks;
    const page=await b("go",{url:"https://misslea931.github.io/missLea/"});
    checks.browser=!!page.value?.view?.text||page.error||false;
+   const form=await b("fill",{selector:"#search",text:"Cloudflare"});
+   checks.form=form.value?.filled===true||form.error||false;
    const custody=await b("handoff");
    const denied=await b("read");
    const refused=await b("return");
