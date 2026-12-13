@@ -149,12 +149,12 @@ export const nodes=[
   {
     "id": "admin-api",
     "stage": "control",
-    "title": "Workers and Queues",
+    "title": "Cloudflare services",
     "provider": "Cloudflare API",
     "owner": "hybrid",
     "status": "verified",
-    "subtitle": "Deploy code and manage message queues",
-    "detail": "Miss Lea can publish and restore her module, manage Workers and operate queues. A live test created a queue, delivered and acknowledged a message and removed the queue.",
+    "subtitle": "Workers, Queues, D1, KV and Workers AI",
+    "detail": "Miss Lea can deploy Workers and manage queues, databases and KV namespaces. Separate credentials protect deployment and data access. Tests covered message delivery, SQL, KV readback and model inference. The historic lab database stays separate.",
     "tags": [
       "Versions",
       "Deploy",

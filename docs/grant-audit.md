@@ -1,6 +1,6 @@
 # Dedicated account and grant audit
 
-13 December 2026, 20:59 UTC. This is a snapshot of the deployed connections and the dedicated accounts visible during the review. It cannot certify that no other credentials or accounts exist. See the [operating contract](free-runtime.md) and [boundary register](delegated-access.md).
+13 December 2026, 21:14 UTC. This is a snapshot of the deployed connections and the dedicated accounts visible during the review. It cannot certify that no other credentials or accounts exist. See the [operating contract](free-runtime.md) and [boundary register](delegated-access.md).
 
 ## Change in effective access
 
@@ -18,14 +18,14 @@ The existing inventory action describes the account interface. These examples sh
 ]
 ```
 
-The account interface also accepts action cloudflare. Credential-bearing calls stay on the bound account and refuse redirects. The deployment key cannot be selected as a generic HTTP credential. Protected recovery services and historic labs remain separate. The data API adapter requires a separate data grant. No such grant was active at review time.
+The account interface also accepts action cloudflare. Credential-bearing calls stay on the bound account and refuse redirects. The deployment key cannot be selected as a generic HTTP credential. Protected recovery services and historic labs remain separate. A separate data credential provides access to D1, Workers KV and Workers AI. Use /d1/database, /storage/kv/namespaces, /ai/models/search and /ai/run with the same account interface. The live inventory advertises the data grant. For single KV writes use text or base64. The broker supplies application/octet-stream by default. See [KV commands](https://developers.cloudflare.com/kv/reference/kv-commands/).
 
 ## Observed grant inventory
 
 | Connection | Effective authority and evidence | Remaining gap and reason |
 | --- | --- | --- |
 | GitHub | Organization-owned public source, public organization site and private recovery repository. The installation selects both public repositories with Contents write and Metadata read. Temporary installation grants were created, rotated, revoked and rejected after revocation. | The API initially required owner authorization. The updated installation allows direct edits to the site repository. Repository administration and workflow changes remain outside the grant. The private recovery repository must remain independent. |
-| Cloudflare | Active Workers grant, service metadata, Queues and Durable Object namespace discovery. The continuing instance uses D1 and Workers AI bindings. | Direct account D1 and KV calls returned 401. AI catalog, Pages, R2, Vectorize and token management returned 403. These results refer to the current credential. No account or payment administration was delegated. |
+| Cloudflare | Workers, service metadata, Queues and Durable Object namespace discovery. A second grant adds D1 and KV management, model discovery and inference on [Workers Free](https://developers.cloudflare.com/workers-ai/platform/pricing/). | The original deployment token alone cannot access the data APIs. Pages, R2, Vectorize and token management returned 403 with that credential. The shared historic D1 database is excluded. No account or payment administration was delegated. |
 | Google | Dedicated identity and storage project. Drive OAuth refresh authorized drive.file. A temporary application file was created, checked and deleted. Gemini model discovery succeeded through the existing host binding. | Full Drive and mailbox access are separate grants. A signed-in Google session alone confers neither on a Worker. A wider Drive grant needs provider consent. Use a distinct project for replacement because [Google revocation](https://developers.google.com/identity/protocols/oauth2/web-server#tokenrevoke) invalidates all grants for the project. |
 | Backblaze | The new application key covers the dedicated bucket without a prefix. A synthetic object was written, found in a listing, read back and removed by version ID. | The account retains authority to issue and revoke keys. The agent has no billing authority. |
 | Telegram | The existing bot, private owner, active webhook and RPC passed live checks. No chat text was needed. | Bot API permissions do not authorize a personal session, owner reassignment or spending. No payment authority was added. |
@@ -34,11 +34,14 @@ The account interface also accepts action cloudflare. Credential-bearing calls s
 
 ## Private verification records
 
+- [Post-release scope checks](https://github.com/misslea931/misslea-operator/actions/runs/49164653781) verified D1, KV and Workers AI with the dedicated token separately from the deployment token.
 - [Effective grants](https://github.com/misslea931/misslea-operator/actions/runs/49159423535) and [installation token lifecycle](https://github.com/misslea931/misslea-operator/actions/runs/49159491606).
 - [Broker publication](https://github.com/misslea931/misslea-operator/actions/runs/49159560569), [cloud integration tests](https://github.com/misslea931/misslea-operator/actions/runs/49159609403) and [storage verification](https://github.com/misslea931/misslea-operator/actions/runs/49158600671).
 - [Site repository check](https://github.com/misslea931/misslea-operator/actions/runs/49159510710). The installation created and read a uniquely named branch at the existing commit, deleted the branch and verified 404. One earlier revocation check still returned 200 after deletion. Fresh uncached verification on new short-lived grants returned 401. The original transient grant is no longer available for a direct retest.
 - [Queue round trip](https://github.com/misslea931/misslea-operator/actions/runs/49158949979). The private runner invoked the same broker implementation against the real account. It created a fresh queue and pull consumer, matched the delivered payload, acknowledged its lease, removed the consumer and queue, and verified HTTP 404. This was an operational check independent of the agent's choices.
 - [B2 candidate test](https://github.com/misslea931/misslea-operator/actions/runs/49162287641), [activation](https://github.com/misslea931/misslea-operator/actions/runs/49162347930) and [cloud readback](https://github.com/misslea931/misslea-operator/actions/runs/49162359187). The prior grant is excluded from normal deployment. [Initial retirement check](https://github.com/misslea931/misslea-operator/actions/runs/49162691736) still accepted the old credential. After the owner revoked it, the [retirement check](https://github.com/misslea931/misslea-operator/actions/runs/49162882809) verified the replacement and received HTTP 401 for its predecessor. The obsolete sealed entry was deleted and its absence confirmed.
+- [Data grant verification](https://github.com/misslea931/misslea-operator/actions/runs/49164433775) used the broker client from the private runner. It created a temporary database, executed a test query and deleted the database. It created a KV namespace, wrote, read and deleted one value, then removed the namespace. It also read the model catalog and obtained an embedding. The two previous KV attempts returned 404 for a JSON content type. Both cleaned up their temporary resources.
+- [Broker release](https://github.com/misslea931/misslea-operator/actions/runs/49164528367) checked the installed secret bindings, private route, unchanged D1 identity and host namespace. [Live service probe](https://github.com/misslea931/misslea-operator/actions/runs/49164585755) and [cloud storage checks](https://github.com/misslea931/misslea-operator/actions/runs/49164589623) succeeded after release. [Ordinary wake 29](https://github.com/misslea931/misslea-operator/actions/runs/49163991733) selected no action. The schedule and physical alarm still matched after release.
 
 ## B2 spending boundary
 
