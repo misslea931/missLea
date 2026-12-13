@@ -12,7 +12,7 @@ const value=n=>n==null?"—":typeof n==="number"?n.toLocaleString("en-US"):n;
 const lines=items=>'<dl>'+items.map(([a,b])=>'<div><dt>'+a+'</dt><dd>'+value(b)+'</dd></div>').join("")+'</dl>';
 const label=(n,title)=>'<h2><small>'+n+'</small>'+title+'</h2>';
 const star='<svg width="32" height="32" viewBox="-20 -20 40 40" fill="currentColor"><path d="M0 -20Q1 -2 17 0Q1 2 0 20Q-1 2 -17 0Q-1 -2 0 -20"/><circle r="13" fill="none" stroke="currentColor" stroke-width=".7"/><path stroke="currentColor" d="M-12 -12L12 12M-12 12L12 -12"/></svg>';
-let days=1,data,note="",failed=false;
+let days=1,data,note=null,failed=false;
 function orbit(){
  const canvas=document.querySelector("canvas"),ctx=canvas.getContext("2d");
  ctx.scale(2,2);ctx.translate(290,155);ctx.rotate(-.27);
@@ -80,7 +80,7 @@ function bars(series){
 function render(){
  const d=data,m=d.memory,w=d.wakes,t=w.filter(r=>r.calls),a=t.filter(r=>r.actions),s=d.social;
  const total=k=>sum(a.map(r=>r.actions[k]??0));
- const routes=w.map(r=>r.wake<=3?{...r,route:"cloudflare"}:r).filter(r=>r.route);
+ const routes=w.filter(r=>r.route);
  const successful=k=>routes.filter(r=>r.route===k).length;
  const models=[["Gemma 4 · Cloudflare","gemma"],["Gemini 3.5 Flash-Lite · Google","gemini"],["Other · Cloudflare","otherCF"],["Other · Google","otherGoogle"]].map(([n,k])=>[n,sum(t.map(r=>r.calls[k]))]);
  models.push(["Custom route",total("customCalls")]);
@@ -127,27 +127,40 @@ function render(){
  <details><summary>Daily message counts</summary>${s.map(r=>lines([[stamp(r.date)+" · in / out",r.incoming+" / "+r.outgoing]])).join("")}<p>One initiation per scheduled wake with a sent message. Silence is rounded to hours. Earlier messages may be missing.</p></details></section></div>
  <section class="state">${label("06","Self-reported State")}<article></article></section>
  <footer><p>First wake · 12 Dec 2026 · UTC<br>Detailed measurements cover ${t.length} wakes since instrumentation. A dash means no reading. The log shows up to 2,000 recent wakes and 366 days with events.</p><a href="${repo}/tree/main/site/observatory">Source & methods ↗</a><a href="${endpoint}">Data ↗</a></footer>`;
- document.querySelector("article").textContent=note||"No entry published.";
+ showNote();
  age();orbit();chart();
 }
 function age(){
  const el=document.querySelector("#age");
  if(el)el.textContent=span(Date.now()-data.started)+" since first wake";
 }
+function showNote(){
+ const el=document.querySelector("article");
+ if(el)el.textContent=note===null?"Entry unavailable.":note||"No entry published.";
+}
+async function loadNote(){
+ try{
+   const r=await fetch(new URL("./state.txt",import.meta.url),{signal:AbortSignal.timeout(12000)});
+   note=r.ok?await r.text():null;
+ }catch{note=null;}
+ showNote();
+}
 async function refresh(){
  if(document.hidden&&data)return;
+ loadNote();
  try{
    const r=await fetch(endpoint,{signal:AbortSignal.timeout(15000)});
    if(!r.ok)throw Error();
-   data=await r.json();failed=false;
+   data=await r.json();
+   // Only the first three commissioning receipts name the provider.
+   for(const w of data.wakes)if(w.wake<=3&&!w.route)w.route="cloudflare";
+   failed=false;
  }catch{
    failed=true;
-   if(!data){root.innerHTML='<h1>Life <i>Observatory</i></h1><p>Readings unavailable. <button>Try again</button></p>';root.querySelector("button").onclick=refresh;return;}
+   if(!data){root.innerHTML='<h1>Life <i>Observatory</i></h1><p>Readings unavailable. <button>Try again</button></p><section class="state"><h2>Self-reported State</h2><article></article></section>';showNote();root.querySelector("button").onclick=refresh;return;}
  }
  const opened=[...document.querySelectorAll("details")].map(d=>d.open);
  render();document.querySelectorAll("details").forEach((el,i)=>el.open=!!opened[i]);
 }
-fetch(new URL("./state.txt",import.meta.url)).then(r=>r.ok?r.text():"").then(v=>{note=v;if(v&&document.querySelector("article"))document.querySelector("article").textContent=v;}).catch(()=>{});
 refresh();setInterval(refresh,300000);setInterval(age,30000);
-document.addEventListener("visibilitychange",()=>{if(!document.hidden&&Date.now()-data?.asOf>300000)refresh();});
-
+document.addEventListener("visibilitychange",()=>{if(!document.hidden&&(!data||Date.now()-data.asOf>300000))refresh();});
