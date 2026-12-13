@@ -557,13 +557,13 @@ export const nodes=[
     "provider": "Google Drive",
     "owner": "external",
     "status": "verified",
-    "subtitle": "Application files",
-    "detail": "OAuth renewal and file creation, metadata readback and deletion verified within drive.file.",
+    "subtitle": "Dedicated Drive",
+    "detail": "Full Drive consent for the dedicated identity. The broker verified OAuth renewal, file creation, rename, readback and deletion. Gmail access stays separate.",
     "tags": [
       "OAuth",
       "Storage"
     ],
-    "source": "https://github.com/misslea931/missLea/blob/main/docs/free-runtime.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/grant-audit.md"
   },
   {
     "id": "restore",
@@ -855,12 +855,12 @@ export const edges=[
   {
     "from": "broker",
     "to": "drive",
-    "label": "drive.file"
+    "label": "Drive OAuth"
   },
   {
     "from": "broker",
     "to": "b2",
-    "label": "prefix grant"
+    "label": "bucket grant"
   },
   {
     "from": "admin-api",
