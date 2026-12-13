@@ -30,6 +30,9 @@ async function telegram(env,method,body={}){
  if(!r.ok)return {ok:false,status:r.status};
  return r.json();
 }
+async function sendPart(env,text){
+ return telegram(env,"sendMessage",{chat_id:env.TELEGRAM_OWNER_ID,text,link_preview_options:{is_disabled:true}});
+}
 async function infer(env,route,system,context){
  try{
    if(route==="cloudflare"){
@@ -67,7 +70,7 @@ class Channel extends RpcTarget{
      if(!await this.#host.reserve(this.#sequence,"reply"))return {ok:false,sent};
      const env=this.#host.env;
      try{
-       const r=await telegram(env,"sendMessage",{chat_id:env.TELEGRAM_OWNER_ID,text:part,link_preview_options:{is_disabled:true}});
+       const r=await sendPart(env,part);
        if(!r.ok)return {ok:false,sent,status:r.status};
        await this.#host.record(part);
        sent++;
@@ -172,6 +175,21 @@ export class FirstDemo extends DurableObject {
      if(r?.pause===true){s.mode="agent_paused";s.nextAt=null;}
    });
  }
+ // One owner-requested technical receipt outside the agent conversation and wake history.
+ async transport(){
+   const marker="free-transport-receipt";
+   const claimed=await this.ctx.storage.transaction(async t=>{
+     const s=await t.get(key);
+     if(s.mode!=="active"||s.pending||!s.daily.ingress||await t.get(marker))return false;
+     await t.put(marker,"claimed");
+     return true;
+   });
+   if(!claimed)return {delivered:(await this.ctx.storage.get(marker))==="sent"};
+   const r=await sendPart(this.env,"[Technical check] Telegram transport verified. This is a delivery test, not a message from Miss Lea.");
+   const delivered=r.ok===true&&String(r.result?.chat?.id)===this.env.TELEGRAM_OWNER_ID&&Number.isSafeInteger(r.result?.message_id);
+   if(delivered)await this.ctx.storage.put(marker,"sent");
+   return {delivered};
+ }
  async expedite(){
    return this.mutate((s,now)=>{
      if(s.mode!=="active"||s.pending||s.lastOutcome!=="no_action"||s.nextAt<=now)return {ok:false};
@@ -197,6 +215,7 @@ export default {async fetch(req,env){
  if(req.method!=="POST")return json({},405);
  if(["/pause","/resume","/stop"].includes(path))return json(await stub.control(path.slice(1)));
  if(path==="/acceptance")return json(await acceptance(env));
+ if(path==="/transport")return json(await stub.transport());
  if(path==="/expedite")return json(await stub.expedite());
  if(path==="/probe"){
    const probe=await stub.probe();

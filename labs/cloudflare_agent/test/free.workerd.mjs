@@ -17,7 +17,7 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
     bindings:{DEMO_ADMIN_TOKEN:token,TELEGRAM_OWNER_ID:"42",TELEGRAM_WEBHOOK_SECRET:token,TELEGRAM_BOT_TOKEN:"fixture"},
     outboundService:async r=>{
       assert.equal(new URL(r.url).hostname,"api.telegram.org");
-      outbound.push((await r.json()).text);return Response.json({ok:true});
+      outbound.push((await r.json()).text);return Response.json({ok:true,result:{chat:{id:42},message_id:7}});
     }},
   {...common,name:"agent",modules:modules(["../src/agent.mjs"]),d1Databases:{MEMORY_DB:id},
     serviceBindings:{BROKER:async()=>Response.json({value:{}})}}
@@ -44,5 +44,7 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
  assert.deepEqual(outbound.map(x=>x.length),[4095,2,2]);
  assert.equal(s.nextAt,s.physicalAlarm);
  assert.equal((await db.prepare("SELECT length(content) n FROM living_memory").first()).n,16500);
+ assert.ok((await object.transport()).delivered);assert.ok((await object.transport()).delivered);
+ assert.equal(outbound.length,4);assert.equal((await status()).replies,3);
  const p=await object.probe();assert.ok(p.db && p.rpc && p.vault);
 });
