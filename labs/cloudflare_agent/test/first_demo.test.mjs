@@ -424,7 +424,7 @@ test("operator is optional, accepts no arbitrary authority, retains only fixed r
  assert.ok(h.alarm()>Date.now());
  assert.doesNotMatch(JSON.stringify(h.initial()),/private detail|not disclosed/);
  for(const d of [{op:"open",url:"test"},{op:"deploy"},{op:"publish",program:[["always","bad",256]]},
-   {op:"inspect",service:"other"},{op:"revoke",token:"x"}])
+   {op:"inspect",service:"https://other"},{op:"revoke",token:"x"}])
    assert.equal(decision(JSON.stringify({action:"operator",...d}),null,new Map()),null);
 });
 test("private service outage preserves ordinary sleep and model choice",async()=>{
