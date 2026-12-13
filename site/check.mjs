@@ -20,7 +20,7 @@ for(const e of edges){
  assert.ok(ids.has(e.from)&&ids.has(e.to),JSON.stringify(e));
  assert.ok(e.label);
 }
-assert.equal(metadata.asOf,"2026-11-18");
+assert.equal(metadata.asOf,"2026-12-13");
 assert.equal(nodes.find(n=>n.id==="memory-manager").status,"verified");
 assert.equal(nodes.find(n=>n.id==="d1").status,"verified");
 assert.ok(edges.some(e=>e.from==="memory-manager"&&e.to==="d1"));

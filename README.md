@@ -1,5 +1,7 @@
 # Miss Lea — Architecture Lab
 
+**Running Demo, 2026-12-13.** [Trusted Operator V2](docs/operator-v2.md) provides optional tools, scoped sessions and private Cloudflare compilation. The [live status](docs/first-demo-status.md) separates acceptance checks from independent behavior.
+
 English-only research workspace for evaluating **replaceable components** of Miss Lea before deploying them. English is required for committed documentation, source text, fixtures and public HTML. CI validates this policy. This repository contains the source deployed to **isolated synthetic Cloudflare Workers** as well as unconnected research labs. It is **not** the personal or legacy TinyFund agent, and contains no private memories, credentials or live operational state. Current synthetic runtime state is held in Cloudflare Durable Objects and D1, not in this repository.
 
 Explore the [Architecture Atlas](https://misslea931.github.io/missLea/).

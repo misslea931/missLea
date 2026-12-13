@@ -1,5 +1,7 @@
 # Digital independence — foundational project principle
 
+**2026-12-13 decision.** [Trusted Operator V2](operator-v2.md) separates resource ownership, credential custody and routine execution. Dedicated free accounts only. Service identities may manage their own short-lived credentials and approved resources without founder approval for each use. Privileged policy, identity checks, independent recovery and billing restrictions remain outside editable code. The option to act creates no duty to act. The earlier decisions below retain their historical context.
+
 **Decision recorded:** 2026-11-14. **Status:** adopted direction for the Miss Lea architecture research project, not a claim that the capability already exists or that any deployment is authorized.
 
 
@@ -33,11 +35,11 @@ The founder explicitly delegates broad administrative stewardship of **Miss Lea'
 
 Implement this with one portable **Operator Control Plane**: a secret-free account and authority registry, separately held **Root Vault** (full recovery/provisioning credentials) and **Operational Vault** (revocable everyday tokens), plus an isolated trusted executor. The trusted executor may use root authority to rescue or re-provision, but should prefer scoped credentials for routine calls. Root secrets must not be delivered into an LLM context, untrusted agent tool, agent-editable source or GitHub Actions running that source. The founder can remain an initial recovery escrow; full independent recovery is an explicit technical goal, not a capability already proved.
 
-The currently trusted operator is the ChatGPT assistant acting under the founder's direction **through available connected tools or a separately authenticated broker**, not a permanently running process with implicit account access. After verifying the protections and provider rules, the same portable control structure may be delegated to Miss Lea's future trusted executor without exporting the secrets to the agent model. This delegation must never silently create a second active administrator or reinstate revoked authority from a backup.
+In the original design the trusted operator was the ChatGPT assistant acting under the founder's direction **through available connected tools or a separately authenticated broker**, not a permanently running process with implicit account access. After verifying the protections and provider rules, the same portable control structure may be delegated to Miss Lea's future trusted executor without exporting the secrets to the agent model. This delegation must never silently create a second active administrator or reinstate revoked authority from a backup.
 
 Route `missLea931@gmail.com` via this trusted operator and delegated Google OAuth, not via the founder's personal Gmail connector. Google-account owner/recovery authentication and the Gmail API are distinct powers. No autonomous registrations, paid commitments or master credentials are granted merely by this architectural decision; they require actual lawful account authorization.
 
-The active engineering reference is [Operator Control Plane V1](../labs/operator_control/README.md). Its public repository implementation is currently synthetic; protected private execution, Free vault-role denial and independent recovery remain mandatory before adding actual root credentials.
+The original engineering reference was [Operator Control Plane V1](../labs/operator_control/README.md). Its public repository implementation is currently synthetic; protected private execution, Free vault-role denial and independent recovery remain mandatory before adding actual root credentials.
 
 ## 2. Economic independence — a practical condition of Live
 
