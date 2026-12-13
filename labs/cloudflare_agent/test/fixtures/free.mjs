@@ -1,0 +1,18 @@
+import worker,{FirstDemo} from "../../src/free_host.mjs";
+import {initialState} from "../../src/demo_policy.mjs";
+export class Fixture extends FirstDemo{
+ constructor(ctx,env){
+   let n=0;
+   super(ctx,{...env,AI:{run:async()=>({response:JSON.stringify(++n===1?{
+     actions:[{action:"remember",text:"X".repeat(16500)},{action:"reply",text:"a".repeat(4095)+"🌙"},{action:"send",text:"ok"}],again:true
+   }:n===2?{afterMs:100}:{actions:[]})})}});
+ }
+ async seed(){
+  const s=initialState(Date.now());
+  s.mode="active";s.wakes=25;s.daily.wakes=25;s.nextAt=Date.now()+60000;
+  s.memoryWrites=513;
+  await this.ctx.storage.put("demo-v1-state",s);
+  await this.ctx.storage.setAlarm(s.nextAt);
+ }
+}
+export default worker;

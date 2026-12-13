@@ -34,3 +34,4 @@ jobs:
       - run: npm run build:integrated
       - run: npm run build:demo
       - run: node --test test/first_demo.workerd.mjs
+      - run: node --test test/free.workerd.mjs
