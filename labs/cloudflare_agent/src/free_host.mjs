@@ -196,6 +196,7 @@ export default {async fetch(req,env){
  if(path==="/status")return json(await stub.status());
  if(req.method!=="POST")return json({},405);
  if(["/pause","/resume","/stop"].includes(path))return json(await stub.control(path.slice(1)));
+ if(path==="/acceptance")return json(await acceptance(env));
  if(path==="/expedite")return json(await stub.expedite());
  if(path==="/probe"){
    const probe=await stub.probe();
@@ -206,3 +207,35 @@ export default {async fetch(req,env){
  }
  return json({},404);
 }};
+async function acceptance(env){
+ const call=async command=>{
+   const r=await env.BROKER.fetch("https://broker.internal/",{method:"POST",body:JSON.stringify(command)});
+   return r.json();
+ };
+ const random=crypto.randomUUID();
+ const name="misslea-free-check-"+random;
+ const secret=op=>call({action:"secret",op,id:random,origin:"https://github.com"});
+ const checks={};
+ checks.generated=(await secret("generate")).value?.status==="stored";
+ checks.rotated=(await secret("rotate")).value?.status==="stored";
+ await secret("forget");
+ const inventory=(await call({action:"inventory"})).value;
+ checks.forgotten=inventory?.handles?.includes(random)===false;
+ checks.protected=(await call({action:"worker",op:"deploy",name:"misslea-secret-broker",source:""})).error==="scope";
+ const gh=await call({action:"github",path:"/branches/main"});
+ checks.github=gh.value?.status===200;
+ for(const service of ["drive","b2"]){
+   const r=await call({action:"storage",service,op:"inspect"});
+   checks[service]=r.value==="available"?"available":r.error??"unknown";
+ }
+ const source="export default {fetch(){return new Response('"+random+"')}}";
+ const worker=op=>call({action:"worker",op,name,source});
+ const result=await worker("deploy");
+ checks.published=result.value?.status==="published"||result.error;
+ try{
+   checks.source=(await worker("source")).value===source;
+ }finally{checks.removed=(await worker("remove")).value?.status==="removed";}
+ const current=await call({action:"worker",op:"source"});
+ checks.self=typeof current.value==="string"&&current.value.length>0;
+ return checks;
+}
