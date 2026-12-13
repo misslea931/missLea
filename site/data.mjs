@@ -542,8 +542,8 @@ export const nodes=[
     "provider": "Backblaze B2",
     "owner": "external",
     "status": "verified",
-    "subtitle": "Dedicated bucket prefix",
-    "detail": "Write and delete by version verified. This B2 grant omits file read and file listing. Keep the file ID returned by uploads.",
+    "subtitle": "Dedicated bucket access",
+    "detail": "The replacement grant covers the whole dedicated bucket. A temporary object was uploaded, listed, read back and removed by version ID. Account key management remains separate.",
     "tags": [
       "Storage",
       "Grant"
