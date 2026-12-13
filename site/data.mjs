@@ -90,7 +90,7 @@ export const nodes=[
     "owner": "external",
     "status": "verified",
     "subtitle": "Release and diagnostic workflow",
-    "detail": "The private repository holds recovery and credential code. The organization installation currently includes the public repository. Private recovery remains outside it.",
+    "detail": "The private repository holds recovery and credential code. The organization installation includes the public source and site repositories. Private recovery remains outside it.",
     "tags": [
       "GitHub Actions",
       "Recovery"

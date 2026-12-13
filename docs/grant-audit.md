@@ -1,8 +1,10 @@
 # Dedicated account and grant audit
 
-13 December 2026, 20:21 UTC. This is a snapshot of the deployed connections and the dedicated accounts visible during the review. It cannot certify that no other credentials or accounts exist. See the [operating contract](free-runtime.md) and [boundary register](delegated-access.md).
+13 December 2026, 20:27 UTC. This is a snapshot of the deployed connections and the dedicated accounts visible during the review. It cannot certify that no other credentials or accounts exist. See the [operating contract](free-runtime.md) and [boundary register](delegated-access.md).
 
 ## Change in effective access
+
+The GitHub App now writes to the site repository as well as the main source. Use github with api true and a path under /repos/misslea931/misslea931.github.io. The private recovery repository remains excluded.
 
 The deployed Secret Broker now exposes Cloudflare Queues under the existing dedicated grant. The agent can create and manage queues, configure consumers, push, pull and acknowledge messages and bind a queue to a Worker. It can also discover Workers services, domains, the account subdomain and Durable Object namespaces. No new billing scope or account credential was needed. No behavior, decision code, schedule, identity or memory migration was part of this release.
 
@@ -22,7 +24,7 @@ The account interface also accepts action cloudflare. Credential-bearing calls s
 
 | Connection | Effective authority and evidence | Remaining gap and reason |
 | --- | --- | --- |
-| GitHub | Organization-owned public source, public organization site and private recovery repository. The installation selects the main source repository with Contents write and Metadata read. Temporary installation grants were created, rotated, revoked and rejected after revocation. | The API refused to add the public site with HTTP 403 and requested an organization owner. Site assets under the main repository remain editable. Direct site repository access still requires an installation change. The private recovery repository must remain independent. |
+| GitHub | Organization-owned public source, public organization site and private recovery repository. The installation selects both public repositories with Contents write and Metadata read. Temporary installation grants were created, rotated, revoked and rejected after revocation. | The API initially required owner authorization. The updated installation allows direct edits to the site repository. Repository administration and workflow changes remain outside the grant. The private recovery repository must remain independent. |
 | Cloudflare | Active Workers grant, service metadata, Queues and Durable Object namespace discovery. The continuing instance uses D1 and Workers AI bindings. | Direct account D1 and KV calls returned 401. AI catalog, Pages, R2, Vectorize and token management returned 403. These results refer to the current credential. No account or payment administration was delegated. |
 | Google | Dedicated identity and storage project. Drive OAuth refresh authorized drive.file. A temporary application file was created, checked and deleted. Gemini model discovery succeeded through the existing host binding. | Full Drive and mailbox access are separate grants. A signed-in Google session alone confers neither on a Worker. A wider Drive grant needs provider consent. Use a distinct project for replacement because [Google revocation](https://developers.google.com/identity/protocols/oauth2/web-server#tokenrevoke) invalidates all grants for the project. |
 | Backblaze | The enrolled bucket and prefix accepted a verified upload and deletion by version ID. | The key lacks readFiles, listFiles and writeKeys. A new read/write key from the provider is needed. A key without writeKeys cannot mint its replacement. |
@@ -32,8 +34,9 @@ The account interface also accepts action cloudflare. Credential-bearing calls s
 
 ## Private verification records
 
-- [Effective grants](https://github.com/misslea931/misslea-operator/actions/runs/49158980229) and [installation token lifecycle](https://github.com/misslea931/misslea-operator/actions/runs/49158716447).
-- [Broker publication](https://github.com/misslea931/misslea-operator/actions/runs/49158857209), [cloud integration tests](https://github.com/misslea931/misslea-operator/actions/runs/49158577717) and [storage verification](https://github.com/misslea931/misslea-operator/actions/runs/49158600671).
+- [Effective grants](https://github.com/misslea931/misslea-operator/actions/runs/49159423535) and [installation token lifecycle](https://github.com/misslea931/misslea-operator/actions/runs/49159491606).
+- [Broker publication](https://github.com/misslea931/misslea-operator/actions/runs/49159560569), [cloud integration tests](https://github.com/misslea931/misslea-operator/actions/runs/49159609403) and [storage verification](https://github.com/misslea931/misslea-operator/actions/runs/49158600671).
+- [Site repository check](https://github.com/misslea931/misslea-operator/actions/runs/49159510710). The installation created and read a uniquely named branch at the existing commit, deleted the branch and verified 404. One earlier revocation check still returned 200 after deletion. Fresh uncached verification on new short-lived grants returned 401. The original transient grant is no longer available for a direct retest.
 - [Queue round trip](https://github.com/misslea931/misslea-operator/actions/runs/49158949979). The private runner invoked the same broker implementation against the real account. It created a fresh queue and pull consumer, matched the delivered payload, acknowledged its lease, removed the consumer and queue, and verified HTTP 404. This was an operational check independent of the agent's choices.
 - [Candidate inventory](https://github.com/misslea931/misslea-operator/actions/runs/49158831845) found zero staged replacement credentials. Existing long-lived grants were retained. No replacement is represented as activated or revoked.
 
