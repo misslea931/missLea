@@ -1,5 +1,7 @@
 # First autonomous Demo — launch status
 
+**Current release, 2026-12-13 UTC.** [Operator V2](operator-v2.md) is integrated through [PR 67](https://github.com/misslea931/missLea/pull/67) and [PR 68](https://github.com/misslea931/missLea/pull/68). The first post-upload reads lagged. [Authenticated production verification](https://github.com/misslea931/misslea-operator/actions/runs/49045573808) confirmed source 8d5e6924f23f249a78d0a5554fd62b968b752f5a, an active clock, 11 wakes, one reply, physical alarm 1797122822124, private module execution and service availability. The table below describes the earlier launch.
+
 **State: accepted and active in normal mode on Cloudflare.** Updated 2026-12-12 UTC. This file tracks the [launch contract](first-demo-launch.md). The [operator runbook](first-demo-runbook.md) covers controls and recovery. The Operator repository and the linked operational receipts require owner access.
 
 | Check | Evidence |

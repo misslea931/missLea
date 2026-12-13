@@ -1,9 +1,9 @@
 export const metadata={
-  "version": "1.0",
-  "asOf": "2026-11-18",
+  "version": "2.0",
+  "asOf": "2026-12-13",
   "description": "Observed source and provider evidence, not a live-system dashboard. All architecture data is public-safe.",
   "repo": "misslea931/missLea",
-  "operator": "blondahouse/misslea-operator"
+  "operator": "misslea931/misslea-operator"
 };
 
 export const categories=[
@@ -71,32 +71,32 @@ export const nodes=[
     "id": "founder",
     "stage": "control",
     "title": "Delegated control",
-    "provider": "Founder → trusted operator",
+    "provider": "Independent custody",
     "owner": "policy",
-    "status": "planned",
-    "subtitle": "Current stewardship during development",
-    "detail": "The founder currently authorizes actions. ChatGPT acts as a trusted operator under explicit instructions. A future independent Miss Lea needs independently verified authority transfer; memory migration alone grants no permissions.",
+    "status": "verified",
+    "subtitle": "Human recovery and required approvals",
+    "detail": "Routine tools use dedicated free resources. The founder handles required human verification. No personal infrastructure or payment authority is delegated.",
     "tags": [
       "Authority",
       "Recovery"
     ],
-    "source": "https://github.com/misslea931/missLea/blob/main/docs/digital-independence.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/operator-v2.md"
   },
   {
     "id": "git-private",
     "stage": "control",
     "title": "Operator repository",
-    "provider": "GitHub • private",
+    "provider": "misslea931/misslea-operator",
     "owner": "external",
     "status": "verified",
-    "subtitle": "Private trusted automation",
-    "detail": "The private operator repository exists and has performed authenticated Infisical OIDC checks. It is a privileged operational control surface, not an agent's unrestricted executor.",
+    "subtitle": "Private release authority",
+    "detail": "The app can write only to the public repository. Private release code, policy and recovery controls stay outside the editable program.",
     "tags": [
       "GitHub Actions",
       "OIDC",
       "CI"
     ],
-    "source": "https://github.com/blondahouse/misslea-operator"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/operator-v2.md"
   },
   {
     "id": "infisical-root",
@@ -151,17 +151,17 @@ export const nodes=[
     "id": "admin-api",
     "stage": "control",
     "title": "Account provisioning",
-    "provider": "Cloudflare API + own adapter",
+    "provider": "Private compiler",
     "owner": "hybrid",
-    "status": "code",
-    "subtitle": "Cloudflare API management adapter",
-    "detail": "The public Operator Control Lab contains a synthetic Cloudflare/Infisical administration prototype. Integration and live privileges must be separately verified.",
+    "status": "verified",
+    "subtitle": "Test and deploy a bounded program",
+    "detail": "The compiler publishes only the isolated wake module. Live acceptance verified module bytes and rollback through the dedicated Cloudflare API.",
     "tags": [
       "Workers Admin",
       "Account Tokens",
       "Provision"
     ],
-    "source": "https://github.com/misslea931/missLea/tree/main/labs/operator_control"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/operator-v2.md"
   },
   {
     "id": "email",
@@ -183,33 +183,33 @@ export const nodes=[
     "id": "registry",
     "stage": "control",
     "title": "Authority registry",
-    "provider": "Own • Identity Lab / SQLite",
+    "provider": "Private catalog",
     "owner": "internal",
-    "status": "lab",
-    "subtitle": "Account holders, grants and recovery",
-    "detail": "A synthetic registry models ownership, grants, expiration and revocation. Live provider authorization and contractual decisions are not implemented by the fixture.",
+    "status": "verified",
+    "subtitle": "Scoped adapter admission",
+    "detail": "The current cloud catalog advertises authorized service handles. New providers require an independent ownership and free-tier check.",
     "tags": [
       "SQLite",
       "Grants",
       "Audit"
     ],
-    "source": "https://github.com/misslea931/missLea/tree/main/labs/identity"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/operator-v2.md"
   },
   {
     "id": "broker",
     "stage": "control",
     "title": "Credential Broker",
-    "provider": "Own • planned",
+    "provider": "Trusted Operator V2",
     "owner": "internal",
-    "status": "planned",
-    "subtitle": "Allowed actions without exposing keys",
-    "detail": "Proposed trusted intermediary resolves dedicated secrets only inside protected execution and returns operation results without exposing credentials to the agent model.",
+    "status": "verified",
+    "subtitle": "Encrypted short-lived sessions",
+    "detail": "The private Worker issues, stores, verifies, rotates and revokes scoped GitHub sessions. Only fixed receipts enter wake context.",
     "tags": [
       "Privileged ops",
       "Auditing",
       "Provider APIs"
     ],
-    "source": "https://github.com/misslea931/missLea/tree/main/labs/operator_control"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/operator-v2.md"
   },
   {
     "id": "worker",
@@ -218,78 +218,78 @@ export const nodes=[
     "provider": "Cloudflare Workers Free",
     "owner": "external",
     "status": "verified",
-    "subtitle": "Current integrated synthetic Cloudflare Worker",
-    "detail": "The distinct misslea-core-memory-lab Worker hosts the current isolated Core + Memory Manager + D1 experiment. Live read-only evidence (2026-11-17 22:03:52 UTC): 4 native wakes, 4 Workers AI calls, 2 D1 memory writes, 4 reads and 3 memory contexts. A malformed decision blocked that run, but an explicitly authorized same-run resume at 2026-11-17 23:04 UTC preserved D1 state and counters, set resumeCount=1, and verified a physical alarm for 2026-11-18 00:01 UTC. The fifth wake has not yet been observed. General autonomous recovery and Free quota verification remain open.",
+    "subtitle": "Active first Demo",
+    "detail": "The original first Demo and its native alarm remain in place. A service binding connects it to the private Operator.",
     "tags": [
       "HTTP",
       "Free",
       "10ms CPU"
     ],
-    "source": "https://github.com/misslea931/missLea/tree/main/labs/cloudflare_agent"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/operator-v2.md"
   },
   {
     "id": "agent-sdk",
     "stage": "runtime",
     "title": "Agent Engine",
-    "provider": "Cloudflare Agents SDK • own logic",
+    "provider": "FirstDemo Durable Object",
     "owner": "hybrid",
     "status": "verified",
-    "subtitle": "Native Agent Core, alarms and memory orchestration",
-    "detail": "The Agents SDK hosts the portable synthetic Core inside a Durable Object, scheduling callbacks without a GitHub runner. The current integrated Worker completed four native wakes, blocked on invalid_decision, then was safely re-armed in the same run through a bounded authenticated resume. A fifth wake is scheduled but not yet verified; recovery from unknown effects remains unimplemented.",
+    "subtitle": "Optional actions and no assigned goal",
+    "detail": "One decision per wake. A private executable module selects route order and recall budget within fixed limits.",
     "tags": [
       "Agent",
       "Session",
       "Tools"
     ],
-    "source": "https://github.com/misslea931/missLea/tree/main/labs/cloudflare_agent/src"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/operator-v2.md"
   },
   {
     "id": "alarms",
     "stage": "runtime",
     "title": "Sleep / wake scheduler",
-    "provider": "Durable Objects Alarms",
+    "provider": "Cloudflare native alarms",
     "owner": "external",
     "status": "verified",
-    "subtitle": "Native scheduled callbacks (4 verified)",
-    "detail": "A Durable Object alarm woke the Core for four scheduled callbacks; all were accepted. A malformed decision temporarily blocked that run; a subsequent authorized resume verified a fresh physical alarm for 2026-11-18 00:01 UTC without replaying the failed wake. Future actual model inference is not yet verified.",
+    "subtitle": "Autonomous sleep and wake",
+    "detail": "The agent may set a delay, pause or do nothing. Operator acceptance preserved the existing physical alarm.",
     "tags": [
       "Schedule",
       "Wake",
       "Sleep"
     ],
-    "source": "https://github.com/misslea931/missLea/tree/main/labs/cloudflare_agent"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/operator-v2.md"
   },
   {
     "id": "state",
     "stage": "runtime",
     "title": "Operational state",
-    "provider": "SQLite-backed Durable Objects",
+    "provider": "SQLite Durable Object",
     "owner": "external",
     "status": "verified",
-    "subtitle": "Operational wake state; D1 memory pointer only",
-    "detail": "The SQLite-backed Durable Object persists wake status, counters, temporary intent/notes/events and the last D1 memory ID. Subjective memory record text is held in D1 through Memory Manager, not duplicated in DO.",
+    "subtitle": "Persisted wake history",
+    "detail": "The original instance owns the clock, event queue, counters and lease. The broker stores encrypted sessions separately.",
     "tags": [
       "SQLite",
       "Events",
       "Single writer"
     ],
-    "source": "https://github.com/misslea931/missLea/blob/main/labs/cloudflare_agent/README.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/operator-v2.md"
   },
   {
     "id": "tools",
     "stage": "runtime",
     "title": "Bounded tools",
-    "provider": "Own • allowlist",
+    "provider": "Fixed capabilities",
     "owner": "internal",
     "status": "verified",
-    "subtitle": "Bounded synthetic and memory actions",
-    "detail": "The current integrated Core exposes an allowlist of synthetic environment tools and remember/recall/revise/reinterpret memory actions; the live evidence shows three tool uses. No arbitrary network, code executor, real account or operator administration was granted.",
+    "subtitle": "Memory, messages and optional administration",
+    "detail": "The agent can use scoped sessions and publish tested programs. No arbitrary URLs, shell commands or authority changes.",
     "tags": [
       "SQUARES",
       "Allowlist",
       "38"
     ],
-    "source": "https://github.com/misslea931/missLea/tree/main/labs/cloudflare_agent/src"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/operator-v2.md"
   },
   {
     "id": "telegram",
@@ -297,31 +297,31 @@ export const nodes=[
     "title": "Communication",
     "provider": "Telegram Bot API",
     "owner": "external",
-    "status": "planned",
-    "subtitle": "New agent messaging channel",
-    "detail": "The older TinyFund instance used Telegram, but this new Cloudflare agent runtime has not yet demonstrated its own full messaging loop. Do not reuse old-bot status as new-agent evidence.",
+    "status": "verified",
+    "subtitle": "Private owner transport",
+    "detail": "Dedicated webhook and owner-only replies. Live ingress and reply verified during commissioning.",
     "tags": [
       "Messages",
       "Webhook",
       "Initiative"
     ],
-    "source": "https://github.com/misslea931/missLea/blob/main/docs/architecture-principles.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/operator-v2.md"
   },
   {
     "id": "quota",
     "stage": "runtime",
     "title": "Budget and free-tier limits",
-    "provider": "Own • policy gate",
+    "provider": "Free plans and runtime ceilings",
     "owner": "internal",
-    "status": "planned",
-    "subtitle": "No implicit paid fallback",
-    "detail": "Aims to halt at quota exhaustion and track CPU, model and request usage. A complete per-agent resource controller and verified ongoing no-cost operation are not yet demonstrated.",
+    "status": "verified",
+    "subtitle": "No paid fallback",
+    "detail": "Daily wake and provider reservations, separate service checks and provider quota handling bound use.",
     "tags": [
       "Zero spend",
       "Stop",
       "Metering"
     ],
-    "source": "https://github.com/misslea931/missLea/blob/main/labs/cloudflare_agent/README.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/operator-v2.md"
   },
   {
     "id": "observability",
@@ -343,33 +343,33 @@ export const nodes=[
     "id": "workers-ai",
     "stage": "compute",
     "title": "Initial LLM",
-    "provider": "Cloudflare Workers AI • Gemma 4",
+    "provider": "Workers AI and Gemini",
     "owner": "external",
     "status": "verified",
-    "subtitle": "4 model calls in integrated synthetic trial",
-    "detail": "Gemma 4 on Cloudflare Workers AI produced four model decisions in the integrated Core + D1 lab. The fourth ended in strict invalid_decision blocking, later followed by a scheduled same-run resume (no fifth model call claimed yet). Free-tier billing/quota headroom is still unverified.",
+    "subtitle": "Two free routes",
+    "detail": "Cloudflare Gemma and Gemini Flash Lite passed provider probes. Route priority is programmable.",
     "tags": [
       "Inference",
       "Gemma",
       "Neurons"
     ],
-    "source": "https://github.com/misslea931/missLea/blob/main/labs/cloudflare_agent/README.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/operator-v2.md"
   },
   {
     "id": "llm-router",
     "stage": "compute",
     "title": "Multi-model router",
-    "provider": "Bifrost / GoModel / LiteLLM / Portkey",
+    "provider": "Direct provider adapters",
     "owner": "hybrid",
-    "status": "lab",
-    "subtitle": "Candidate selection tested on mock upstream",
-    "detail": "Bifrost, GoModel, LiteLLM and Portkey were compared under isolated mocks. A Bifrost research decision exists but is not a requirement for Cloudflare-only launch; tested Portkey had a blocking SSRF issue.",
+    "status": "verified",
+    "subtitle": "Bounded failover",
+    "detail": "Fixed free models, fallback on invalid decisions or transport trouble and quota deferral.",
     "tags": [
       "Bifrost",
       "Fallback",
       "Free models"
     ],
-    "source": "https://github.com/misslea931/missLea/blob/main/docs/router-decision-record.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/operator-v2.md"
   },
   {
     "id": "memory",
@@ -396,7 +396,12 @@ export const nodes=[
     "status": "verified",
     "subtitle": "Stable subjective memory API",
     "detail": "The deployed Worker calls the project's own replaceable Memory Manager: remember, read, recall, revise and reinterpret over a restricted D1 port. It is a module, not a separate service; full decay and eviction are future work.",
-    "tags": ["Remember", "Recall", "Revise", "Reinterpret"],
+    "tags": [
+      "Remember",
+      "Recall",
+      "Revise",
+      "Reinterpret"
+    ],
     "source": "https://github.com/misslea931/missLea/blob/main/labs/living_memory/README.md"
   },
   {
@@ -408,7 +413,11 @@ export const nodes=[
     "status": "verified",
     "subtitle": "Persistent indexed synthetic memories",
     "detail": "One existing dedicated D1 database stores subjective synthetic records for the integrated Cloudflare Core. The latest safe status confirmed two writes and subsequent D1-backed context. No independent replica, complete cost audit or historical rollback tool is deployed.",
-    "tags": ["D1", "FTS5", "Persistence"],
+    "tags": [
+      "D1",
+      "FTS5",
+      "Persistence"
+    ],
     "source": "https://github.com/misslea931/missLea/blob/main/labs/cloudflare_agent/CORE_MEMORY_INTEGRATION.md"
   },
   {

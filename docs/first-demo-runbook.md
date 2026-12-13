@@ -1,5 +1,7 @@
 # First autonomous Demo: operator runbook
 
+**Current controls.** Use [Private Operator V2](https://github.com/misslea931/misslea-operator/actions/workflows/control.yml) on main. Choose status for authenticated state, providers for bounded metadata checks, pause or resume for intervention. An agent pause is valid. The rollback operation selects the pinned preceding host version and retains storage. If the host cannot answer, use the dedicated Cloudflare deployment history. Never create a second instance. Confirm the authenticated version after rollout, allowing a quiet interval for Durable Object propagation. The historical workflow below remains an independent recovery route. Its release evidence and SHA gates are version-specific.
+
 Use this runbook for the isolated first Demo. The [launch contract](first-demo-launch.md) defines acceptance, and the [launch status](first-demo-status.md) records what has actually been verified. The November lab and TinyFund are outside this runbook.
 
 ## Check, pause, resume, stop
