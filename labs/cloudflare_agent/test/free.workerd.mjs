@@ -1,0 +1,48 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {createRequire} from "node:module";
+import {readFile} from "node:fs/promises";
+import {fileURLToPath} from "node:url";
+const require=createRequire(import.meta.url);
+const {Miniflare,convertV4MiniflareOptions}=createRequire(require.resolve("wrangler"))("miniflare");
+const token="a".repeat(40);
+const modules=list=>list.map(path=>({type:"ESModule",path:fileURLToPath(new URL(path,import.meta.url))}));
+const common={modulesRoot:fileURLToPath(new URL("..",import.meta.url)),compatibilityDate:"2026-11-16",cf:false};
+test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and memory",async t=>{
+ const outbound=[];
+ const id="37076c53-8440-40bb-a773-c67ffe988ee3";
+ const mf=new Miniflare(convertV4MiniflareOptions({workers:[
+  {...common,name:"host",modules:modules(["fixtures/free.mjs","../src/free_host.mjs","../src/demo_policy.mjs","../src/demo_operator.mjs","../src/demo_routes.mjs"]),
+    serviceBindings:{AGENT:"agent"},durableObjects:{FirstDemo:{className:"Fixture",useSQLite:true}},
+    bindings:{DEMO_ADMIN_TOKEN:token,TELEGRAM_OWNER_ID:"42",TELEGRAM_WEBHOOK_SECRET:token,TELEGRAM_BOT_TOKEN:"fixture"},
+    outboundService:async r=>{
+      assert.equal(new URL(r.url).hostname,"api.telegram.org");
+      outbound.push((await r.json()).text);return Response.json({ok:true});
+    }},
+  {...common,name:"agent",modules:modules(["../src/agent.mjs"]),d1Databases:{MEMORY_DB:id},
+    serviceBindings:{BROKER:async()=>Response.json({value:{}})}}
+ ]}));
+ t.after(()=>mf.dispose());
+ const db=await mf.getD1Database("MEMORY_DB","agent");
+ const sql=await readFile(new URL("../../living_memory/migrations/0001_living_memory.sql",import.meta.url),"utf8");
+ await db.batch(sql.replace(/^--.*$/mg,"").split(/;\n(?=CREATE |$)/).map(x=>x.trim()).filter(Boolean).map(s=>db.prepare(s)));
+ const ns=await mf.getDurableObjectNamespace("FirstDemo","host");
+ const object=ns.get(ns.idFromName("first-goal-free-v1"));
+ await object.seed();
+ const status=async()=>await object.status();
+ const post=async(from)=>mf.dispatchFetch("https://local/telegram",{method:"POST",
+   headers:{"x-telegram-bot-api-secret-token":token},
+   body:JSON.stringify({update_id:5,message:{text:"Hello",from:{id:from,is_bot:false},chat:{id:from,type:"private"}}})});
+ assert.equal((await (await post(21)).json()).accepted,false);
+ assert.equal((await (await post(42)).json()).accepted,true);
+ assert.equal((await (await post(42)).json()).accepted,false);
+ for(let i=0;i<80&&((await status()).recentWakes??[]).length<2;i++)await new Promise(r=>setTimeout(r,100));
+ const s=await status();
+ assert.equal(s.wakes,27,JSON.stringify(s));
+ assert.equal(s.lastOutcome,"no_action");
+ assert.equal(s.memoryWrites,514);
+ assert.deepEqual(outbound.map(x=>x.length),[4095,2,2]);
+ assert.equal(s.nextAt,s.physicalAlarm);
+ assert.equal((await db.prepare("SELECT length(content) n FROM living_memory").first()).n,16500);
+ const p=await object.probe();assert.ok(p.db && p.rpc && p.vault);
+});
