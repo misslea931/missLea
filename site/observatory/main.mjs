@@ -1,0 +1,145 @@
+const endpoint="https://misslea-first-demo.misslea931.workers.dev/observatory";
+const repo="https://github.com/misslea931/missLea";
+const root=document.querySelector("#root");
+const day=86400000, hour=3600000;
+const date=(t,options)=>new Date(t).toLocaleString("en-GB",{timeZone:"UTC",...options});
+const time=t=>date(t,{hour:"2-digit",minute:"2-digit"});
+const stamp=t=>date(t,{day:"2-digit",month:"short"});
+const when=t=>t?stamp(t)+" · "+time(t):"—";
+const span=t=>t==null?"—":t<1000?t+" ms":t<60000?(t/1000).toFixed(1)+" s":t<hour?Math.floor(t/60000)+" min":(t>=day?Math.floor(t/day)+"d ":"")+Math.floor(t%day/hour)+"h "+Math.floor(t%hour/60000)+"m";
+const sum=a=>a.length?a.reduce((s,n)=>s+n,0):null;
+const value=n=>n==null?"—":typeof n==="number"?n.toLocaleString("en-US"):n;
+const lines=items=>'<dl>'+items.map(([a,b])=>'<div><dt>'+a+'</dt><dd>'+value(b)+'</dd></div>').join("")+'</dl>';
+const label=(n,title)=>'<h2><small>'+n+'</small>'+title+'</h2>';
+const star='<svg width="32" height="32" viewBox="-20 -20 40 40" fill="currentColor"><path d="M0 -20Q1 -2 17 0Q1 2 0 20Q-1 2 -17 0Q-1 -2 0 -20"/><circle r="13" fill="none" stroke="currentColor" stroke-width=".7"/><path stroke="currentColor" d="M-12 -12L12 12M-12 12L12 -12"/></svg>';
+let days=1,data,note="",failed=false;
+function orbit(){
+ const canvas=document.querySelector("canvas"),ctx=canvas.getContext("2d");
+ ctx.scale(2,2);ctx.translate(290,155);ctx.rotate(-.27);
+ const tau=Math.PI*2;
+ const ring=(a,b,color,dash=[])=>{
+   ctx.setLineDash(dash);ctx.beginPath();ctx.ellipse(0,0,a,b,0,0,tau);ctx.strokeStyle=color;ctx.stroke();
+ };
+ ctx.lineWidth=.85;
+ ring(255,73,"#9f91bf",[1,5]);ring(227,63,"#bdb1d9");ring(153,139,"#c0b9d1",[2,5]);
+ const g=ctx.createRadialGradient(0,0,20,0,0,145);g.addColorStop(0,"#dfd0fc");g.addColorStop(1,"#e1ddfa00");
+ ctx.fillStyle=g;ctx.fillRect(-150,-150,300,300);
+ ctx.setLineDash([]);ctx.lineWidth=.72;
+ for(let j=0;j<125;j++){
+   const p=tau*j/125;
+   ctx.beginPath();
+   for(let i=0;i<=260;i++){
+     const a=tau*i/260,r=93+32*Math.cos(3*a+p)+10*Math.sin(2*a-p);
+     ctx.lineTo(r*Math.cos(a)+14*Math.cos(p),.92*r*Math.sin(a)+22*Math.sin(p+a));
+   }
+   ctx.strokeStyle="hsla("+(253+18*Math.sin(p))+",60%,"+(51+12*Math.sin(p))+"%,.48)";ctx.stroke();
+ }
+ for(const [x,y,r] of [[-227,0,4],[178,39,5],[74,-122,3],[-110,113,2],[253,9,2]]){
+   ctx.fillStyle="#7957bd";ctx.beginPath();ctx.arc(x,y,r,0,tau);ctx.fill();
+ }
+}
+function chart(){
+ const end=data.asOf,start=end-days*day;
+ const rows=data.wakes.filter(w=>w.at>=start&&w.at<=end);
+ const x=t=>100*(t-start)/(end-start);
+ let html="",ticks="",gaps="";
+ for(let i=0;i<=6;i++){
+   const t=start+(end-start)*i/6;
+   ticks+='<span style="left:'+100*i/6+'%">'+(days===1?time(t):stamp(t))+'</span>';
+ }
+ const groups=[];
+ for(const w of rows){
+   const last=groups.at(-1);
+   if(last&&x(w.at)-x(last[0].at)<2.6)last.push(w);else groups.push([w]);
+ }
+ const all=data.wakes;
+ for(let i=1;i<all.length;i++){
+   const a=all[i-1],b=all[i];
+   if(b.wake-a.wake>1&&b.at>start)gaps+='<i style="left:'+Math.max(0,x(a.at))+'%;width:'+(x(b.at)-Math.max(0,x(a.at)))+'%"></i>';
+ }
+ for(const [i,group] of groups.entries()){
+   const w=group[0];
+   html+='<button class="point" data-i="'+i+'" aria-label="Inspect '+group.length+' wake(s) at '+when(w.at)+'" style="left:'+x(w.at)+'%;--height:'+(36+15*Math.min(group.length-1,4))+'px"><b>'+(group.length>1?group.length:"")+'</b></button>';
+ }
+ const details=group=>group.map(w=>'№ '+w.wake+' · '+when(w.at)+':'+new Date(w.at).toISOString().slice(17,19)+(w.ms!=null?' · '+span(w.ms)+(w.reactive?' · Reactive':' · Scheduled'):'')+(w.route?' · '+({cloudflare:"Cloudflare",gemini:"Google",custom:"Custom"})[w.route]:'')).join("<br>");
+ const graph=document.querySelector("#graph");
+ graph.innerHTML='<div class="plot">'+gaps+html+'</div><div class="ticks">'+ticks+'</div><div class="readout"><span>'+rows.length+' recorded wakes · UTC</span><span id="detail"></span></div>';
+ const show=i=>{graph.querySelectorAll("button").forEach(b=>b.classList.toggle("selected",+b.dataset.i===i));document.querySelector("#detail").innerHTML=details(groups[i]);};
+ for(const b of graph.querySelectorAll("button"))for(const event of ["focus","mouseenter","click"])b.addEventListener(event,()=>show(+b.dataset.i));
+ if(groups.length)show(groups.length-1);
+ document.querySelectorAll("[data-days]").forEach(b=>{
+   b.setAttribute("aria-pressed",+b.dataset.days===days);
+   b.onclick=()=>{days=+b.dataset.days;chart();};
+ });
+}
+function bars(series){
+ const max=Math.max(1,...series.map(a=>a[1]));
+ return series.map(([a,n])=>'<div class="bar"><span>'+a+'</span><i><b style="width:'+n/max*100+'%"></b></i>'+value(n)+'</div>').join("");
+}
+function render(){
+ const d=data,m=d.memory,w=d.wakes,t=w.filter(r=>r.calls),a=t.filter(r=>r.actions),s=d.social;
+ const total=k=>sum(a.map(r=>r.actions[k]??0));
+ const routes=w.filter(r=>r.route);
+ const successful=k=>routes.filter(r=>r.route===k).length;
+ const models=[["Gemma 4 · Cloudflare","gemma"],["Gemini 3.5 Flash-Lite · Google","gemini"],["Other · Cloudflare","otherCF"],["Other · Google","otherGoogle"]].map(([n,k])=>[n,sum(t.map(r=>r.calls[k]))]);
+ models.push(["Custom route",total("customCalls")]);
+ const tools="telegram model send reply history remember revise sql fetch patch github worker session inventory secret storage config api pause sleep observe".split(" ").map(k=>[k,total(k)]).filter(x=>x[1]);
+ const usage=sum(t.map(r=>r.reported+(r.actions?.customUsage||0)));
+ const changes=k=>m?m.days.reduce((n,r)=>n+r[k],0):null;
+ const timed=t.filter(r=>r.ms!=null);
+ const rest=w.flatMap((r,i)=>i&&r.wake===w[i-1].wake+1&&w[i-1].ms!=null?[r.at-w[i-1].at-w[i-1].ms]:[]);
+ const mean=arr=>arr.length?span(Math.round(sum(arr)/arr.length)):"—";
+ const status=d.active?"Awake":d.mode==="active"?(d.next>d.asOf?"At rest":"Wake due"):"Paused";
+ const stale=failed||Date.now()-d.asOf>10*60000;
+ root.innerHTML=`
+ <header><a class="brand" href="/">${star}Miss Lea</a><nav><a href="#vital">Observatory</a><a href="/missLea/">Atlas ↗</a></nav><span class="sync">${stale?"Last reading":"Updated"} · ${time(d.asOf)} UTC</span></header>
+ <section class="hero"><div><div class="eyebrow"><em></em> ${status} <span> / </span> <span id="age"></span></div>
+ <h1>Life <i>Observatory</i></h1>
+ <p>A personal record of waking, thinking and remembering.</p></div><canvas width="1160" height="620" aria-hidden="true"></canvas></section>
+ <section id="vital"><div class="heading">${label("01","Vital Signs")}<div class="switch">${[1,7,30].map((n,i)=>'<button data-days="'+n+'">'+["24h","7d","30d"][i]+'</button>').join("")}</div></div>
+ <div class="numbers">${[["Last wake",when(d.last)],["Next scheduled",when(d.next)],["Wakes since launch",d.total],["Mean duration",mean(timed.map(r=>r.ms))]].map(([l,v])=>'<div>'+l+'<strong>'+v+'</strong></div>').join("")}</div>
+ <div id="graph"></div>
+ <details><summary>Observation log · ${w.length} of ${d.total} wakes timed${w.length<d.total?" · hatched areas mark gaps":""}</summary>
+ ${lines([["First wake · UTC",when(d.started)+" "+new Date(d.started).getUTCFullYear()],["Average interval at rest",mean(rest)],["Infrastructure · host / alarm / memory","Online / "+(d.clock?"Matched":"Check pending")+" / "+(m?"Online":"Unavailable")],["Memory checks passed at wake",t.length?t.filter(r=>r.stored!=null).length+" / "+t.length:null]])}
+ <div class="scroll"><table><thead><tr><th>Wake</th><th>Start · UTC</th><th>Active</th><th>Rest after</th><th>Memories</th></tr></thead><tbody>${w.map((r,i)=>'<tr><td>'+r.wake+'</td><td>'+when(r.at)+'</td><td>'+span(r.ms)+'</td><td>'+span(r.ms!=null&&w[i+1]?.wake===r.wake+1?w[i+1].at-r.at-r.ms:null)+'</td><td>'+value(r.stored)+'</td></tr>').reverse().join("")}</tbody></table></div></details></section>
+ <div class="columns"><section>${label("02","Cognitive Activity")}
+ <p>Decision routes · ${routes.length} known wakes</p>
+ ${bars([["Cloudflare",successful("cloudflare")],["Google",successful("gemini")],["Custom",successful("custom")]])}
+ ${lines([["Model calls",sum(models.map(r=>r[1]).filter(x=>x!=null))],["Reported tokens",usage?sum(t.map(r=>r.tokens+(r.actions?.customTokens||0))):null],["Scheduled / reactive",t.length?t.filter(r=>!r.reactive).length+" / "+t.filter(r=>r.reactive).length:null],["Tool actions",a.length?sum(tools.map(r=>r[1]))??0:null]])}
+ <details><summary>Models and tools</summary>${lines(models)}${bars(tools)}<p>Token usage returned for ${usage??0} calls. Custom names stay private.</p></details></section>
+ <section>${label("03","Living Memory")}<div class="large">${value(m?.n)} <i>memories</i></div>
+ ${lines([["Added / revised / forgotten",m?[1,2,3].map(changes).join(" / "):null],["Oldest memory",m?.oldest?span(d.asOf-m.oldest):null],["Recall events",total("recalls")],["Self-model edits",changes(4)]])}
+ <details><summary>Memory history</summary><p>Self-model counts changes to beliefs, goals and values. Recall counts non-empty memory loads and explicit reads.</p>${m?.days.map(([dt,...counts])=>lines([[stamp(dt)+" · added / revised / forgotten / self",counts.join(" / ")]] )).join("")||"No dated changes recorded."}</details></section>
+ <section>${label("04","Evolution")}
+ <p class="event">13 Dec 2026 · Passive observation added to the wake cycle.</p>
+ ${lines([["Agent code deployments",total("changes")],["Other programs published",total("programs")],["Service grants added / removed",a.length?total("connected")+" / "+total("disconnected"):null],["Binding, migration or removal events",total("resources")]])}
+ <details><summary>Change history</summary>${a.filter(r=>["changes","connected","disconnected","resources"].some(k=>r.actions[k])).map(r=>lines([[when(r.at),"Wake "+r.wake]])).join("")}<p>Counts successful Worker releases and local service grant changes through the agent. <a href="/missLea/">Explore the architecture ↗</a></p></details></section>
+ <section>${label("05","Social Activity")}<p>Telegram · retained message history</p>
+ ${bars([["Incoming",sum(s.map(r=>r.incoming))],["Outgoing",sum(s.map(r=>r.outgoing))]])}
+ ${lines([["Conversations initiated",sum(t.map(r=>Number(r.initiated)))],["Time without messages",s.length?"~ "+Math.floor((d.asOf-s[0].last)/hour)+" h":null],["Correspondents",d.people]])}
+ <details><summary>Daily message counts</summary>${s.map(r=>lines([[stamp(r.date)+" · in / out",r.incoming+" / "+r.outgoing]])).join("")}<p>One initiation per scheduled wake with a sent message. Silence is rounded to hours. Earlier messages may be missing.</p></details></section></div>
+ <section class="state">${label("06","Self-reported State")}<article></article></section>
+ <footer><p>First wake · 12 Dec 2026 · UTC<br>Detailed measurements cover ${t.length} wakes since instrumentation. A dash means no reading. The log shows up to 2,000 recent wakes and 366 days with events.</p><a href="${repo}/tree/main/site/observatory">Source & methods ↗</a><a href="${endpoint}">Data ↗</a></footer>`;
+ document.querySelector("article").textContent=note||"No entry published.";
+ age();orbit();chart();
+}
+function age(){
+ const el=document.querySelector("#age");
+ if(el)el.textContent=span(Date.now()-data.started)+" since first wake";
+}
+async function refresh(){
+ if(document.hidden&&data)return;
+ try{
+   const r=await fetch(endpoint,{signal:AbortSignal.timeout(15000)});
+   if(!r.ok)throw Error();
+   data=await r.json();failed=false;
+ }catch{
+   failed=true;
+   if(!data){root.innerHTML='<h1>Life <i>Observatory</i></h1><p>Readings unavailable. <button>Try again</button></p>';root.querySelector("button").onclick=refresh;return;}
+ }
+ const opened=[...document.querySelectorAll("details")].map(d=>d.open);
+ render();document.querySelectorAll("details").forEach((el,i)=>el.open=!!opened[i]);
+}
+fetch(new URL("./state.txt",import.meta.url)).then(r=>r.ok?r.text():"").then(v=>{note=v;if(v&&document.querySelector("article"))document.querySelector("article").textContent=v;}).catch(()=>{});
+refresh();setInterval(refresh,300000);setInterval(age,30000);
+document.addEventListener("visibilitychange",()=>{if(!document.hidden&&Date.now()-data?.asOf>300000)refresh();});
