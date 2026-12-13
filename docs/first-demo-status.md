@@ -1,6 +1,8 @@
 # First autonomous Demo — launch status
 
-**Active on 2026-12-13 at 13:33 UTC.** The current host is 21f4162f316a933d9e828c64a748d1eacd02d1e8. [Native wake 20](https://github.com/misslea931/misslea-operator/actions/runs/49115979104) returned no_action. The queue was empty and the next alarm matched 15:33:25 UTC. See [production evidence and remaining limits](delegated-access.md).
+**Active on 14 December 2026, Kyiv time.** Host 87481c5bba1f690dd6292e53969a2cbedb10804b retained wake 29, D1 and the scheduled alarm. See [digital independence](digital-independence.md) and [cloud checks](https://github.com/misslea931/misslea-operator/actions/runs/49174533508).
+
+**Previous release, 2026-12-13 at 13:33 UTC.** The host was 21f4162f316a933d9e828c64a748d1eacd02d1e8. [Native wake 20](https://github.com/misslea931/misslea-operator/actions/runs/49115979104) returned no_action. The queue was empty and the next alarm matched 15:33:25 UTC. See [production evidence and remaining limits](delegated-access.md).
 
 **Previous release, 11:54 UTC.** [Current architecture and evidence](free-runtime.md) · [recovery](first-demo-runbook.md). The host runs commit 8b68a685afa31fd23257034a8d03e65ca78b9233. [Authenticated status](https://github.com/misslea931/misslea-operator/actions/runs/49106322912) confirmed 19 wakes, no pending event, and a native alarm matching the next wake at 13:51:35 UTC. The owner message led to no_action. Telegram acknowledged a separate technical delivery. The earlier Operator is retired.
 

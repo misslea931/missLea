@@ -1,6 +1,6 @@
 export const metadata={
-  "version": "3.1",
-  "asOf": "2026-12-13",
+  "version": "3.2",
+  "asOf": "2026-12-14",
   "description": "Observed source and provider evidence, not a live-system dashboard. All architecture data is public-safe.",
   "repo": "misslea931/missLea",
   "operator": "misslea931/misslea-operator"
@@ -168,14 +168,26 @@ export const nodes=[
     "title": "Dedicated email",
     "provider": "Gmail",
     "owner": "external",
-    "status": "planned",
-    "subtitle": "Interactive enrollment",
-    "detail": "A dedicated identity exists. Mailbox automation and general registration have no standing grant here.",
+    "status": "verified",
+    "subtitle": "Dedicated Gmail OAuth",
+    "detail": "A separate Personal mode grant connects the mailbox. The live broker created, read and deleted a draft. No email was sent during the test.",
     "tags": [
       "Consent",
       "Identity"
     ],
     "source": "https://github.com/misslea931/missLea/blob/main/docs/free-runtime.md"
+  },
+  {
+    "id": "browser",
+    "stage": "control",
+    "title": "Cloud browser",
+    "provider": "Cloudflare Browser Run",
+    "owner": "hybrid",
+    "status": "verified",
+    "subtitle": "Private Chromium and human handoff",
+    "detail": "Miss Lea can navigate, interact with forms and save encrypted origin cookies. The owner can take control in Live Sessions. The broker suspends browser input until owner release.",
+    "tags": ["Browser Run","Live View","Session"],
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/digital-independence.md"
   },
   {
     "id": "registry",
@@ -184,8 +196,8 @@ export const nodes=[
     "provider": "Private SQLite",
     "owner": "internal",
     "status": "verified",
-    "subtitle": "Origin-bound bearer credentials",
-    "detail": "Edit provider settings independently. Generate, acquire or rotate handles bound to their original HTTPS service. Local deletion and remote revocation are separate.",
+    "subtitle": "Passwords, sessions and OAuth",
+    "detail": "Edit provider settings independently. Fill passwords and machine TOTP fields or rotate OAuth tokens without returning their values. Local deletion and remote revocation are separate.",
     "tags": [
       "AES-GCM",
       "HTTPS"
@@ -246,7 +258,7 @@ export const nodes=[
     "owner": "external",
     "status": "verified",
     "subtitle": "Optional timing and pause",
-    "detail": "Miss Lea may choose any supported delay. Incoming messages wake an active idle agent. Two hours is the fallback when no schedule is chosen.",
+    "detail": "Miss Lea chooses a delay or waits for selected events. Incoming messages are deferred by default. Her own onEvent handler decides whether to wake early.",
     "tags": [
       "Alarm",
       "Inactivity"
@@ -673,9 +685,14 @@ export const edges=[
     "label": "deployment history"
   },
   {
-    "from": "email",
-    "to": "registry",
-    "label": "identity"
+    "from": "broker",
+    "to": "browser",
+    "label": "private session"
+  },
+  {
+    "from": "broker",
+    "to": "email",
+    "label": "Gmail OAuth"
   },
   {
     "from": "registry",

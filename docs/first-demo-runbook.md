@@ -4,7 +4,8 @@ Use the [private control workflow](https://github.com/misslea931/misslea-operato
 
 | Action | Use |
 | --- | --- |
-| status | Inspect mode, source, wake count, queue and physical alarm. Compare the alarm with nextAt. Silence is valid. |
+| status | Inspect mode, source, wake count, queue and physical alarm. Compare the alarm with nextAt. Silence is valid. In listening mode the next time and physical alarm are both null by design. |
+| digital | Check event routing, credential rotation, Gmail draft lifecycle and browser input, handoff, return and closure. Uses real free capacity. See [human handoff](digital-independence.md). |
 | providers | Check bot, private owner, webhook, D1, broker and agent RPC. This does not ask a model to respond. |
 | pause / resume | Pause scheduling without discarding waiting events. Resume an operational pause only when appropriate. Respect agent_pause. |
 | repository | Create a unique temporary branch at the existing main commit, read it back, verify the SHA, delete it and verify absence. |

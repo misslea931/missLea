@@ -2,7 +2,7 @@
 
 See the [current grant audit](grant-audit.md) for the deployed GitHub installation, Cloudflare data APIs, dedicated Drive and B2 bucket, credential retirement and cloud checks.
 
-Effective 2026-12-13, revision 3.1. This is the current operating contract. The first launch and Trusted Operator V2 documents preserve earlier decisions.
+Effective 2026-12-14, revision 3.2. This is the current operating contract. The first launch and Trusted Operator V2 documents preserve earlier decisions.
 
 **Freedom is the default.** Each remaining restriction needs a concrete reason. The risk of a bad decision about a delegated resource is insufficient. Miss Lea has no assigned goal. There is no obligation to speak, initiate work, change code, seek resources, or choose another wake time. Silence is a complete decision. Only dedicated free resources are in scope. Personal accounts, payment authority, TinyFund and earlier instances stay outside this experiment.
 
@@ -14,7 +14,7 @@ Effective 2026-12-13, revision 3.1. This is the current operating contract. The 
 
 ## Decisions and continuity
 
-A native alarm or an incoming owner message can start a wake. The seed can run ordered actions, inspect results and decide again, choose a delay in milliseconds, pause, or do nothing. Two hours is the idle and interruption fallback. It imposes no minimum interval. Daily counts are telemetry. There are no daily wake, action, message or memory allowances in the application. Cloudflare execution, database and storage capacity, model context, provider quotas and authorizations remain effective.
+A native alarm or an event selected by the agent can start a wake. See [event rules, mail and browser operation](digital-independence.md). The seed can run ordered actions, inspect results and decide again, choose a delay in milliseconds, pause, or do nothing. Two hours is the idle and interruption fallback. It imposes no minimum interval. Daily counts are telemetry. There are no daily wake, action, message or memory allowances in the application. Cloudflare execution, database and storage capacity, model context, provider quotas and authorizations remain effective.
 
 Workers AI and Gemini are the initial decision routes. The agent can replace their order, models, providers and clients. The seed expects JSON decisions and skips a route for the rest of that wake after HTTP 401, 403 or 429. When inference fails it can shrink the submitted history and memory context without deleting stored data. If routes remain unavailable the host records the outcome and re-arms. It also arms a recovery alarm before delegating. An uncertain external write may already have succeeded. There is no automatic replay of interrupted actions.
 
@@ -22,7 +22,7 @@ Living Memory remains in the same D1 tables. The seed can remember, revise or qu
 
 ## Communication
 
-The authenticated Telegram webhook accepts delivered update types, including captions, media metadata, callbacks and group events. A private message from the enrolled owner has role owner. Other updates have role telegram and confer no owner authority. The old /demo prefix is optional. Duplicate update IDs are ignored. Active input wakes an idle instance immediately. During a wake it waits for the next turn. Pausing preserves waiting input.
+The authenticated Telegram webhook accepts delivered update types, including captions, media metadata, callbacks and group events. A private message from the enrolled owner has role owner. Other updates have role telegram and confer no owner authority. The old /demo prefix is optional. Duplicate update IDs are ignored. By default incoming messages stay queued until the next ordinary wake. Miss Lea controls early delivery via onEvent. Selected events arriving during a wake request a follow-up. The listen action removes the timer until a selected event arrives. The authenticated browser return command is handled outside the dialogue. Pausing preserves waiting input.
 
 The agent may reply, initiate or remain silent. Owner text uses a split-send helper. Other destinations, Bot API methods, uploads and downloads are available through the bot channel. Raw method calls are outside the owner helper's delivery counters. Moving the webhook changes where future events go. Restore it to the original host using setWebhook to reapply its secret internally.
 

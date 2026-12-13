@@ -96,7 +96,7 @@ function render(){
  const timed=t.filter(r=>r.ms!=null);
  const rest=w.flatMap((r,i)=>i&&r.wake===w[i-1].wake+1&&w[i-1].ms!=null?[r.at-w[i-1].at-w[i-1].ms]:[]);
  const mean=arr=>arr.length?span(Math.round(sum(arr)/arr.length)):"—";
- const status=d.active?"Awake":d.mode==="active"?(d.next>d.asOf?"At rest":"Wake due"):"Paused";
+ const status=d.active?"Awake":d.mode==="listening"?"Waiting for event":d.mode==="active"?(d.next>d.asOf?"At rest":"Wake due"):"Paused";
  const stale=failed||(d.next!=null&&Date.now()>d.next);
  root.innerHTML=`
  <header><a class="brand" href="/">${star}miss Lea</a><nav><a href="#vital">Observatory</a><a href="/missLea/">Atlas ↗</a></nav><span class="sync">${stale?"Last reading":"Updated"} · ${time(d.asOf)} UTC</span></header>

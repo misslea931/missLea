@@ -1,6 +1,6 @@
 # Miss Lea — Architecture Lab
 
-**Running Demo, 2026-12-13.** The [current runtime](docs/free-runtime.md) uses a replaceable JavaScript agent, an isolated Secret Broker and the original Cloudflare instance. See [delegated access and remaining limits](docs/delegated-access.md), [production evidence](docs/first-demo-status.md) and [owner recovery](docs/first-demo-runbook.md).
+**Running Demo, 2026-12-14.** See [digital independence and event routing](docs/digital-independence.md). The [current runtime](docs/free-runtime.md) uses a replaceable JavaScript agent, an isolated Secret Broker and the original Cloudflare instance. See [delegated access and remaining limits](docs/delegated-access.md), [production evidence](docs/first-demo-status.md) and [owner recovery](docs/first-demo-runbook.md).
 
 This English-only workspace contains the public host, the initial agent module and independent research labs. The live agent can edit its own deployed code. Cloudflare holds the operational state, dialogue and Living Memory. No private chat, credentials or personal-memory imports belong in Git.
 
