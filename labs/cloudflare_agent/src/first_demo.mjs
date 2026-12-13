@@ -346,7 +346,7 @@ export class FirstDemo extends DurableObject {
       if(!chosen) return this.finish(sequence,malformed?"malformed_decision":
         unavailable?"routes_unavailable":quota?"quota_deferred":"routes_unavailable");
       if(chosen.action==="operator"){
-        if(!access||!await this.reserve(sequence,"operator"))return this.finish(sequence,"operator_unavailable",route);
+        if(!access||(chosen.service&&!access.available.includes(chosen.service))||!await this.reserve(sequence,"operator"))return this.finish(sequence,"operator_unavailable",route);
         const result=await runOperator(this.env,chosen);
         await this.mutate((s,now)=>{
           if(!this.validLease(s,now,sequence))return {save:false,value:false};
@@ -380,7 +380,7 @@ export default {
     const path=new URL(request.url).pathname;
     const method=request.method;
     if(method==="GET" && path==="/health") return json({demo:INSTANCE,sourceSha:sourceSha(env)});
-    const check=path.match(/^\/operator-check\/(context|open|verify|rotate|revoke|repository|test|example|baseline|rollback)$/);
+    const check=path.match(/^\/operator-check\/(context|providers|open|verify|rotate|revoke|repository|test|example|baseline|rollback)$/);
     const admin=method==="GET"&&path==="/status" || method==="POST"&&
       (check||["/start","/start-check","/check-memory","/pause","/resume","/stop",
         "/probe/cloudflare","/probe/gemini"].includes(path));
