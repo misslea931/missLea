@@ -10,11 +10,12 @@ function matches(a,b){
  return !x;
 }
 export function event(update,owner){
- const m=update?.message;
- const text=m?.text??m?.caption;
- if(!Number.isSafeInteger(update?.update_id)||!owner||m?.chat?.type!=="private"||m.from?.is_bot!==false||
-   String(m.from.id)!==owner||String(m.chat.id)!==owner||typeof text!=="string")return null;
- return {id:update.update_id,text:text.startsWith("/demo ")?text.slice(6):text};
+ if(!Number.isSafeInteger(update?.update_id)||!owner)return null;
+ const m=update.message;
+ const trusted=m?.chat?.type==="private"&&m.from?.is_bot===false&&String(m.from.id)===owner&&String(m.chat.id)===owner;
+ const value=m?.text??m?.caption;
+ const text=trusted&&typeof value==="string"?(value.startsWith("/demo ")?value.slice(6):value):JSON.stringify(update);
+ return {id:update.update_id,text,role:trusted?"owner":"telegram",update};
 }
 export function* chunks(text){
  let part="";
@@ -24,31 +25,64 @@ export function* chunks(text){
  }
  if(part)yield part;
 }
-async function telegram(env,method,body={}){
+const webhook="https://misslea-first-demo.misslea931.workers.dev/telegram";
+function binary(bytes){
+ let str="";
+ for(let i=0;i<bytes.length;i+=8192)str+=String.fromCharCode(...bytes.subarray(i,i+8192));
+ return btoa(str);
+}
+export async function telegram(env,method,body={},files=[]){
+ if(typeof method!=="string"||!(/^[a-zA-Z][a-zA-Z0-9]*$/).test(method))return {ok:false,error:"method"};
+ const key=method.toLowerCase();
+ if(body.allow_paid_broadcast||body.suggested_post_parameters?.price||
+    /^(sendgift|sendinvoice|createinvoicelink|refundstarpayment|transferbusinessaccountstars|giftpremiumsubscription|upgradegift|transfergift|convertgifttostars|approveSuggestedPost)$/i.test(key))
+   return {ok:false,error:"payment_authority"};
+ if(key==="download"){
+   const path=body.file_path;
+   if(typeof path!=="string"||!/^[a-zA-Z0-9._/-]+$/.test(path)||path.split("/").includes(".."))return {ok:false};
+   const r=await fetch("https://api.telegram.org/file/bot"+env.TELEGRAM_BOT_TOKEN+"/"+path,{redirect:"manual"});
+   return {ok:r.ok,status:r.status,base64:r.ok?binary(new Uint8Array(await r.arrayBuffer())):undefined};
+ }
+ if(key==="setwebhook"&&body.url===webhook)body={...body,secret_token:env.TELEGRAM_WEBHOOK_SECRET};
+ let form;
+ if(files.length){
+   form=new FormData();
+   for(const [k,v] of Object.entries(body))form.set(k,typeof v==="string"?v:JSON.stringify(v));
+   for(const f of files)form.set(f.field,new Blob([Uint8Array.from(atob(f.base64),c=>c.charCodeAt(0))],{type:f.type}),f.name);
+ }
+
  const r=await fetch("https://api.telegram.org/bot"+env.TELEGRAM_BOT_TOKEN+"/"+method,{
-   method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body),redirect:"manual"});
- if(!r.ok)return {ok:false,status:r.status};
- return r.json();
+   method:"POST",headers:form?{}:{"content-type":"application/json"},body:form??JSON.stringify(body),redirect:"manual"});
+ const raw=await r.text();
+ if([env.TELEGRAM_BOT_TOKEN,env.TELEGRAM_WEBHOOK_SECRET].some(v=>v&&raw.includes(v)))return {ok:false,error:"redacted"};
+ if(!r.ok)return {ok:false,status:r.status,retryAfter:r.headers.get("retry-after")};
+ return JSON.parse(raw);
 }
 async function sendPart(env,text){
  return telegram(env,"sendMessage",{chat_id:env.TELEGRAM_OWNER_ID,text,link_preview_options:{is_disabled:true}});
 }
-async function infer(env,route,system,context){
+export async function infer(env,route,system,context,model,input){
  try{
    if(route==="cloudflare"){
-     const v=await env.AI.run("@cf/google/gemma-4-26b-a4b-it",{
+     const v=await env.AI.run(model||"@cf/google/gemma-4-26b-a4b-it",input??{
        messages:[{role:"system",content:system},{role:"user",content:context}],
        response_format:{type:"json_object"},chat_template_kwargs:{enable_thinking:false}});
-     return {raw:v?.response??v?.choices?.[0]?.message?.content};
+     return {raw:v?.response??v?.choices?.[0]?.message?.content,...(input?{data:v}:{})};
    }
    if(route==="gemini"){
-     const r=await fetch("https://generativelanguage.googleapis.com/v1beta/models/"+env.GEMINI_FREE_MODEL+":generateContent",{
+     const url="https://generativelanguage.googleapis.com/v1beta/models";
+     const key={"x-goog-api-key":env.GEMINI_FREE_KEY};
+     if(model==="list"){
+       const r=await fetch(url+(input?.pageToken?"?pageToken="+encodeURIComponent(input.pageToken):""),{headers:key,redirect:"manual"});
+       return {status:r.status,data:r.ok?await r.json():null};
+     }
+     const r=await fetch(url+"/"+encodeURIComponent(model||env.GEMINI_FREE_MODEL)+":generateContent",{
        method:"POST",headers:{"content-type":"application/json","x-goog-api-key":env.GEMINI_FREE_KEY},redirect:"manual",
-       body:JSON.stringify({systemInstruction:{parts:[{text:system}]},contents:[{role:"user",parts:[{text:context}]}],
-         generationConfig:{responseMimeType:"application/json",thinkingConfig:{thinkingLevel:"MINIMAL"}}})});
+       body:JSON.stringify(input??{systemInstruction:{parts:[{text:system}]},contents:[{role:"user",parts:[{text:context}]}],
+         generationConfig:{responseMimeType:"application/json",...(!model?{thinkingConfig:{thinkingLevel:"MINIMAL"}}:{})}})});
      if(!r.ok)return {status:r.status};
      const v=await r.json();
-     return {raw:v?.candidates?.[0]?.content?.parts?.filter(p=>!p.thought).map(p=>p.text).join("")};
+     return {...(input?{data:v}:{}),raw:v?.candidates?.[0]?.content?.parts?.filter(p=>!p.thought).map(p=>p.text).join("")};
    }
  }catch(e){return {status:e?.status===429?429:503};}
  return {status:400};
@@ -58,10 +92,14 @@ class Channel extends RpcTarget{
  #host;#sequence;
  constructor(host,sequence){super();this.#host=host;this.#sequence=sequence;}
  ping(){return true;}
- async model(route,system,context){
+ async telegram(method,body,files){
+   if(!await this.#host.reserve(this.#sequence,"telegram"))return {ok:false};
+   try{return await telegram(this.#host.env,method,body,files);}catch{return {ok:false,uncertain:true};}
+ }
+ async model(route,system="",context="",model,input){
    if(!["cloudflare","gemini"].includes(route)||typeof system!=="string"||typeof context!=="string")return {};
    if(!await this.#host.reserve(this.#sequence,route))return {};
-   return infer(this.#host.env,route,system,context);
+   return infer(this.#host.env,route,system,context,model,input);
  }
  async send(text){
    if(typeof text!=="string"||!text)return {ok:false};
@@ -84,10 +122,11 @@ export class FirstDemo extends DurableObject {
  constructor(ctx,env){
    super(ctx,env);
    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS dialog(seq INTEGER PRIMARY KEY, update_id INTEGER UNIQUE, role TEXT, text TEXT, at INTEGER, waiting INTEGER)");
+   ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS updates(update_id INTEGER PRIMARY KEY,payload TEXT)");
  }
  get sql(){return this.ctx.storage.sql;}
  history(before,limit){
-   return this.sql.exec("SELECT seq,role,text,at FROM dialog WHERE seq<? ORDER BY seq DESC LIMIT ?",
+   return this.sql.exec("SELECT seq,role,text,at,payload FROM dialog LEFT JOIN updates USING(update_id) WHERE seq<? ORDER BY seq DESC LIMIT ?",
      Number.isSafeInteger(before)?before:Number.MAX_SAFE_INTEGER,Number.isSafeInteger(limit)?limit:-1).toArray().reverse();
  }
  async mutate(fn){
@@ -122,8 +161,9 @@ export class FirstDemo extends DurableObject {
  async enqueue(e){
    return this.mutate((s,now)=>{
      if(s.mode==="stopped"||s.seen.some(x=>x.id===e.id))return {accepted:false};
-     const r=this.sql.exec("INSERT OR IGNORE INTO dialog(update_id,role,text,at,waiting) VALUES(?,'owner',?,?,1)",e.id,e.text,now);
+     const r=this.sql.exec("INSERT OR IGNORE INTO dialog(update_id,role,text,at,waiting) VALUES(?,?,?,?,1)",e.id,e.role,e.text,now);
      if(!r.rowsWritten)return {accepted:false};
+     this.sql.exec("INSERT INTO updates VALUES(?,?)",e.id,JSON.stringify(e.update));
      s.daily.ingress++;
      if(s.mode==="active"&&!s.pending)s.nextAt=now;
      return {accepted:true};
@@ -132,7 +172,7 @@ export class FirstDemo extends DurableObject {
  async reserve(seq,kind){
    return this.mutate(s=>{
      if(s.mode!=="active"||s.pending?.sequence!==seq)return false;
-     if(kind==="reply")s.replyAttempts++;else s.daily[kind]++;
+     if(kind==="reply")s.replyAttempts++;else s.daily[kind]=(s.daily[kind]??0)+1;
      return true;
    });
  }
@@ -147,7 +187,8 @@ export class FirstDemo extends DurableObject {
      if(s.mode!=="active"||s.nextAt>now)return null;
      if(s.pending){s.pending=null;s.outcomes.interrupted_no_replay=(s.outcomes.interrupted_no_replay??0)+1;}
      const sequence=++s.sequence;
-     const incoming=this.sql.exec("SELECT update_id id,text FROM dialog WHERE waiting=1 ORDER BY seq").toArray();
+     const incoming=this.sql.exec("SELECT update_id id,text,role,payload FROM dialog LEFT JOIN updates USING(update_id) WHERE waiting=1 ORDER BY seq").toArray()
+       .map(({payload,...v})=>payload?{...v,update:JSON.parse(payload)}:v);
      this.sql.exec("UPDATE dialog SET waiting=0 WHERE waiting=1");
      const messages=[...s.queue.splice(0),...incoming];
      s.wakes++;s.daily.wakes++;s.lastWake=now;
@@ -163,7 +204,7 @@ export class FirstDemo extends DurableObject {
      if(s.pending?.sequence!==job.sequence||s.mode!=="active")return;
      const code=["no_action","acted","self_scheduled","agent_pause","routes_unavailable"].includes(r?.code)?r.code:"wake_failed";
      s.pending=null;s.lastOutcome=code;s.outcomes[code]=(s.outcomes[code]??0)+1;
-     s.lastRoute=["cloudflare","gemini"].includes(r?.route)?r.route:null;
+     s.lastRoute=["cloudflare","gemini","custom"].includes(r?.route)?r.route:null;
      if(Number.isSafeInteger(r?.writes)&&r.writes>0)s.memoryWrites+=r.writes;
      const entry={wake:s.wakes,at:s.lastWake,code,route:s.lastRoute};
      this.sql.exec("CREATE TABLE IF NOT EXISTS wake_log(sequence INTEGER PRIMARY KEY,receipt TEXT)");
@@ -214,6 +255,7 @@ export default {async fetch(req,env){
  if(path==="/status")return json(await stub.status());
  if(req.method!=="POST")return json({},405);
  if(["/pause","/resume","/stop"].includes(path))return json(await stub.control(path.slice(1)));
+ if(path==="/resources")return json(await resources(env));
  if(path==="/acceptance")return json(await acceptance(env));
  if(path==="/transport")return json(await stub.transport());
  if(path==="/expedite")return json(await stub.expedite());
@@ -232,7 +274,7 @@ async function acceptance(env){
    return r.json();
  };
  const random=crypto.randomUUID();
- const name="misslea-free-check-"+random;
+ const name="independent-check-"+random;
  const secret=op=>call({action:"secret",op,id:random,origin:"https://github.com"});
  const checks={};
  checks.generated=(await secret("generate")).value?.status==="stored";
@@ -243,6 +285,21 @@ async function acceptance(env){
  checks.protected=(await call({action:"worker",op:"deploy",name:"misslea-secret-broker",source:""})).error==="scope";
  const gh=await call({action:"github",path:"/branches/main"});
  checks.github=gh.value?.status===200;
+ const repos=await call({action:"github",api:true,path:"/installation/repositories"});
+ checks.installation=repos.value?.data?.repositories?.some(x=>x.id===1456436013)===true;
+ const profile={action:"config",id:random};
+ try{
+   await call({...profile,op:"set",value:{origin:"https://api.github.com",path:"/repos/misslea931/missLea",headers:{"user-agent":"MissLea"}}});
+   const result=await call({action:"api",profile:random,select:["id"]});
+   checks.anonymousGitHub=result.value?.status??result.error;
+   await call({...profile,op:"set",value:{origin:"https://misslea931.github.io",path:"/missLea/data.mjs",format:"text"}});
+   const atlas=await call({action:"api",profile:random});
+   checks.atlas=atlas.value?.status??atlas.error;
+   checks.profile=atlas.value?.data?.includes("misslea931/missLea")===true;
+ }finally{await call({...profile,op:"delete"});}
+ checks.deleted=(await call({action:"inventory"})).value?.config?.includes(random)===false;
+ checks.models=(await infer(env,"gemini","","","list")).data?.models?.length>0;
+
  for(const service of ["drive","b2"]){
    const r=await call({action:"storage",service,op:"inspect"});
    checks[service]=r.value==="available"?"available":r.error??"unknown";
@@ -253,8 +310,44 @@ async function acceptance(env){
  checks.published=result.value?.status==="published"||result.error;
  try{
    checks.source=(await worker("source")).value===source;
+   checks.listed=(await worker("list")).value?.includes(name)===true;
+   checks.settings=(await call({action:"worker",op:"api",name,path:"/settings"})).value?.status===200;
  }finally{checks.removed=(await worker("remove")).value?.status==="removed";}
  const current=await call({action:"worker",op:"source"});
  checks.self=typeof current.value==="string"&&current.value.length>0;
+ return checks;
+}
+
+// Separate owner diagnostic with fresh names. Remove only the objects just created.
+async function resources(env){
+ const call=async (service,op,d={})=>{
+   const r=await env.BROKER.fetch("https://broker.internal/",{method:"POST",body:JSON.stringify({action:"storage",service,op,...d})});
+   return r.json();
+ };
+ const name="verification-"+crypto.randomUUID()+".json";
+ const checks={};
+ const drive=(path,method,data)=>call("drive","api",{path,method,data});
+ const a=await drive("files?fields=id","POST",{name});
+ const id=a.value?.data?.id;
+ checks.driveCreate=!!id;
+ if(id){
+   try{
+     const item=await drive("files/"+id+"?fields=name","GET");
+     checks.driveRead=item.value?.data?.name===name;
+   }finally{
+     const r=await drive("files/"+id,"DELETE");
+     checks.driveDelete=r.value?.status===204;
+   }
+ }
+ const grant=(await call("b2","grant")).value;
+ checks.readGrant=!!grant?.capabilities?.includes("readFiles");
+ checks.listGrant=!!grant?.capabilities?.includes("listFiles");
+ const saved=await call("b2","save",{name,data:{name}});
+ checks.b2Write=saved.value?.fileId?true:saved.error??false;
+ if(saved.value?.fileId){
+   const fileId=saved.value.fileId;
+   const deleted=await call("b2","delete",{name,fileId});
+   checks.b2Delete=deleted.value?.fileId===fileId||deleted.error||false;
+ }
  return checks;
 }

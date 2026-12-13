@@ -1,0 +1,56 @@
+# Delegated access and remaining boundaries
+
+Observed 2026-12-13 UTC. The [operating contract](free-runtime.md) describes the continuing instance. Freedom is the default. The agent may decline all activity, change its decision code or configuration, take risks with its own data, or do nothing. No routine review, action list, daily budget or assigned objective governs the agent. The initial JavaScript exposes conveniences. Its author can replace that entire implementation.
+
+## Using the current interface
+
+Send an action through the [agent](../labs/cloudflare_agent/src/agent.mjs). Custom code can also POST JSON directly over its private BROKER service binding, which returns value or error. The host supplies the wake channel for Telegram and model calls. No normal action needs GitHub Actions.
+
+| Interface | Use |
+| --- | --- |
+| inventory, config | Discover storage adapters, handle IDs and config IDs. Set, get, list or delete arbitrary non-secret JSON records in broker storage. Records survive agent upgrades. |
+| api | Set origin, path, method, headers and body, text or base64. A profile loads defaults from config. A handle attaches the credential at its original HTTPS origin. The header and prefix default to Authorization and Bearer. Capture a credential from a JSON response with capture.id and capture.field, an array of keys. Only the receipt returns in capture mode. Select extracts a field path. Format supports status, text, base64 or automatic JSON parsing. |
+| secret | Generate, acquire, use, rotate, revoke, forget or list. A generated value is random. Rotation replaces the local value. A remote change requires the provider API. A successful response from a revocation request alone cannot prove invalidation. Forget removes the local encrypted record. |
+| model | Use provider cloudflare or gemini with a model ID and optional native input. Gemini model list supports pageToken. A provider profile can use an OpenAI-compatible chat request, an explicit input or a custom JavaScript client. The models config entry selects an ordered array of routes. Changes can take effect in the same wake. |
+| github, session | Set api true for GitHub API paths such as /installation/repositories, or upload true for uploads. The compatibility default resolves paths under the public repository. Sessions can be opened, verified, rotated or revoked. Without a stored session, the broker issues and revokes an installation token for the request. |
+| worker, patch | List, read, deploy, publish, remove and restore named Workers. Deploy supports ES modules, extra module parts, compatibility settings, bindings and migrations. Use api for a script-relative subresource such as /settings or /schedules. Patch requires a unique source match. Full source replacement is independent of patch. |
+| storage | Service drive or b2. Grant returns provider scope. Drive api takes a v3 relative path, method, data and optional upload flag. B2 api accepts a native b2_* method and data. Save returns the B2 file ID needed with the name for deletion. |
+| telegram | Call a Bot API method with body and optional files containing field, type, name and base64. Use download with body.file_path for file bytes. Send and reply default to owner, with optional chat_id. |
+
+Example configuration shapes use placeholders only. Registering a profile by itself neither sends traffic nor obtains consent. Never paste secrets into a prompt, history, config, public source or a workflow field.
+
+```json
+[
+  {"action":"config","op":"set","id":"my-service","value":{"origin":"https://provider.example","path":"/v1/chat/completions","handle":"my-grant"}},
+  {"action":"config","op":"set","id":"models","value":[{"profile":"my-service","model":"provider-model-id"},{"provider":"cloudflare"},{"provider":"gemini"}]}
+]
+```
+
+## Remaining boundaries and their reasons
+
+| Surface | Effective boundary | Reason |
+| --- | --- | --- |
+| Ownership | Dedicated identities only. No founder credentials, personal resources, old instances, root vault or payment credentials. | Those authorities were never delegated. |
+| Charges | Free entitlements only. Paid Telegram broadcasts, gifts, payment and Stars operations are excluded. There is no billing upgrade tool. | No spending authority. Arbitrary external services still require a trustworthy free entitlement. Code cannot determine arbitrary third-party tariffs. |
+| Independent control | Host, broker executable, encryption and deployment roots, private recovery repository, retired services and earlier lab Workers are outside self-deployment. | Changing those through the shared account credential would allow access to unrelated credentials or removal of independent recovery. The agent controls its own module and non-secret broker configuration. |
+| GitHub | The dedicated organization installation currently grants public missLea contents read/write and metadata. No other repository, workflow administration, organization ownership or account login is granted. | Installation tokens inherit the installed grant. An installation containing private recovery or another owner's repository fails closed to preserve separation. |
+| Cloudflare | The credential covers Workers. Direct D1 and KV enumeration returned 401, R2 and AI catalog 403. The agent has its original D1 and Workers AI bindings. | An account token for Worker deployment is distinct from account administration or every data API. |
+| Worker administration | No application name prefix. Protected names cannot be targeted, imported or migrated. The adapter exposes scripts and script subresources, not every account endpoint. Raw settings, content and version writes go through constructed uploads. Bindings support owned services, Durable Objects, the same D1, AI, plain text, JSON and version metadata. Preview, tail, secret and asset-session endpoints are excluded. | Unrestricted uploads could attach protected services or other databases. Some endpoints return credentials. Additional binding types, service environments, signed asset and deployment protocols need safe encoding or private handling. These are implementation gaps. |
+| Drive | The enrolled OAuth identity is dedicated to Miss Lea. It has drive.file scope. Reads and uploads use Google Drive v3. | OAuth grants application-accessible files. Gmail, the whole Drive and unrelated Google APIs have no standing grant. |
+| B2 | One bucket and a provider prefix. The key permits writeFiles, deleteFiles, listBuckets and writes to bucket encryption, replication, logging, notification and lifecycle settings. It lacks readFiles and listFiles. | These are the observed provider permissions. Retain the returned file ID. Native methods that would return keys or signed credentials are withheld. The broker consumes upload slots internally. |
+| Telegram | Telegram decides chat access and available events. Only the enrolled private owner receives owner role. Other events are untrusted data. File and message size, webhook routing, bot permissions and rate limits apply. | Authenticating an event does not transfer recovery authority. Technical transport receipts are separate from agent messages. |
+| Models | Native clients cover Workers AI and Gemini generation. Other providers need compatible HTTPS endpoints or custom clients. The seed expects JSON decisions. It skips a route for the rest of a wake on 401, 403 or 429 and can reduce submitted context on failure. | Provider-specific request formats, authorization, quotas and context capacity. These routing defaults are editable agent code. |
+| Credentials | Handles are encrypted and bound to HTTPS origins. No raw export, forwarding through redirects, or changing the origin of an existing handle. Provider-specific roots cannot be used as arbitrary headers. A new interactive consent, CAPTCHA or human verification must occur with the provider. | Prevent credential disclosure and maintain the original authorization. New signing schemes, browser sessions, arbitrary secret transformations or interactive OAuth flows can need a private integration. The agent can add standard HTTP profiles without one. |
+| Data and transport | D1, Durable Object, HTTP, CPU, context, memory, storage, execution-time and provider limits apply. The generic client buffers responses and exposes selected response headers. A trusted endpoint could misuse a submitted credential or return it transformed. | Physical platform and protocol constraints. Literal redaction is defense in depth. Use capture mode for secret issuance. The broker cannot make a hostile service trustworthy. |
+| Continuity | Recovery can pause or restore code. The host validates live wake authority, deduplicates Telegram update IDs and avoids replay of uncertain writes. Two hours is the idle or interruption fallback. | Preserve one identity and prevent duplicate external effects. Recovery cannot reverse lost data, publication or provider actions. The seed can choose any supported delay or pause. |
+
+## Production receipts
+
+Private links require recovery repository access. Controlled tests establish capabilities without requiring the agent to exercise them.
+
+- [Account survey](https://github.com/misslea931/misslea-operator/actions/runs/49115684489) and [GitHub grant lifecycle](https://github.com/misslea931/misslea-operator/actions/runs/49115132635). The [broker client branch test](https://github.com/misslea931/misslea-operator/actions/runs/49116083476) created, read and deleted a temporary Git reference, then verified 404.
+- [Agent source verification](https://github.com/misslea931/misslea-operator/actions/runs/49115526112) and [host continuity](https://github.com/misslea931/misslea-operator/actions/runs/49115840236). Existing D1, namespace, recent receipts, counters and physical alarm survived the release.
+- [Cloud acceptance](https://github.com/misslea931/misslea-operator/actions/runs/49115871947) covered installation access, the live module, an unprefixed temporary Worker, settings, deletion, protected target refusal, handle rotation, profile replacement and removal, and Gemini model discovery. The initial anonymous profile check failed without an HTTP diagnostic. The instrumented rerun returned 200 from both endpoints.
+- [Storage checks](https://github.com/misslea931/misslea-operator/actions/runs/49115808815) created, read metadata for and deleted a Drive file. After correcting the native upload host check, B2 confirmed a write and deletion of that version. No B2 download or listing claim.
+- [Service checks](https://github.com/misslea931/misslea-operator/actions/runs/49115926020) verified bot, owner, webhook, vault, RPC and D1. The earlier real owner round trip remains documented in the operating contract. This revision did not send messages to other chats. Media handling and quota failover used [isolated tests](https://github.com/misslea931/missLea/actions/runs/49115823074).
+- [Native wake 20](https://github.com/misslea931/misslea-operator/actions/runs/49115979104) followed a one-time advance of the idle clock. The module chose no_action and the host armed the next ordinary wake. There was no forced plan or simulated production decision.

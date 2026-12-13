@@ -7,9 +7,12 @@ Use the [private control workflow](https://github.com/misslea931/misslea-operato
 | status | Inspect mode, source, wake count, queue and physical alarm. Compare the alarm with nextAt. Silence is valid. |
 | providers | Check bot, private owner, webhook, D1, broker and agent RPC. This does not ask a model to respond. |
 | pause / resume | Pause scheduling without discarding waiting events. Resume an operational pause only when appropriate. Respect agent_pause. |
+| repository | Create a unique temporary branch at the existing main commit, read it back, verify the SHA, delete it and verify absence. |
+| survey / resources | Check account metadata or create, inspect and remove unique storage test objects. In B2 retain the returned version ID for deletion when listing is unavailable. |
 | audit / acceptance | Exercise temporary GitHub grants or an isolated Worker, handle lifecycle and storage authorization. These consume real provider capacity. |
 | expedite / transport | Technical checks only. Advance an eligible idle alarm or send a one-time labeled Telegram delivery check after real owner input. Neither prescribes an agent action. |
 | broker / seed / integrate | Release the private credential service, initialize an absent agent, or upgrade a pinned host after continuity checks. Never reseed a live agent. |
+| upgrade | Compare the live agent source digest before writing and after publication. A mismatch with the pinned predecessor stops an administrative overwrite of autonomous changes. |
 | rollback | Re-select the pinned preceding host version on a healthy active clock. This does not restore agent code. |
 
 For a broken agent pause the host and use dedicated Cloudflare deployment history to restore the agent. If the host is unreachable or paused, recover its version directly in Cloudflare. Keep the original Durable Object namespace, D1, identity, bot and encryption key. Check authenticated status after propagation before repeating any write. Verify the services before resuming. Code rollback does not undo external writes or repair data. If a grant is compromised, invalidate it at the provider, rotate its private binding and confirm the old grant fails.
