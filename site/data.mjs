@@ -149,17 +149,18 @@ export const nodes=[
   {
     "id": "admin-api",
     "stage": "control",
-    "title": "Worker deployment",
+    "title": "Workers and Queues",
     "provider": "Cloudflare API",
     "owner": "hybrid",
     "status": "verified",
-    "subtitle": "Replace live JavaScript",
-    "detail": "Miss Lea can publish, inspect and restore her own module and manage auxiliary Workers. A live test published, retrieved and removed an isolated Worker.",
+    "subtitle": "Deploy code and manage message queues",
+    "detail": "Miss Lea can publish and restore her module, manage Workers and operate queues. A live test created a queue, delivered and acknowledged a message and removed the queue.",
     "tags": [
       "Versions",
-      "Deploy"
+      "Deploy",
+      "Queues"
     ],
-    "source": "https://github.com/misslea931/missLea/blob/main/docs/free-runtime.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/grant-audit.md"
   },
   {
     "id": "email",
