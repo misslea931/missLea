@@ -9,6 +9,8 @@ import {
 import {enabledRoutes,inferRoute,fetchTimed} from "./demo_routes.mjs";
 import {memoryCheckStep} from "./demo_memory_check.mjs";
 
+import {context as operatorContext,runOperator,operatorHelp,acceptance} from "./demo_operator.mjs";
+
 const KEY = "demo-v1-state";
 const INSTANCE = "first-goal-free-v1";
 const SECRET = /^[A-Za-z0-9_-]{32,128}$/;
@@ -255,7 +257,7 @@ export class FirstDemo extends DurableObject {
       s.daily.wakes++;
       s.wakes=safeIncrement(s.wakes);s.lastWake=now;s.nextAt=null;
       if(s.wakeDays.at(-1)!==s.daily.date) s.wakeDays=[...s.wakeDays,s.daily.date].slice(-8);
-      return {alarm:s.pending.expires,value:{sequence,event}};
+      return {alarm:s.pending.expires,value:{sequence,event,receipt:s.operatorReceipt}};
     });
   }
   validLease(s,now,sequence) {
@@ -267,6 +269,8 @@ export class FirstDemo extends DurableObject {
       if(category==="cloudflare"||category==="gemini") {
         if(s.daily[category]>=MAX_ROUTE_CALLS) return {save:false,value:false};
         s.daily[category]++;
+      } else if(category==="operator") {
+        return {save:false,value:true};
       } else if(category==="memory") {
         if(s.memoryWrites>=MAX_MEMORIES) return {save:false,value:false};
         s.memoryWrites++;
@@ -311,11 +315,13 @@ export class FirstDemo extends DurableObject {
         const sent=await telegramReply(this.env,"Miss Lea Demo transport online.");
         return this.finish(sequence,sent?"replied":"reply_not_confirmed");
       }
+      const access=await operatorContext(this.env,!!event,sequence);
+      const budget=access?.plan.budget??256;
       const memory=createMemoryManager(createD1MemoryStore(this.env.MEMORY_DB));
-      const recalled=await memory.recall(event?{situation:event.text,exposure:"ordinary",tokenBudget:256}
-        :{exposure:"minimal",tokenBudget:256});
+      const recalled=await memory.recall(event?{situation:event.text,exposure:"ordinary",tokenBudget:budget}
+        :{exposure:"minimal",tokenBudget:budget});
       const ids=new Map(recalled.records.map(r=>[r.id,r.revision]));
-      const snapshot={wake:event?"private_message":"scheduled",
+      const snapshot={...(access?{operator:access,lastOperator:job.receipt}:{}),wake:event?"private_message":"scheduled",
         event:event?{text:event.text}:null,retained:[...recalled.records]};
       let context=JSON.stringify(snapshot);
       while(new TextEncoder().encode(context).length>4096 && snapshot.retained.length) {
@@ -324,9 +330,11 @@ export class FirstDemo extends DurableObject {
       }
       const includedIds=new Map(snapshot.retained.map(r=>[r.id,ids.get(r.id)]));
       let chosen=null,route=null,malformed=false,unavailable=false,quota=false;
-      for(const candidate of enabledRoutes(this.env)) {
+      const routes=enabledRoutes(this.env);
+      if(access?.plan.first==="gemini")routes.reverse();
+      for(const candidate of routes) {
         if(!await this.reserve(sequence,candidate)){quota=true;continue;}
-        const result=await inferRoute(candidate,this.env,SYSTEM,context);
+        const result=await inferRoute(candidate,this.env,access?SYSTEM+" "+operatorHelp:SYSTEM,context);
         if(result.code==="quota") quota=true;
         else if(result.code!=="ok") unavailable=true;
         else {
@@ -337,6 +345,16 @@ export class FirstDemo extends DurableObject {
       }
       if(!chosen) return this.finish(sequence,malformed?"malformed_decision":
         unavailable?"routes_unavailable":quota?"quota_deferred":"routes_unavailable");
+      if(chosen.action==="operator"){
+        if(!access||!await this.reserve(sequence,"operator"))return this.finish(sequence,"operator_unavailable",route);
+        const result=await runOperator(this.env,chosen);
+        await this.mutate((s,now)=>{
+          if(!this.validLease(s,now,sequence))return {save:false,value:false};
+          s.operatorReceipt={op:chosen.op,result};
+          return {value:true};
+        });
+        return this.finish(sequence,"operator_result",route);
+      }
       if(chosen.action==="pause") return this.finish(sequence,"agent_pause",route);
       if(chosen.action==="none") return this.finish(sequence,"no_action",route);
       if(chosen.action==="sleep") return this.finish(sequence,"self_scheduled",route,chosen.minutes*MINUTE);
@@ -362,13 +380,15 @@ export default {
     const path=new URL(request.url).pathname;
     const method=request.method;
     if(method==="GET" && path==="/health") return json({demo:INSTANCE,sourceSha:sourceSha(env)});
+    const check=path.match(/^\/operator-check\/(context|open|verify|rotate|revoke|repository|test|example|baseline|rollback)$/);
     const admin=method==="GET"&&path==="/status" || method==="POST"&&
-      ["/start","/start-check","/check-memory","/pause","/resume","/stop",
-        "/probe/cloudflare","/probe/gemini"].includes(path);
+      (check||["/start","/start-check","/check-memory","/pause","/resume","/stop",
+        "/probe/cloudflare","/probe/gemini"].includes(path));
     if(admin){
       const provided=request.headers.get("authorization");
       if(!provided?.startsWith("Bearer ") || !secretMatch(provided.slice(7),env.DEMO_ADMIN_TOKEN))
         return json({error:"unauthorized"},401);
+      if(check)return json(await acceptance(env,check[1]));
       const stub=env.FirstDemo?.getByName(INSTANCE);
       if(!stub) return json({error:"binding_missing"},503);
       const result=path==="/status"?await stub.status():path==="/check-memory"?

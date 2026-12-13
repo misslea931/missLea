@@ -1,3 +1,4 @@
+import {requestFor} from "./demo_operator.mjs";
 // Pure, deterministic first-Demo limits and decision validation.
 export const MINUTE = 60_000;
 export const DAY = 1_440 * MINUTE;
@@ -44,6 +45,7 @@ export function decision(raw, event, enabledContextIds) {
   const validText = (v, cap) => typeof v === "string" && v.trim().length > 0 && v.length <= cap;
   const inRange = (n,min,max) => Number.isSafeInteger(n) && n >= min && n <= max;
   switch(d.action) {
+    case "operator":return requestFor(d)?d:null;
     case "none": case "pause": return exact("action") ? d : null;
     case "sleep": return exact("action","minutes") && inRange(d.minutes,10,720) ? d : null;
     case "remember": return exact("action","text") && validText(d.text,500) ? d : null;
