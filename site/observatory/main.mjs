@@ -50,7 +50,7 @@ function chart(){
  const groups=[];
  for(const w of rows){
    const last=groups.at(-1);
-   if(last&&x(w.at)-x(last[0].at)<2.6)last.push(w);else groups.push([w]);
+   if(last&&x(w.at)-x(last[0].at)<Math.max(2.6,2100/document.querySelector("#graph").clientWidth))last.push(w);else groups.push([w]);
  }
  const all=data.wakes;
  for(let i=1;i<all.length;i++){
@@ -67,6 +67,7 @@ function chart(){
  const show=i=>{graph.querySelectorAll("button").forEach(b=>b.classList.toggle("selected",+b.dataset.i===i));document.querySelector("#detail").innerHTML=details(groups[i]);};
  for(const b of graph.querySelectorAll("button"))for(const event of ["focus","mouseenter","click"])b.addEventListener(event,()=>show(+b.dataset.i));
  if(groups.length)show(groups.length-1);
+ else document.querySelector("#detail").textContent="No timed wakes in this window.";
  document.querySelectorAll("[data-days]").forEach(b=>{
    b.setAttribute("aria-pressed",+b.dataset.days===days);
    b.onclick=()=>{days=+b.dataset.days;chart();};
@@ -79,12 +80,18 @@ function bars(series){
 function render(){
  const d=data,m=d.memory,w=d.wakes,t=w.filter(r=>r.calls),a=t.filter(r=>r.actions),s=d.social;
  const total=k=>sum(a.map(r=>r.actions[k]??0));
- const routes=w.filter(r=>r.route);
+ const routes=w.map(r=>r.wake<=3?{...r,route:"cloudflare"}:r).filter(r=>r.route);
  const successful=k=>routes.filter(r=>r.route===k).length;
  const models=[["Gemma 4 · Cloudflare","gemma"],["Gemini 3.5 Flash-Lite · Google","gemini"],["Other · Cloudflare","otherCF"],["Other · Google","otherGoogle"]].map(([n,k])=>[n,sum(t.map(r=>r.calls[k]))]);
  models.push(["Custom route",total("customCalls")]);
  const tools="telegram model send reply history remember revise sql fetch patch github worker session inventory secret storage config api pause sleep observe".split(" ").map(k=>[k,total(k)]).filter(x=>x[1]);
  const usage=sum(t.map(r=>r.reported+(r.actions?.customUsage||0)));
+ const breakdown=t.map(r=>{
+   const n=Object.values(r.calls).reduce((a,b)=>a+b,0)+(r.actions?.customCalls||0);
+   const usage=r.reported+(r.actions?.customUsage||0);
+   const used=r.actions?tools.filter(([k])=>r.actions[k]).map(([k])=>k+" � "+r.actions[k]).join(", ")||"None":"�";
+   return '<tr><td>'+r.wake+'</td><td>'+(r.reactive?"Reactive":"Scheduled")+'</td><td>'+n+'</td><td>'+(usage?value(r.tokens+(r.actions?.customTokens||0)):"�")+'</td><td>'+used+'</td></tr>';
+ }).reverse().join("");
  const changes=k=>m?m.days.reduce((n,r)=>n+r[k],0):null;
  const timed=t.filter(r=>r.ms!=null);
  const rest=w.flatMap((r,i)=>i&&r.wake===w[i-1].wake+1&&w[i-1].ms!=null?[r.at-w[i-1].at-w[i-1].ms]:[]);
@@ -106,14 +113,14 @@ function render(){
  <p>Decision routes · ${routes.length} known wakes</p>
  ${bars([["Cloudflare",successful("cloudflare")],["Google",successful("gemini")],["Custom",successful("custom")]])}
  ${lines([["Model calls",sum(models.map(r=>r[1]).filter(x=>x!=null))],["Reported tokens",usage?sum(t.map(r=>r.tokens+(r.actions?.customTokens||0))):null],["Scheduled / reactive",t.length?t.filter(r=>!r.reactive).length+" / "+t.filter(r=>r.reactive).length:null],["Tool actions",a.length?sum(tools.map(r=>r[1]))??0:null]])}
- <details><summary>Models and tools</summary>${lines(models)}${bars(tools)}<p>Token usage returned for ${usage??0} calls. Custom names stay private.</p></details></section>
+ <details><summary>Models and tools</summary>${lines(models)}${bars(tools)}<p>Token usage returned for ${usage??0} calls. Custom names stay private.</p>${t.length?'<div class="scroll"><table><thead><tr><th>Wake</th><th>Trigger</th><th>Calls</th><th>Tokens</th><th>Tools</th></tr></thead><tbody>'+breakdown+'</tbody></table></div>':""}</details></section>
  <section>${label("03","Living Memory")}<div class="large">${value(m?.n)} <i>memories</i></div>
  ${lines([["Added / revised / forgotten",m?[1,2,3].map(changes).join(" / "):null],["Oldest memory",m?.oldest?span(d.asOf-m.oldest):null],["Recall events",total("recalls")],["Self-model edits",changes(4)]])}
  <details><summary>Memory history</summary><p>Self-model counts changes to beliefs, goals and values. Recall counts non-empty memory loads and explicit reads.</p>${m?.days.map(([dt,...counts])=>lines([[stamp(dt)+" · added / revised / forgotten / self",counts.join(" / ")]] )).join("")||"No dated changes recorded."}</details></section>
  <section>${label("04","Evolution")}
  <p class="event">13 Dec 2026 · Passive observation added to the wake cycle.</p>
  ${lines([["Agent code deployments",total("changes")],["Other programs published",total("programs")],["Service grants added / removed",a.length?total("connected")+" / "+total("disconnected"):null],["Binding, migration or removal events",total("resources")]])}
- <details><summary>Change history</summary>${a.filter(r=>["changes","connected","disconnected","resources"].some(k=>r.actions[k])).map(r=>lines([[when(r.at),"Wake "+r.wake]])).join("")}<p>Counts successful Worker releases and local service grant changes through the agent. <a href="/missLea/">Explore the architecture ↗</a></p></details></section>
+ <details><summary>Change history</summary>${a.filter(r=>["changes","connected","disconnected","resources"].some(k=>r.actions[k])).map(r=>lines([[when(r.at),[["changes","releases"],["connected","grants"],["disconnected","removed grants"],["resources","resource events"]].filter(([k])=>r.actions[k]).map(([k,l])=>r.actions[k]+" "+l).join(" � ")]])).join("")}<p>Counts successful Worker releases and local service grant changes through the agent. <a href="/missLea/">Explore the architecture ↗</a></p></details></section>
  <section>${label("05","Social Activity")}<p>Telegram · retained message history</p>
  ${bars([["Incoming",sum(s.map(r=>r.incoming))],["Outgoing",sum(s.map(r=>r.outgoing))]])}
  ${lines([["Conversations initiated",sum(t.map(r=>Number(r.initiated)))],["Time without messages",s.length?"~ "+Math.floor((d.asOf-s[0].last)/hour)+" h":null],["Correspondents",d.people]])}
@@ -143,3 +150,4 @@ async function refresh(){
 fetch(new URL("./state.txt",import.meta.url)).then(r=>r.ok?r.text():"").then(v=>{note=v;if(v&&document.querySelector("article"))document.querySelector("article").textContent=v;}).catch(()=>{});
 refresh();setInterval(refresh,300000);setInterval(age,30000);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden&&Date.now()-data?.asOf>300000)refresh();});
+

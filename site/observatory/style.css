@@ -86,3 +86,5 @@ footer a,details a{color:var(--violet)}
  .ticks span:nth-child(even){display:none}.ticks{height:27px}.readout{flex-direction:column;gap:6px}#detail{text-align:left}.point{width:15px}.point b{width:16px;height:16px;font-size:10px}
  footer{flex-wrap:wrap;gap:12px}footer p{max-width:100%}dl div{font-size:14px}dd{font-size:13px}
 }
+
+.columns section{min-width:0}.bar span{max-width:65%}#detail{min-height:36px}
