@@ -6,7 +6,7 @@ const date=(t,options)=>new Date(t).toLocaleString("en-GB",{timeZone:"UTC",...op
 const time=t=>date(t,{hour:"2-digit",minute:"2-digit"});
 const stamp=t=>date(t,{day:"2-digit",month:"short"});
 const when=t=>t?stamp(t)+" · "+time(t):"—";
-const span=t=>t==null?"—":t<1000?t+" ms":t<60000?(t/1000).toFixed(1)+" s":t<hour?Math.floor(t/60000)+" min":(t>=day?Math.floor(t/day)+"d ":"")+Math.floor(t%day/hour)+"h "+Math.floor(t%hour/60000)+"m";
+const span=t=>t==null?"—":t<1000?t+" ms":t<60000?Number((t/1000).toFixed(3))+" s":t<hour?Math.floor(t/60000)+" min":(t>=day?Math.floor(t/day)+"d ":"")+Math.floor(t%day/hour)+"h "+Math.floor(t%hour/60000)+"m";
 const sum=a=>a.length?a.reduce((s,n)=>s+n,0):null;
 const value=n=>n==null?"—":typeof n==="number"?n.toLocaleString("en-US"):n;
 const lines=items=>'<dl>'+items.map(([a,b])=>'<div><dt>'+a+'</dt><dd>'+value(b)+'</dd></div>').join("")+'</dl>';
@@ -126,7 +126,7 @@ function render(){
  ${lines([["Conversations initiated",sum(t.map(r=>Number(r.initiated)))],["Time without messages",s.length?"~ "+Math.floor((d.asOf-s[0].last)/hour)+" h":null],["Correspondents",d.people]])}
  <details><summary>Daily message counts</summary>${s.map(r=>lines([[stamp(r.date)+" · in / out",r.incoming+" / "+r.outgoing]])).join("")}<p>One initiation per scheduled wake with a sent message. Silence is rounded to hours. Earlier messages may be missing.</p></details></section></div>
  <section class="state">${label("06","Self-reported State")}<article></article></section>
- <footer><p>First wake · 12 Dec 2026 · UTC<br>Detailed measurements cover ${t.length} wakes since instrumentation. A dash means no reading. The log shows up to 2,000 recent wakes and 366 days with events.</p><a href="${repo}/tree/main/site/observatory">Source & methods ↗</a><a href="${endpoint}">Data ↗</a></footer>`;
+ <footer><p>First wake · 12 Dec 2026 · UTC<br>Detailed wake records: ${t.length}. A dash means no reading. The log shows up to 2,000 recent wakes and 366 days with events.</p><a href="${repo}/tree/main/site/observatory">Source & methods ↗</a><a href="${endpoint}">Data ↗</a></footer>`;
  showNote();
  age();orbit();chart();
 }
