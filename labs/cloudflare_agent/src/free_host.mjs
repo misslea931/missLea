@@ -291,7 +291,11 @@ async function acceptance(env){
  try{
    await call({...profile,op:"set",value:{origin:"https://api.github.com",path:"/repos/misslea931/missLea",headers:{"user-agent":"MissLea"}}});
    const result=await call({action:"api",profile:random,select:["id"]});
-   checks.profile=result.value?.data===1456436013;
+   checks.anonymousGitHub=result.value?.status??result.error;
+   await call({...profile,op:"set",value:{origin:"https://misslea931.github.io",path:"/missLea/data.mjs",format:"text"}});
+   const atlas=await call({action:"api",profile:random});
+   checks.atlas=atlas.value?.status??atlas.error;
+   checks.profile=atlas.value?.data?.includes("misslea931/missLea")===true;
  }finally{await call({...profile,op:"delete"});}
  checks.deleted=(await call({action:"inventory"})).value?.config?.includes(random)===false;
  checks.models=(await infer(env,"gemini","","","list")).data?.models?.length>0;

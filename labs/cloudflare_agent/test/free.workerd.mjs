@@ -9,7 +9,7 @@ const token="a".repeat(40);
 const modules=list=>list.map(path=>({type:"ESModule",path:fileURLToPath(new URL(path,import.meta.url))}));
 const common={modulesRoot:fileURLToPath(new URL("..",import.meta.url)),compatibilityDate:"2026-11-16",cf:false};
 test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and memory",async t=>{
- const outbound=[];
+ const outbound=[],profiles=[];
  const id="37076c53-8440-40bb-a773-c67ffe988ee3";
  const mf=new Miniflare(convertV4MiniflareOptions({workers:[
   {...common,name:"host",modules:modules(["fixtures/free.mjs","../src/free_host.mjs","../src/demo_policy.mjs","../src/demo_operator.mjs","../src/demo_routes.mjs"]),
@@ -20,7 +20,15 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
       outbound.push((await r.json()).text);return Response.json({ok:true,result:{chat:{id:42},message_id:7}});
     }},
   {...common,name:"agent",modules:modules(["../src/agent.mjs"]),d1Databases:{MEMORY_DB:id},
-    serviceBindings:{BROKER:async()=>Response.json({value:{}})}}
+    serviceBindings:{BROKER:async req=>{
+     const d=await req.json();
+     if(d.action==="config")return Response.json({value:[{profile:"any-model",model:"chosen"},{provider:"cloudflare"}]});
+     if(d.action==="api"){
+       profiles.push(d.body.model);
+       return Response.json({value:{status:429}});
+     }
+     return Response.json({value:{}});
+    }}}
  ]}));
  t.after(()=>mf.dispose());
  const db=await mf.getD1Database("MEMORY_DB","agent");
@@ -44,6 +52,7 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
  assert.deepEqual((await object.history()).slice(0,2).map(m=>m.role),["telegram","owner"]);
  assert.equal(s.lastOutcome,"no_action");
  assert.equal(s.memoryWrites,514);
+ assert.deepEqual(profiles,Array(s.wakes-25).fill("chosen"));
  assert.deepEqual(outbound.map(x=>x.length),[4095,2,2]);
  assert.equal(s.nextAt,s.physicalAlarm);
  assert.equal((await db.prepare("SELECT length(content) n FROM living_memory").first()).n,16500);
