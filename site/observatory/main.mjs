@@ -1,4 +1,4 @@
-const endpoint="https://misslea-first-demo.misslea931.workers.dev/observatory";
+const endpoint="https://raw.githubusercontent.com/misslea931/misslea931.github.io/observatory/latest.json";
 const repo="https://github.com/misslea931/missLea";
 const root=document.querySelector("#root");
 const day=86400000, hour=3600000;
@@ -89,25 +89,25 @@ function render(){
  const breakdown=t.map(r=>{
    const n=Object.values(r.calls).reduce((a,b)=>a+b,0)+(r.actions?.customCalls||0);
    const usage=r.reported+(r.actions?.customUsage||0);
-   const used=r.actions?tools.filter(([k])=>r.actions[k]).map(([k])=>k+" � "+r.actions[k]).join(", ")||"None":"�";
-   return '<tr><td>'+r.wake+'</td><td>'+(r.reactive?"Reactive":"Scheduled")+'</td><td>'+n+'</td><td>'+(usage?value(r.tokens+(r.actions?.customTokens||0)):"�")+'</td><td>'+used+'</td></tr>';
+   const used=r.actions?tools.filter(([k])=>r.actions[k]).map(([k])=>k+" × "+r.actions[k]).join(", ")||"None":"—";
+   return '<tr><td>'+r.wake+'</td><td>'+(r.reactive?"Reactive":"Scheduled")+'</td><td>'+n+'</td><td>'+(usage?value(r.tokens+(r.actions?.customTokens||0)):"—")+'</td><td>'+used+'</td></tr>';
  }).reverse().join("");
  const changes=k=>m?m.days.reduce((n,r)=>n+r[k],0):null;
  const timed=t.filter(r=>r.ms!=null);
  const rest=w.flatMap((r,i)=>i&&r.wake===w[i-1].wake+1&&w[i-1].ms!=null?[r.at-w[i-1].at-w[i-1].ms]:[]);
  const mean=arr=>arr.length?span(Math.round(sum(arr)/arr.length)):"—";
  const status=d.active?"Awake":d.mode==="active"?(d.next>d.asOf?"At rest":"Wake due"):"Paused";
- const stale=failed||Date.now()-d.asOf>10*60000;
+ const stale=failed||(d.next!=null&&Date.now()>d.next);
  root.innerHTML=`
  <header><a class="brand" href="/">${star}Miss Lea</a><nav><a href="#vital">Observatory</a><a href="/missLea/">Atlas ↗</a></nav><span class="sync">${stale?"Last reading":"Updated"} · ${time(d.asOf)} UTC</span></header>
- <section class="hero"><div><div class="eyebrow"><em></em> ${status} <span> / </span> <span id="age"></span></div>
+ <section class="hero"><div><div class="eyebrow"><em></em> ${stale?"Last seen · ":""}${status} <span> / </span> <span id="age"></span></div>
  <h1>Life <i>Observatory</i></h1>
  <p>A personal record of waking, thinking and remembering.</p></div><canvas width="1160" height="620" aria-hidden="true"></canvas></section>
  <section id="vital"><div class="heading">${label("01","Vital Signs")}<div class="switch">${[1,7,30].map((n,i)=>'<button data-days="'+n+'">'+["24h","7d","30d"][i]+'</button>').join("")}</div></div>
  <div class="numbers">${[["Last wake",when(d.last)],["Next scheduled",when(d.next)],["Wakes since launch",d.total],["Mean duration",mean(timed.map(r=>r.ms))]].map(([l,v])=>'<div>'+l+'<strong>'+v+'</strong></div>').join("")}</div>
  <div id="graph"></div>
  <details><summary>Observation log · ${w.length} of ${d.total} wakes timed${w.length<d.total?" · hatched areas mark gaps":""}</summary>
- ${lines([["First wake · UTC",when(d.started)+" "+new Date(d.started).getUTCFullYear()],["Average interval at rest",mean(rest)],["Infrastructure · host / alarm / memory","Online / "+(d.clock?"Matched":"Check pending")+" / "+(m?"Online":"Unavailable")],["Memory checks passed at wake",t.length?t.filter(r=>r.stored!=null).length+" / "+t.length:null]])}
+ ${lines([["First wake · UTC",when(d.started)+" "+new Date(d.started).getUTCFullYear()],["Average interval at rest",mean(rest)],["At reading · host / alarm / memory","Online / "+(d.clock==null?"Unknown":d.clock?"Matched":"Mismatch")+" / "+(m?"Online":"Unavailable")],["Memory checks passed at wake",t.length?t.filter(r=>r.stored!=null).length+" / "+t.length:null]])}
  <div class="scroll"><table><thead><tr><th>Wake</th><th>Start · UTC</th><th>Active</th><th>Rest after</th><th>Memories</th></tr></thead><tbody>${w.map((r,i)=>'<tr><td>'+r.wake+'</td><td>'+when(r.at)+'</td><td>'+span(r.ms)+'</td><td>'+span(r.ms!=null&&w[i+1]?.wake===r.wake+1?w[i+1].at-r.at-r.ms:null)+'</td><td>'+value(r.stored)+'</td></tr>').reverse().join("")}</tbody></table></div></details></section>
  <div class="columns"><section>${label("02","Cognitive Activity")}
  <p>Decision routes · ${routes.length} known wakes</p>
@@ -120,13 +120,13 @@ function render(){
  <section>${label("04","Evolution")}
  <p class="event">13 Dec 2026 · Passive observation added to the wake cycle.</p>
  ${lines([["Agent code deployments",total("changes")],["Other programs published",total("programs")],["Service grants added / removed",a.length?total("connected")+" / "+total("disconnected"):null],["Binding, migration or removal events",total("resources")]])}
- <details><summary>Change history</summary>${a.filter(r=>["changes","connected","disconnected","resources"].some(k=>r.actions[k])).map(r=>lines([[when(r.at),[["changes","releases"],["connected","grants"],["disconnected","removed grants"],["resources","resource events"]].filter(([k])=>r.actions[k]).map(([k,l])=>r.actions[k]+" "+l).join(" � ")]])).join("")}<p>Counts successful Worker releases and local service grant changes through the agent. <a href="/missLea/">Explore the architecture ↗</a></p></details></section>
+ <details><summary>Change history</summary>${a.filter(r=>["changes","connected","disconnected","resources"].some(k=>r.actions[k])).map(r=>lines([[when(r.at),[["changes","releases"],["connected","grants"],["disconnected","removed grants"],["resources","resource events"]].filter(([k])=>r.actions[k]).map(([k,l])=>r.actions[k]+" "+l).join(" · ")]])).join("")}<p>Counts successful Worker releases and local service grant changes through the agent. <a href="/missLea/">Explore the architecture ↗</a></p></details></section>
  <section>${label("05","Social Activity")}<p>Telegram · retained message history</p>
  ${bars([["Incoming",sum(s.map(r=>r.incoming))],["Outgoing",sum(s.map(r=>r.outgoing))]])}
  ${lines([["Conversations initiated",sum(t.map(r=>Number(r.initiated)))],["Time without messages",s.length?"~ "+Math.floor((d.asOf-s[0].last)/hour)+" h":null],["Correspondents",d.people]])}
  <details><summary>Daily message counts</summary>${s.map(r=>lines([[stamp(r.date)+" · in / out",r.incoming+" / "+r.outgoing]])).join("")}<p>One initiation per scheduled wake with a sent message. Silence is rounded to hours. Earlier messages may be missing.</p></details></section></div>
  <section class="state">${label("06","Self-reported State")}<article></article></section>
- <footer><p>Reading · ${when(d.asOf)} UTC · ${stale?"Last available snapshot":"Host online"}<br>First wake · 12 Dec 2026 · UTC<br>Detailed wake records: ${t.length}. A dash means no reading. The log shows up to 2,000 recent wakes and 366 days with events.</p><a href="${repo}/tree/main/site/observatory">Source & methods ↗</a><a href="${endpoint}">Data ↗</a></footer>`;
+ <footer><p>Reading · ${when(d.asOf)} UTC · ${stale?"Last available snapshot":"Host online at reading"}<br>First wake · 12 Dec 2026 · UTC<br>Detailed wake records: ${t.length}. A dash means no reading. The log shows up to 2,000 recent wakes and 366 days with events.</p><a href="${repo}/tree/main/site/observatory">Source & methods ↗</a><a href="${endpoint}">Data ↗</a></footer>`;
  showNote();
  age();orbit();chart();
 }
@@ -149,9 +149,13 @@ async function refresh(){
  if(document.hidden&&data)return;
  loadNote();
  try{
-   const r=await fetch(endpoint,{signal:AbortSignal.timeout(15000)});
+   const r=await fetch(endpoint,{credentials:"omit",redirect:"error",signal:AbortSignal.timeout(15000)});
    if(!r.ok)throw Error();
-   data=await r.json();
+   const incoming=await r.json();
+   if(!Array.isArray(incoming.wakes)||!Array.isArray(incoming.social)||!Number.isSafeInteger(incoming.asOf))throw Error();
+   // An older GitHub edge response must not roll back an open page.
+   if(data&&incoming.asOf<data.asOf)return;
+   data=incoming;
    // Only the first three commissioning receipts name the provider.
    for(const w of data.wakes)if(w.wake<=3&&!w.route)w.route="cloudflare";
    failed=false;
