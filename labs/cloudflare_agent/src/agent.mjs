@@ -20,6 +20,7 @@ storage: service drive or b2, op grant for permissions, save, api (Drive v3 rela
 config: op list/get/set/delete, id, arbitrary non-secret value including provider profiles.
 api: HTTPS origin, path, method, headers, body or text or base64, optional existing handle, header and prefix (default Authorization Bearer). Optional capture {id,field:[keys]} stores returned credential privately. profile loads defaults from config by id. format text/base64/status or JSON, select array for a field.
 model: provider cloudflare or gemini, model name and input (Gemini list for discovery), or profile id of any configured API. Set config id models to an ordered array of {provider,model} or {profile,model} for OpenAI-compatible chat endpoints. You can also write custom clients. Use only your own free resources.
+observe: read your Life Observatory. You own https://misslea931.github.io and can edit site/observatory in misslea931/missLea via github, including optional public state.txt. Only publish your own deliberately public material. Never copy private context.
 Credentials stay in the broker. You may write your own tools. No particular action or schedule is expected.`;
 
 async function broker(env,command){
@@ -37,6 +38,7 @@ async function model(env,io,r,system="",context=""){
 }
 export async function execute(env,io,d){
  switch(d.action){
+ case "observe":return io.observe();
  case "telegram":return io.telegram(d.method,d.body,d.files);
  case "model":return model(env,io,d,d.system,d.context);
  case "send":case "reply":return d.chat_id!=null?io.telegram("sendMessage",{chat_id:d.chat_id,text:d.text}):io.send(d.text);
@@ -68,9 +70,17 @@ export async function execute(env,io,d){
  }
 }
 export async function think(env,io,job){
+ const stats={recalls:0,changes:0,programs:0,connected:0,disconnected:0,resources:0,customCalls:0,customTokens:0,customUsage:0};
+ function custom(d,r){
+   if(!(d.profile||d.origin||d.handle))return;
+   stats.customCalls++;
+   const n=r?.data?.usage?.total_tokens??r?.data?.usageMetadata?.totalTokenCount;
+   if(Number.isSafeInteger(n)&&n>=0){stats.customUsage++;stats.customTokens+=n;}
+ }
  let memories=[];
  try{memories=(await env.MEMORY_DB.prepare("SELECT id,revision,content,kind FROM living_memory ORDER BY seq DESC").all()).results;}
  catch{/* The database remains directly available via sql. */}
+ if(memories.length)stats.recalls++;
  let history=await io.history();
  let results=[],route,afterMs,pause=false,acted=false,writes=0;
  let routes;
@@ -88,7 +98,7 @@ export async function think(env,io,job){
      const key=JSON.stringify(candidate);
      if(exhausted.has(key))continue;
      let result;
-     try{result=await model(env,io,candidate,instruction,context);}catch{continue;}
+     try{result=await model(env,io,candidate,instruction,context);custom(candidate,result);}catch{custom(candidate);continue;}
      if([401,403,429].includes(result?.status)){exhausted.add(key);continue;}
      if(!result.raw)continue;
      try{
@@ -104,16 +114,30 @@ export async function think(env,io,job){
        history=history.slice(Math.ceil(history.length/2));
        continue;
      }
-     return {code:"routes_unavailable",afterMs,pause,writes};
+     return {code:"routes_unavailable",afterMs,pause,writes,stats};
    }
    results=[];
    for(const d of plan.actions??(plan.action?[plan]:[])){
      if(!d||d.action==="none")continue;
+     if(typeof d.action==="string"&&"telegram model send reply history remember revise sql fetch patch github worker session inventory secret storage config api pause sleep observe".split(" ").includes(d.action))stats[d.action]=(stats[d.action]||0)+1;
      if(d.action==="pause"){pause=true;continue;}
      if(d.action==="sleep"){afterMs=d.minutes*60000;continue;}
      acted=true;
      try{
        const result=await execute(env,io,d);
+       if(d.action==="model")custom(d,result);
+       if(d.action==="sql"&&/^\s*select\b[\s\S]*\bliving_memory\b/i.test(d.sql)&&result?.length)stats.recalls++;
+       if(d.action==="worker"||d.action==="patch"){
+         const status=result?.value?.status;
+         if(["published","restored"].includes(status)){
+           stats.changes++;
+           if(d.name&&d.name!=="misslea-free-agent"&&status==="published")stats.programs++;
+           if(d.bindings||d.migrations)stats.resources++;
+         }
+         if(status==="removed")stats.resources++;
+       }
+       if(d.action==="secret"&&result?.value?.status==="stored"&&d.op==="acquire")stats.connected++;
+       if(d.action==="secret"&&result?.value?.status==="forgotten_locally")stats.disconnected++;
        if(d.action==="config"&&d.id==="models")routes=await readRoutes();
        if(["remember","revise"].includes(d.action)&&result?.id)writes++;
        results.push({action:d.action,result});
@@ -122,7 +146,7 @@ export async function think(env,io,job){
    if(Number.isFinite(plan.afterMs)&&plan.afterMs>=0)afterMs=plan.afterMs;
    if(plan.again!==true)break;
  }
- return {code:pause?"agent_pause":acted?"acted":afterMs!=null?"self_scheduled":"no_action",route,afterMs,pause,writes};
+ return {code:pause?"agent_pause":acted?"acted":afterMs!=null?"self_scheduled":"no_action",route,afterMs,pause,writes,stats};
 }
 export default class MissLea extends WorkerEntrypoint{
  async wake(job,io){return think(this.env,io,job);}

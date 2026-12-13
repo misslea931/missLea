@@ -1,3 +1,4 @@
+import {snapshot,setup,metrics,memory} from "./observatory.mjs";
 import {DurableObject,RpcTarget} from "cloudflare:workers";
 
 const instance="first-goal-free-v1",key="demo-v1-state";
@@ -67,7 +68,7 @@ export async function infer(env,route,system,context,model,input){
      const v=await env.AI.run(model||"@cf/google/gemma-4-26b-a4b-it",input??{
        messages:[{role:"system",content:system},{role:"user",content:context}],
        response_format:{type:"json_object"},chat_template_kwargs:{enable_thinking:false}});
-     return {raw:v?.response??v?.choices?.[0]?.message?.content,...(input?{data:v}:{})};
+     return {usage:v?.usage?.total_tokens,raw:v?.response??v?.choices?.[0]?.message?.content,...(input?{data:v}:{})};
    }
    if(route==="gemini"){
      const url="https://generativelanguage.googleapis.com/v1beta/models";
@@ -82,7 +83,7 @@ export async function infer(env,route,system,context,model,input){
          generationConfig:{responseMimeType:"application/json",...(!model?{thinkingConfig:{thinkingLevel:"MINIMAL"}}:{})}})});
      if(!r.ok)return {status:r.status};
      const v=await r.json();
-     return {...(input?{data:v}:{}),raw:v?.candidates?.[0]?.content?.parts?.filter(p=>!p.thought).map(p=>p.text).join("")};
+     return {usage:v?.usageMetadata?.totalTokenCount,...(input?{data:v}:{}),raw:v?.candidates?.[0]?.content?.parts?.filter(p=>!p.thought).map(p=>p.text).join("")};
    }
  }catch(e){return {status:e?.status===429?429:503};}
  return {status:400};
@@ -91,15 +92,33 @@ export async function infer(env,route,system,context,model,input){
 class Channel extends RpcTarget{
  #host;#sequence;
  constructor(host,sequence){super();this.#host=host;this.#sequence=sequence;}
+ stats={calls:{gemma:0,gemini:0,otherCF:0,otherGoogle:0},tokens:0,reported:0,sent:0};
+ observe(){return this.#host.observe();}
  ping(){return true;}
  async telegram(method,body,files){
    if(!await this.#host.reserve(this.#sequence,"telegram"))return {ok:false};
-   try{return await telegram(this.#host.env,method,body,files);}catch{return {ok:false,uncertain:true};}
+   try{
+     const r=await telegram(this.#host.env,method,body,files);
+     if(r.ok&&/^send/i.test(method))for(const m of [].concat(r.result||[])){
+       if(!m?.message_id||!Number.isSafeInteger(m.chat?.id))continue;
+       this.stats.sent++;
+       try{this.#host.sql.exec("INSERT INTO obs_sent VALUES(?,?)",Date.now(),m.chat.id);}catch{}
+     }
+     return r;
+   }catch{return {ok:false,uncertain:true};}
  }
  async model(route,system="",context="",model,input){
    if(!["cloudflare","gemini"].includes(route)||typeof system!=="string"||typeof context!=="string")return {};
    if(!await this.#host.reserve(this.#sequence,route))return {};
-   return infer(this.#host.env,route,system,context,model,input);
+   const r=await infer(this.#host.env,route,system,context,model,input);
+   if(model!=="list"){
+     const name=route==="cloudflare"?(!model||model==="@cf/google/gemma-4-26b-a4b-it"?"gemma":"otherCF"):
+       (!model||model===this.#host.env.GEMINI_FREE_MODEL?"gemini":"otherGoogle");
+     this.stats.calls[name]++;
+     if(Number.isSafeInteger(r.usage)&&r.usage>=0){this.stats.reported++;this.stats.tokens+=r.usage;}
+   }
+   delete r.usage;
+   return r;
  }
  async send(text){
    if(typeof text!=="string"||!text)return {ok:false};
@@ -110,7 +129,7 @@ class Channel extends RpcTarget{
      try{
        const r=await sendPart(env,part);
        if(!r.ok)return {ok:false,sent,status:r.status};
-       await this.#host.record(part);
+       await this.#host.record(part);this.stats.sent++;
        sent++;
      }catch{return {ok:false,sent,uncertain:true};}
    }
@@ -121,6 +140,8 @@ class Channel extends RpcTarget{
 export class FirstDemo extends DurableObject {
  constructor(ctx,env){
    super(ctx,env);
+   ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS wake_log(sequence INTEGER PRIMARY KEY,receipt TEXT)");
+   ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS obs_sent(at INTEGER,peer INTEGER)");
    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS dialog(seq INTEGER PRIMARY KEY, update_id INTEGER UNIQUE, role TEXT, text TEXT, at INTEGER, waiting INTEGER)");
    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS updates(update_id INTEGER PRIMARY KEY,payload TEXT)");
  }
@@ -140,6 +161,10 @@ export class FirstDemo extends DurableObject {
      if(s.nextAt==null)await t.deleteAlarm();else await t.setAlarm(s.nextAt);
      return result;
    });
+ }
+ async observe(){
+   if(this.cached?.asOf>Date.now()-240000)return this.cached;
+   return this.cached=await snapshot(this,await this.ctx.storage.get(key));
  }
  async status(){
    const s=await this.ctx.storage.get(key),physicalAlarm=await this.ctx.storage.getAlarm();
@@ -199,7 +224,11 @@ export class FirstDemo extends DurableObject {
    });
    if(!job)return;
    let r;
-   try{r=await this.env.AGENT.wake(job,new Channel(this,job.sequence));}catch{}
+   const io=new Channel(this,job.sequence);
+   try{r=await this.env.AGENT.wake(job,io);}catch{}
+   const ms=Date.now()-job.now;
+   const stored=(await memory(this.env.MEMORY_DB))?.n??null;
+   this.cached=null;
    await this.mutate((s,now)=>{
      if(s.pending?.sequence!==job.sequence||s.mode!=="active")return;
      const code=["no_action","acted","self_scheduled","agent_pause","routes_unavailable"].includes(r?.code)?r.code:"wake_failed";
@@ -207,8 +236,10 @@ export class FirstDemo extends DurableObject {
      s.lastRoute=["cloudflare","gemini","custom"].includes(r?.route)?r.route:null;
      if(Number.isSafeInteger(r?.writes)&&r.writes>0)s.memoryWrites+=r.writes;
      const entry={wake:s.wakes,at:s.lastWake,code,route:s.lastRoute};
+     const detail={...entry,ms,reactive:job.messages.length>0,initiated:!job.messages.length&&io.stats.sent>0,
+       ...io.stats,actions:metrics(r?.stats),stored};
      this.sql.exec("CREATE TABLE IF NOT EXISTS wake_log(sequence INTEGER PRIMARY KEY,receipt TEXT)");
-     this.sql.exec("INSERT INTO wake_log VALUES(?,?)",job.sequence,JSON.stringify(entry));
+     this.sql.exec("INSERT INTO wake_log VALUES(?,?)",job.sequence,JSON.stringify(detail));
      s.recentWakes=[...(s.recentWakes??[]),entry].slice(-8);
      const due=now+(Number.isFinite(r?.afterMs)&&r.afterMs>=0?r.afterMs:idle);
      s.nextAt=Number.isFinite(new Date(due).getTime())?Math.trunc(due):now+idle;
@@ -246,6 +277,14 @@ export default {async fetch(req,env){
  const path=new URL(req.url).pathname;
  if(path==="/health")return json({demo:instance,sourceSha:env.DEMO_SOURCE_SHA});
  const stub=env.FirstDemo.getByName(instance);
+ if(path==="/observatory"&&req.method==="GET"){
+   const cache=caches.default,url=new URL("/observatory",req.url).href;
+   const hit=await cache.match(url);
+   if(hit)return hit;
+   const response=Response.json(await stub.observe(),{headers:{"cache-control":"public,max-age=240","access-control-allow-origin":"https://misslea931.github.io"}});
+   try{await cache.put(url,response.clone());}catch{}
+   return response;
+ }
  if(path==="/telegram"&&req.method==="POST"){
    if(!matches(req.headers.get("x-telegram-bot-api-secret-token"),env.TELEGRAM_WEBHOOK_SECRET))return json({},401);
    const item=event(await req.json(),env.TELEGRAM_OWNER_ID);
@@ -255,6 +294,7 @@ export default {async fetch(req,env){
  if(path==="/status")return json(await stub.status());
  if(req.method!=="POST")return json({},405);
  if(["/pause","/resume","/stop"].includes(path))return json(await stub.control(path.slice(1)));
+ if(path==="/setup-observatory"){await setup(env.MEMORY_DB);return json({ready:!!await memory(env.MEMORY_DB)});}
  if(path==="/resources")return json(await resources(env));
  if(path==="/acceptance")return json(await acceptance(env));
  if(path==="/transport")return json(await stub.transport());

@@ -12,8 +12,8 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
  const outbound=[],profiles=[];
  const id="37076c53-8440-40bb-a773-c67ffe988ee3";
  const mf=new Miniflare(convertV4MiniflareOptions({workers:[
-  {...common,name:"host",modules:modules(["fixtures/free.mjs","../src/free_host.mjs","../src/demo_policy.mjs","../src/demo_operator.mjs","../src/demo_routes.mjs"]),
-    serviceBindings:{AGENT:"agent"},durableObjects:{FirstDemo:{className:"Fixture",useSQLite:true}},
+  {...common,name:"host",modules:modules(["fixtures/free.mjs","../src/observatory.mjs","../src/free_host.mjs","../src/demo_policy.mjs","../src/demo_operator.mjs","../src/demo_routes.mjs"]),
+    d1Databases:{MEMORY_DB:id},serviceBindings:{AGENT:"agent"},durableObjects:{FirstDemo:{className:"Fixture",useSQLite:true}},
     bindings:{DEMO_ADMIN_TOKEN:token,TELEGRAM_OWNER_ID:"42",TELEGRAM_WEBHOOK_SECRET:token,TELEGRAM_BOT_TOKEN:"fixture"},
     outboundService:async r=>{
       assert.equal(new URL(r.url).hostname,"api.telegram.org");
@@ -39,6 +39,8 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
  const probe=await object.channels();
  assert.deepEqual({blocked:probe.blocked,media:probe.media,other:probe.other,model:probe.model},{blocked:"payment_authority",media:"owner",other:"telegram",model:"@cf/other/model"});
  await object.seed();
+ const setup=await mf.dispatchFetch("https://local/setup-observatory",{method:"POST",headers:{authorization:"Bearer "+token}});
+ assert.equal((await setup.json()).ready,true);
  const status=async()=>await object.status();
  const post=async(from,id=5)=>mf.dispatchFetch("https://local/telegram",{method:"POST",
    headers:{"x-telegram-bot-api-secret-token":token},
@@ -56,6 +58,14 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
  assert.deepEqual(outbound.map(x=>x.length),[4095,2,2]);
  assert.equal(s.nextAt,s.physicalAlarm);
  assert.equal((await db.prepare("SELECT length(content) n FROM living_memory").first()).n,16500);
+ const v=await (await mf.dispatchFetch("https://local/observatory")).json();
+ assert.equal(v.memory.n,1);
+ assert.equal(v.memory.days[0][1],1);
+ assert.equal(v.people,2);
+ assert.equal(v.social[0].outgoing,3);
+ assert.equal(v.wakes.at(-2).actions.remember,1);
+ assert.equal(v.wakes.at(-2).calls.gemma,2);
+ for(const privateText of ["Hello","XXXX","chosen","any-model",token,"fixture"])assert.ok(!JSON.stringify(v).includes(privateText));
  assert.ok((await object.transport()).delivered);assert.ok((await object.transport()).delivered);
  assert.equal(outbound.length,4);assert.equal((await status()).replies,3);
  const p=await object.probe();assert.ok(p.db && p.rpc && p.vault);
