@@ -1,3 +1,4 @@
+import {createHash} from "node:crypto";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {createRequire} from "node:module";
@@ -9,11 +10,32 @@ const token="a".repeat(40);
 const modules=list=>list.map(path=>({type:"ESModule",path:fileURLToPath(new URL(path,import.meta.url))}));
 const common={modulesRoot:fileURLToPath(new URL("..",import.meta.url)),compatibilityDate:"2026-11-16",cf:false};
 test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and memory",async t=>{
- const outbound=[],profiles=[];
+ const outbound=[],profiles=[],commits=[];
+ let sha="1".repeat(40),attempts=0;
+ const broker=async req=>{
+   const d=await req.json();
+   assert.equal(d.action,"github");
+   assert.equal(d.api,true);
+   const path="/repos/misslea931/misslea931.github.io/contents/latest.json";
+   if(d.method==="GET"){
+     assert.equal(d.path,path+"?ref=observatory");
+     return Response.json({value:{status:200,data:sha}});
+   }
+   assert.equal(d.path,path);
+   assert.equal(d.body.branch,"observatory");
+   assert.equal(d.body.sha,sha);
+   if(++attempts===1)return Response.json({value:{status:503}});
+   const text=Buffer.from(d.body.content,"base64").toString();
+   sha=createHash("sha1").update("blob "+Buffer.byteLength(text)+"\0"+text).digest("hex");
+   commits.push(JSON.parse(text));
+   // Wake 27 is accepted by GitHub but the client loses the acknowledgement.
+   if(attempts===3)return Response.json({error:"unavailable"});
+   return Response.json({value:{status:200,data:sha}});
+ };
  const id="37076c53-8440-40bb-a773-c67ffe988ee3";
  const mf=new Miniflare(convertV4MiniflareOptions({workers:[
-  {...common,name:"host",modules:modules(["fixtures/free.mjs","../src/observatory.mjs","../src/free_host.mjs","../src/demo_policy.mjs","../src/demo_operator.mjs","../src/demo_routes.mjs"]),
-    d1Databases:{MEMORY_DB:id},serviceBindings:{AGENT:"agent"},durableObjects:{FirstDemo:{className:"Fixture",useSQLite:true}},
+  {...common,name:"host",modules:modules(["fixtures/free.mjs","../src/publish.mjs","../src/observatory.mjs","../src/free_host.mjs","../src/demo_policy.mjs","../src/demo_operator.mjs","../src/demo_routes.mjs"]),
+    d1Databases:{MEMORY_DB:id},serviceBindings:{AGENT:"agent",BROKER:broker},durableObjects:{FirstDemo:{className:"Fixture",useSQLite:true}},
     bindings:{DEMO_ADMIN_TOKEN:token,TELEGRAM_OWNER_ID:"42",TELEGRAM_WEBHOOK_SECRET:token,TELEGRAM_BOT_TOKEN:"fixture"},
     outboundService:async r=>{
       assert.equal(new URL(r.url).hostname,"api.telegram.org");
@@ -58,7 +80,28 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
  assert.deepEqual(outbound.map(x=>x.length),[4095,2,2]);
  assert.equal(s.nextAt,s.physicalAlarm);
  assert.equal((await db.prepare("SELECT length(content) n FROM living_memory").first()).n,16500);
- const v=await (await mf.dispatchFetch("https://local/observatory")).json();
+ const v=await object.observe();
+ const old=await mf.dispatchFetch("https://local/observatory",{redirect:"manual"});
+ assert.equal(old.status,302);
+ assert.equal(old.headers.get("location"),"https://raw.githubusercontent.com/misslea931/misslea931.github.io/observatory/latest.json");
+ assert.equal((await mf.dispatchFetch("https://local/publish-observatory",{method:"POST"})).status,401);
+ for(let i=0;i<80&&commits.length<2;i++)await new Promise(r=>setTimeout(r,50));
+ assert.deepEqual(commits.map(c=>c.total),[26,27]);
+ assert.equal(commits[0].wakes.at(-1).wake,26);
+ assert.equal(commits[0].social[0].outgoing,3);
+ assert.equal(commits[1].wakes.at(-1).wake,27);
+ assert.equal(commits[1].next,s.nextAt);
+ assert.equal(commits[1].clock,true);
+ assert.equal(commits[1].active,false);
+ assert.equal(commits[1].wakes.at(-2).actions.remember,1);
+ for(const privateText of ["Hello","XXXX","chosen","any-model",token,"fixture","payload","chat_id","update_id"])assert.ok(!JSON.stringify(commits).includes(privateText));
+ const recovered=await object.exportReading();
+ assert.equal(recovered.ok,true);
+ assert.equal(attempts,3);
+ const after=await status();
+ for(const k of ["wakes","nextAt","physicalAlarm","replies","memoryWrites","status","hasInFlight"])assert.equal(after[k],s[k]);
+ assert.equal((await object.exportReading()).ok,true);
+ assert.equal(attempts,3);
  assert.equal(v.memory.n,1);
  assert.equal(v.memory.days[0][1],1);
  assert.equal(v.people,2);

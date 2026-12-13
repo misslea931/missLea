@@ -1,4 +1,5 @@
-import {snapshot,setup,metrics,memory} from "./observatory.mjs";
+import {enqueue,publish} from "./publish.mjs";
+import {snapshot,setup,metrics,memory,reading} from "./observatory.mjs";
 import {DurableObject,RpcTarget} from "cloudflare:workers";
 
 const instance="first-goal-free-v1",key="demo-v1-state";
@@ -140,6 +141,7 @@ class Channel extends RpcTarget{
 export class FirstDemo extends DurableObject {
  constructor(ctx,env){
    super(ctx,env);
+   ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS obs_outbox(sequence INTEGER PRIMARY KEY,reading TEXT NOT NULL,clock INTEGER)");
    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS wake_log(sequence INTEGER PRIMARY KEY,receipt TEXT)");
    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS obs_sent(at INTEGER,peer INTEGER)");
    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS dialog(seq INTEGER PRIMARY KEY, update_id INTEGER UNIQUE, role TEXT, text TEXT, at INTEGER, waiting INTEGER)");
@@ -227,9 +229,10 @@ export class FirstDemo extends DurableObject {
    const io=new Channel(this,job.sequence);
    try{r=await this.env.AGENT.wake(job,io);}catch{}
    const ms=Date.now()-job.now;
-   const stored=(await memory(this.env.MEMORY_DB))?.n??null;
+   const mem=await memory(this.env.MEMORY_DB);
+   const stored=mem?.n??null;
    this.cached=null;
-   await this.mutate((s,now)=>{
+   const completed=await this.mutate((s,now)=>{
      if(s.pending?.sequence!==job.sequence||s.mode!=="active")return;
      const code=["no_action","acted","self_scheduled","agent_pause","routes_unavailable"].includes(r?.code)?r.code:"wake_failed";
      s.pending=null;s.lastOutcome=code;s.outcomes[code]=(s.outcomes[code]??0)+1;
@@ -245,7 +248,24 @@ export class FirstDemo extends DurableObject {
      s.nextAt=Number.isFinite(new Date(due).getTime())?Math.trunc(due):now+idle;
      if(this.sql.exec("SELECT 1 FROM dialog WHERE waiting=1 LIMIT 1").toArray().length)s.nextAt=now;
      if(r?.pause===true){s.mode="agent_paused";s.nextAt=null;}
+     // Commit the reading with the receipt. Network I/O starts only after rearming.
+     try{enqueue(this,s,reading(this,s,mem,now));}catch{/* The permanent receipt survives a projection failure. */}
+     return {next:s.nextAt};
    });
+   if(completed)this.ctx.waitUntil(publish(this,job.sequence,completed.next));
+ }
+ // Authenticated migration and recovery only. Never wake the agent to publish.
+ async exportReading(){
+   const mem=await memory(this.env.MEMORY_DB);
+   const s=await this.ctx.storage.get(key);
+   if(s.pending||!s.wakes)return {ok:false};
+   if(!this.sql.exec("SELECT 1 FROM obs_outbox LIMIT 1").toArray().length){
+     const prior=await this.ctx.storage.get("observatory-github-v1");
+     if(prior?.wake===s.wakes)return {ok:true,total:s.wakes};
+     enqueue(this,s,reading(this,s,mem,Date.now()));
+   }
+   const ok=await publish(this,s.sequence,s.nextAt);
+   return {ok,total:s.wakes};
  }
  // One owner-requested technical receipt outside the agent conversation and wake history.
  async transport(){
@@ -277,14 +297,7 @@ export default {async fetch(req,env){
  const path=new URL(req.url).pathname;
  if(path==="/health")return json({demo:instance,sourceSha:env.DEMO_SOURCE_SHA});
  const stub=env.FirstDemo.getByName(instance);
- if(path==="/observatory"&&req.method==="GET"){
-   const cache=caches.default,url=new URL("/observatory",req.url).href;
-   const hit=await cache.match(url);
-   if(hit)return hit;
-   const response=Response.json(await stub.observe(),{headers:{"cache-control":"public,max-age=240","access-control-allow-origin":"https://misslea931.github.io"}});
-   try{await cache.put(url,response.clone());}catch{}
-   return response;
- }
+ if(path==="/observatory"&&req.method==="GET")return Response.redirect("https://raw.githubusercontent.com/misslea931/misslea931.github.io/observatory/latest.json",302);
  if(path==="/telegram"&&req.method==="POST"){
    if(!matches(req.headers.get("x-telegram-bot-api-secret-token"),env.TELEGRAM_WEBHOOK_SECRET))return json({},401);
    const item=event(await req.json(),env.TELEGRAM_OWNER_ID);
@@ -294,6 +307,7 @@ export default {async fetch(req,env){
  if(path==="/status")return json(await stub.status());
  if(req.method!=="POST")return json({},405);
  if(["/pause","/resume","/stop"].includes(path))return json(await stub.control(path.slice(1)));
+ if(path==="/publish-observatory")return json(await stub.exportReading());
  if(path==="/setup-observatory"){await setup(env.MEMORY_DB);return json({ready:!!await memory(env.MEMORY_DB)});}
  if(path==="/resources")return json(await resources(env));
  if(path==="/acceptance")return json(await acceptance(env));

@@ -28,14 +28,13 @@ export async function memory(db){
 }
 // Published commissioning receipts from docs/first-demo-status.md. No interpolation between records.
 const first=["10:28:24","10:28:45","10:29:05","10:34:18","10:46:53"].map((t,i)=>({wake:i+1,at:Date.parse("2026-12-12T"+t+"Z")}));
-export async function snapshot(host,state){
- const sql=host.sql,now=Date.now();
- const records=sql.exec("SELECT receipt FROM wake_log ORDER BY sequence DESC LIMIT 2000").toArray().map(r=>JSON.parse(r.receipt));
- const wakes=new Map();
- for(const r of [...first,...(state.recentWakes||[]),...records]){
-   const {wake,at,route,ms,reactive,calls,tokens,reported,actions,initiated,stored}=r;
-   wakes.set(wake,{wake,at,route:["gemini","cloudflare","custom"].includes(route)?route:null,ms,reactive,calls,tokens,reported,actions,initiated,stored});
- }
+// Keep only the public projection in the outbox. Wake receipts already live in SQLite.
+function project(r){
+ const {wake,at,route,ms,reactive,calls,tokens,reported,actions,initiated,stored}=r;
+ return {wake,at,route:["gemini","cloudflare","custom"].includes(route)?route:null,ms,reactive,calls,tokens,reported,actions,initiated,stored};
+}
+export function reading(host,state,mem,now){
+ const sql=host.sql;
  const social=sql.exec(`WITH messages AS (
  SELECT at,role='lea' AS sent,CASE WHEN role='lea' THEN NULL WHEN role='owner' THEN ? ELSE json_extract(payload,'$.message.from.id') END AS peer
  FROM dialog LEFT JOIN updates USING(update_id) WHERE role='lea' OR role='owner' OR json_type(payload,'$.message')='object'
@@ -43,6 +42,19 @@ export async function snapshot(host,state){
  SELECT at/86400000*86400000 AS date,sum(1-sent) AS incoming,sum(sent) AS outgoing,count(distinct peer) AS people,max(at)/3600000*3600000 AS last FROM messages GROUP BY date ORDER BY date DESC LIMIT 366`,Number(host.env.TELEGRAM_OWNER_ID)).toArray();
  const people=sql.exec("SELECT count(distinct peer) n FROM (SELECT CASE WHEN role='owner' THEN ? ELSE json_extract(payload,'$.message.from.id') END peer FROM dialog JOIN updates USING(update_id) UNION SELECT peer FROM obs_sent UNION SELECT ? WHERE EXISTS(SELECT 1 FROM dialog WHERE role='lea'))",Number(host.env.TELEGRAM_OWNER_ID),Number(host.env.TELEGRAM_OWNER_ID)).one().n;
  return {asOf:now,started:first[0].at,total:state.wakes,last:state.lastWake,next:state.nextAt,active:!!state.pending,
-   clock:(await host.ctx.storage.getAlarm())===state.nextAt,mode:state.mode,
-   wakes:[...wakes.values()].sort((a,b)=>a.wake-b.wake),social,people,memory:await memory(host.env.MEMORY_DB)};
+   clock:null,mode:state.mode,social,people,memory:mem,wakes:(state.recentWakes??[]).map(project)};
+}
+export function expand(sql,base,sequence){
+ const wakes=new Map();
+ for(const r of [...first,...base.wakes])wakes.set(r.wake,r);
+ for(const row of sql.exec("SELECT receipt FROM wake_log WHERE sequence<=? ORDER BY sequence DESC LIMIT 2000",sequence)){
+   const r=project(JSON.parse(row.receipt));
+   wakes.set(r.wake,r);
+ }
+ return {...base,wakes:[...wakes.values()].sort((a,b)=>a.wake-b.wake)};
+}
+export async function snapshot(host,state){
+ const data=reading(host,state,await memory(host.env.MEMORY_DB),Date.now());
+ data.clock=(await host.ctx.storage.getAlarm())===state.nextAt;
+ return expand(host.sql,data,state.sequence);
 }
