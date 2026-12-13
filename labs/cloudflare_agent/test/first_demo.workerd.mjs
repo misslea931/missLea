@@ -12,7 +12,7 @@ const auth={authorization:"Bearer "+token};
 const repository=fileURLToPath(new URL("../../../",import.meta.url));
 const modules=[
   "fixtures/demo-fixture.mjs",
-  "../src/first_demo.mjs","../src/demo_policy.mjs","../src/demo_routes.mjs","../src/demo_memory_check.mjs",
+  "../src/first_demo.mjs","../src/demo_policy.mjs","../src/demo_operator.mjs","../src/demo_routes.mjs","../src/demo_memory_check.mjs",
   "../../living_memory/src/manager.mjs","../../living_memory/src/d1.mjs"
 ].map(path=>({type:"ESModule",path:fileURLToPath(new URL(path,import.meta.url))}));
 const migration=new URL("../../living_memory/migrations/0001_living_memory.sql",import.meta.url);
@@ -122,3 +122,4 @@ test("workerd commits and executes a real SQLite DO alarm, then safely rearms it
   assert.equal((await req("/pause","POST")).status,200);
   assert.equal((await status()).physicalAlarm,null);
 });
+
