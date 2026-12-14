@@ -515,12 +515,16 @@ export default {async fetch(req,env){
  }
  if(["/github-status","/github-check"].includes(path))return json(await stub.githubStatus(path==="/github-check"));
  if(path==="/user-check"){
+   try{
    const call=(path,renew=false)=>invoke(env,{action:"github",api:true,asUser:true,path,renew});
    const user=await call("/user",true);
    const main=await call("/repos/misslea931/missLea");
    const site=await call("/repos/misslea931/misslea931.github.io");
    return json({renewed:user.data?.id===368320873&&user.data?.login==="misslea931-create",
      main:main.data?.id===1456436013,site:site.data?.owner?.id===368341043});
+   }catch(e){
+     return json({error:/^(github_\d+|scope|missing|not_enrolled|authorization_required|bad_refresh_token|incorrect_client_credentials|unsupported_grant_type)$/.test(e.message)?e.message:"unavailable"});
+   }
  }
  if(path==="/self-check")return json(await selfCheck(env,stub));
  if(path==="/independence")return json(await independence(env));
