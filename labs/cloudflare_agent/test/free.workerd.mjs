@@ -147,6 +147,22 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
  assert.equal((await (await complete()).json()).accepted,true);
  assert.equal((await (await complete()).json()).accepted,false);
  assert.equal((await object.help({op:"status",id:help.id})).status,"done");
+ const command=async(text,from,id)=>{
+   const response=await mf.dispatchFetch("https://local/telegram",{method:"POST",
+     headers:{"x-telegram-bot-api-secret-token":token},
+     body:JSON.stringify({update_id:id,message:{text,from:{id:from,is_bot:false},chat:{id:from,type:"private"}}})});
+   return response.json();
+ };
+ const flags=async()=>{const {active,done,saved}=await object.githubStatus();return {active,done,saved};};
+ await command("/help_github",32,110);
+ assert.deepEqual(await flags(),{active:false,done:false,saved:false});
+ assert.equal((await command("/help_github",42,111)).accepted,true);
+ assert.deepEqual(await flags(),{active:true,done:false,saved:false});
+ const ticket={id:outbound.at(-1).match(/help_done ([a-f0-9-]+)/)[1]};
+ await command("/help_done "+ticket.id,32,112);
+ assert.equal((await object.githubStatus()).saved,false);
+ await command("/help_done "+ticket.id,42,113);
+ assert.deepEqual(await flags(),{active:false,done:true,saved:true});
  const beforeMail=(await status()).queuedEvents;
  const watcher=ns.get(ns.idFromName("gmail-watch-v1"));
  assert.equal((await watcher.watch(true)).enabled,true);
