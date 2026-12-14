@@ -1,6 +1,6 @@
 # Cloudflare runtime
 
-The deployed host is built from [free_host.mjs](src/free_host.mjs). [agent.mjs](src/agent.mjs) is the replaceable starting implementation. Run `node --test test/free.workerd.mjs` after npm ci in the runtime directory to exercise host state, delivery, help tickets and listening without using provider credentials.
+The deployed host is built from [free_host.mjs](src/free_host.mjs). [agent.mjs](src/agent.mjs) is the replaceable starting implementation. Run `node --test test/free.workerd.mjs test/trace.mjs` after npm ci in the runtime directory to exercise host state, delivery, help tickets and listening without using provider credentials.
 
 See [the current operating contract](../docs/free-runtime.md), [verification](../docs/first-demo-status.md) and [recovery](../docs/first-demo-runbook.md). The seed is for a new deployment only. Never initialize over the live state.
 

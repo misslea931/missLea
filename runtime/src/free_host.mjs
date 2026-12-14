@@ -1,9 +1,11 @@
+import {archive,traceName,setupArchive,purge,append,readArchive,reader,recorder} from "./trace.mjs";
 import {enqueue,publish} from "./publish.mjs";
 import {snapshot,setup,metrics,memory,reading} from "./observatory.mjs";
 import {DurableObject,RpcTarget,WorkerEntrypoint} from "cloudflare:workers";
 
 const instance="first-goal-free-v1",key="demo-v1-state";
 const idle=7200000;
+const executionCode=r=>["no_action","acted","self_scheduled","agent_pause","routes_unavailable"].includes(r?.code)?r.code:"wake_failed";
 const json=(v,status=200)=>Response.json(v,{status,headers:{"cache-control":"no-store"}});
 function matches(a,b){
  if(!a||!b||a.length!==b.length)return false;
@@ -63,36 +65,53 @@ export async function telegram(env,method,body={},files=[]){
 async function sendPart(env,text){
  return telegram(env,"sendMessage",{chat_id:env.TELEGRAM_OWNER_ID,text,link_preview_options:{is_disabled:true}});
 }
-export async function infer(env,route,system,context,model,input){
+export async function infer(env,route,system,context,model,input,note=()=>{}){
  try{
    if(route==="cloudflare"){
-     const v=await env.AI.run(model||"@cf/google/gemma-4-26b-a4b-it",input??{
+     const name=model||"@cf/google/gemma-4-26b-a4b-it";
+     const body=input??{
        messages:[{role:"system",content:system},{role:"user",content:context}],
-       response_format:{type:"json_object"},chat_template_kwargs:{enable_thinking:false}});
+       response_format:{type:"json_object"},chat_template_kwargs:{enable_thinking:false}};
+     note("request",{route,name,body},true);
+     const v=await env.AI.run(name,body);
+     note("response",{route,raw:v?.response??v?.choices?.[0]?.message?.content,usage:v?.usage,
+       finish:v?.choices?.[0]?.finish_reason},true);
      return {usage:v?.usage?.total_tokens,raw:v?.response??v?.choices?.[0]?.message?.content,...(input?{data:v}:{})};
    }
    if(route==="gemini"){
      const url="https://generativelanguage.googleapis.com/v1beta/models";
      const key={"x-goog-api-key":env.GEMINI_FREE_KEY};
      if(model==="list"){
+       note("request",{route,name:model,input},true);
        const r=await fetch(url+(input?.pageToken?"?pageToken="+encodeURIComponent(input.pageToken):""),{headers:key,redirect:"manual"});
        return {status:r.status,data:r.ok?await r.json():null};
      }
+     const body=input??{systemInstruction:{parts:[{text:system}]},contents:[{role:"user",parts:[{text:context}]}],
+         generationConfig:{responseMimeType:"application/json",...(!model?{thinkingConfig:{thinkingLevel:"MINIMAL"}}:{})}};
+     note("request",{route,name:model||env.GEMINI_FREE_MODEL,body},true);
      const r=await fetch(url+"/"+encodeURIComponent(model||env.GEMINI_FREE_MODEL)+":generateContent",{
-       method:"POST",headers:{"content-type":"application/json","x-goog-api-key":env.GEMINI_FREE_KEY},redirect:"manual",
-       body:JSON.stringify(input??{systemInstruction:{parts:[{text:system}]},contents:[{role:"user",parts:[{text:context}]}],
-         generationConfig:{responseMimeType:"application/json",...(!model?{thinkingConfig:{thinkingLevel:"MINIMAL"}}:{})}})});
-     if(!r.ok)return {status:r.status};
+       method:"POST",headers:{"content-type":"application/json","x-goog-api-key":env.GEMINI_FREE_KEY},
+       body:JSON.stringify(body),redirect:"manual"});
+     if(!r.ok){note("response",{route,status:r.status},true);return {status:r.status};}
      const v=await r.json();
+     note("response",{route,parts:v?.candidates?.[0]?.content?.parts?.filter(p=>!p.thought),usage:v?.usageMetadata,finish:v?.candidates?.[0]?.finishReason},true);
      return {usage:v?.usageMetadata?.totalTokenCount,...(input?{data:v}:{}),raw:v?.candidates?.[0]?.content?.parts?.filter(p=>!p.thought).map(p=>p.text).join("")};
    }
- }catch(e){return {status:e?.status===429?429:503};}
+ }catch(e){note("provider_error",{route,type:e?.name,status:e?.status},true);return {status:e?.status===429?429:503};}
  return {status:400};
 }
 // RPC grants methods, never an environment or a credential.
 class Channel extends RpcTarget{
  #host;#sequence;
- constructor(host,sequence){super();this.#host=host;this.#sequence=sequence;}
+ #note;
+ constructor(host,sequence,note=()=>{}){super();this.#host=host;this.#sequence=sequence;this.#note=note;}
+ traceEvent(kind,data){this.#note("agent",{kind,data},kind==="tool_call"||kind==="iteration");}
+ async readTrace(wake){
+   const state=await this.#host.ctx.storage.get(key);
+   if(!this.#sequence||state?.pending?.sequence!==this.#sequence||!Number.isSafeInteger(wake)||wake<0||wake>=state.wakes)return null;
+   this.#note("trace_read",{wake});
+   return archive(this.#host.env).traceRead(wake);
+ }
  stats={calls:{gemma:0,gemini:0,otherCF:0,otherGoogle:0},tokens:0,reported:0,sent:0};
  observe(){return this.#host.observe();}
  async help(d){
@@ -116,7 +135,7 @@ class Channel extends RpcTarget{
  async model(route,system="",context="",model,input){
    if(!["cloudflare","gemini"].includes(route)||typeof system!=="string"||typeof context!=="string")return {};
    if(!await this.#host.reserve(this.#sequence,route))return {};
-   const r=await infer(this.#host.env,route,system,context,model,input);
+   const r=await infer(this.#host.env,route,system,context,model,input,this.#note);
    if(model!=="list"){
      const name=route==="cloudflare"?(!model||model==="@cf/google/gemma-4-26b-a4b-it"?"gemma":"otherCF"):
        (!model||model===this.#host.env.GEMINI_FREE_MODEL?"gemini":"otherGoogle");
@@ -134,6 +153,7 @@ class Channel extends RpcTarget{
      const env=this.#host.env;
      try{
        const r=await sendPart(env,part);
+       this.#note("send_part",{part:sent+1,ok:r.ok,status:r.status,messageId:r.result?.message_id});
        if(!r.ok)return {ok:false,sent,status:r.status};
        await this.#host.record(part);this.stats.sent++;
        sent++;
@@ -146,6 +166,7 @@ class Channel extends RpcTarget{
 export class FirstDemo extends DurableObject {
  constructor(ctx,env){
    super(ctx,env);
+   if(this.isArchive()){setupArchive(ctx.storage.sql);return;}
    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS obs_outbox(sequence INTEGER PRIMARY KEY,reading TEXT NOT NULL,clock INTEGER)");
    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS wake_log(sequence INTEGER PRIMARY KEY,receipt TEXT)");
    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS obs_sent(at INTEGER,peer INTEGER)");
@@ -153,6 +174,15 @@ export class FirstDemo extends DurableObject {
    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS mail_seen(id TEXT PRIMARY KEY)");
    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS event_inbox(id TEXT PRIMARY KEY,body TEXT)");
    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS updates(update_id INTEGER PRIMARY KEY,payload TEXT)");
+ }
+ isArchive(){return this.ctx.id.toString()===this.env.FirstDemo.idFromName(traceName).toString();}
+ async traceAppend(wake,seq,expires,events){
+   if(!this.isArchive())throw Error("scope");
+   return append(this.ctx,this.env,wake,seq,expires,events);
+ }
+ async traceRead(wake){
+   if(!this.isArchive())throw Error("scope");
+   return readArchive(this.ctx,this.env,wake);
  }
  get sql(){return this.ctx.storage.sql;}
  history(before,limit){
@@ -369,7 +399,9 @@ export class FirstDemo extends DurableObject {
    return {interval:period===undefined?120000:period,enabled:period!==null&&!!s?.cursor,ok:s?.ok===true,total:s?.total??0,checked:s?.since??0,alarm:await this.ctx.storage.getAlarm()};
  }
  async alarm(){
+   if(this.isArchive())return purge(this.ctx);
    if(await this.ctx.storage.get("mailwatch"))return this.watch();
+   let wake;
    const job=await this.mutate((s,now)=>{
      if(s.mode!=="active"||s.nextAt>now)return null;
      if(s.pending){s.pending=null;s.outcomes.interrupted_no_replay=(s.outcomes.interrupted_no_replay??0)+1;}
@@ -381,7 +413,7 @@ export class FirstDemo extends DurableObject {
      this.sql.exec("DELETE FROM event_inbox");
      const messages=[...s.queue.splice(0),...incoming,...extra];
      s.interrupt=false;
-     s.wakes++;s.daily.wakes++;s.lastWake=now;
+     s.wakes++;wake=s.wakes;s.daily.wakes++;s.lastWake=now;
      if(s.wakeDays.at(-1)!==s.daily.date)s.wakeDays.push(s.daily.date);
      // A pre-armed alarm recovers from platform interruption. No retry of uncertain sends.
      s.nextAt=now+(s.retryMs??idle);s.pending={sequence,expires:s.nextAt};
@@ -389,15 +421,17 @@ export class FirstDemo extends DurableObject {
    });
    if(!job)return;
    let r;
-   const io=new Channel(this,job.sequence);
-   try{r=await this.env.AGENT.wake(job,io);}catch{}
+   const note=recorder(this.ctx,this.env,wake,job.now);
+   note("start",{wake,job,source:this.env.DEMO_SOURCE_SHA},true);
+   const io=new Channel(this,job.sequence,note);
+   try{r=await this.env.AGENT.wake(job,io);}catch(e){note("agent_error",{type:e?.name,status:e?.status},true);}
    const ms=Date.now()-job.now;
    const mem=await memory(this.env.MEMORY_DB);
    const stored=mem?.n??null;
    this.cached=null;
    const completed=await this.mutate((s,now)=>{
      if(s.pending?.sequence!==job.sequence||s.mode!=="active")return;
-     const code=["no_action","acted","self_scheduled","agent_pause","routes_unavailable"].includes(r?.code)?r.code:"wake_failed";
+     const code=executionCode(r);
      s.pending=null;s.lastOutcome=code;s.outcomes[code]=(s.outcomes[code]??0)+1;
      s.lastRoute=["cloudflare","gemini","custom"].includes(r?.route)?r.route:null;
      if(Number.isSafeInteger(r?.writes)&&r.writes>0)s.memoryWrites+=r.writes;
@@ -417,6 +451,7 @@ export class FirstDemo extends DurableObject {
      try{enqueue(this,s,reading(this,s,mem,now));}catch{/* The permanent receipt survives a projection failure. */}
      return {next:s.nextAt};
    });
+   note("finish",{code:completed?executionCode(r):"superseded",outcome:r,stats:io.stats,ms,stored,next:completed?.next},true);
    if(completed)this.ctx.waitUntil(publish(this,job.sequence,completed.next));
  }
  // Authenticated migration and recovery only. Never wake the agent to publish.
@@ -473,6 +508,14 @@ async function invoke(env,command){
 }
 export default {async fetch(req,env){
  const path=new URL(req.url).pathname;
+ const tracePath=path.match(/^\/runtime-trace(?:\/([1-9]\d{0,14}))?$/);
+ if(tracePath){
+   if(!await reader(req,env))return json({},401);
+   try{
+     const item=await archive(env).traceRead(Number(tracePath[1]??0));
+     return item?json(item):json({},404);
+   }catch{return json({},503);}
+ }
  if(path==="/health")return json({demo:instance,sourceSha:env.DEMO_SOURCE_SHA});
  const stub=env.FirstDemo.getByName(instance);
  if(path==="/observatory"&&req.method==="GET")return Response.redirect("https://raw.githubusercontent.com/misslea931/misslea931.github.io/observatory/latest.json",302);

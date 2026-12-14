@@ -36,12 +36,21 @@ async function broker(env,command){
  const response=await backend.fetch("https://broker.internal/",{method:"POST",body:JSON.stringify(command)});
  return response.json();
 }
+// Diagnostic RPC is optional and cannot supply model inputs.
+async function mark(io,kind,data){
+ try{await io.traceEvent(kind,data);}catch{}
+}
+const fault=e=>({type:e?.name,status:e?.status});
 async function model(env,io,r,system="",context=""){
  if(r.profile||r.origin||r.handle){
-   const q=await broker(env,{...r,action:"api",method:r.method??"POST",body:r.input??{
-     model:r.model,messages:[{role:"system",content:system},{role:"user",content:context}]}});
+   const body=r.input??{
+     model:r.model,messages:[{role:"system",content:system},{role:"user",content:context}]};
+   await mark(io,"custom_request",{model:r.model,body});
+   const q=await broker(env,{...r,action:"api",method:r.method??"POST",body});
    const data=q.value?.data;
-   return {status:q.value?.status,raw:data?.choices?.[0]?.message?.content??data?.response??data,data};
+   const raw=data?.choices?.[0]?.message?.content??data?.response??data;
+   await mark(io,"custom_response",{status:q.value?.status,raw,error:q.error});
+   return {status:q.value?.status,raw,data};
  }
  return io.model(r.provider,system,context,r.model,r.input);
 }
@@ -90,7 +99,7 @@ export async function think(env,io,job){
  }
  let memories=[];
  try{memories=(await env.MEMORY_DB.prepare("SELECT id,revision,content,kind FROM living_memory ORDER BY seq DESC").all()).results;}
- catch{/* The database remains directly available via sql. */}
+ catch(e){await mark(io,"memory_error",fault(e));}
  if(memories.length)stats.recalls++;
  let history=await io.history();
  let privateResults=!!job.messages?.some(m=>m.kind==="gmail");
@@ -99,43 +108,57 @@ export async function think(env,io,job){
  const exhausted=new Set();
  const readRoutes=async()=>{
    let list;
-   try{list=(await broker(env,{action:"config",op:"get",id:"models"})).value;}catch{}
+   try{list=(await broker(env,{action:"config",op:"get",id:"models"})).value;}catch(e){await mark(io,"routes_error",fault(e));}
    return Array.isArray(list)?list:[{provider:"cloudflare"},{provider:"gemini"}];
  };
  routes=await readRoutes();
+ let iteration=0;
  for(;;){
+   iteration++;
+   await mark(io,"iteration",{iteration,history:history.length,memories:memories.length,privateResults});
    const context=JSON.stringify({...job,history,memories,results});
    let plan;
+   let attempt=0;
    for(const candidate of routes){
-     if(privateResults&&(candidate.provider!=="cloudflare"||candidate.profile||candidate.origin||candidate.handle))continue;
+     const ref={iteration,attempt:++attempt,provider:candidate?.provider,model:candidate?.model};
+     if(privateResults&&(candidate.provider!=="cloudflare"||candidate.profile||candidate.origin||candidate.handle)){await mark(io,"skip",{...ref,reason:"private"});continue;}
      const key=JSON.stringify(candidate);
-     if(exhausted.has(key))continue;
+     if(exhausted.has(key)){await mark(io,"skip",{...ref,reason:"exhausted"});continue;}
      let result;
-     try{result=await model(env,io,candidate,instruction,context);custom(candidate,result);}catch{custom(candidate);continue;}
-     if([401,403,429].includes(result?.status)){exhausted.add(key);continue;}
-     if(!result.raw)continue;
+     try{result=await model(env,io,candidate,instruction,context);custom(candidate,result);}catch(e){custom(candidate);await mark(io,"reject",{...ref,reason:"exception",...fault(e)});continue;}
+     if([401,403,429].includes(result?.status)){exhausted.add(key);await mark(io,"reject",{...ref,reason:"exhausted",status:result.status});continue;}
+     if(!result.raw){await mark(io,"reject",{...ref,reason:"empty",status:result.status});continue;}
      try{
        const parsed=typeof result.raw==='string'?JSON.parse(result.raw):result.raw;
        if(parsed&&typeof parsed==="object"&&!Array.isArray(parsed)&&(!("actions" in parsed)||Array.isArray(parsed.actions))){
-         plan=parsed;route=candidate.profile?"custom":candidate.provider;break;
+         plan=parsed;route=candidate.profile?"custom":candidate.provider;
+         await mark(io,"accepted",{...ref,route,plan,dispatch:plan.actions!=null?"array":plan.action?"single":"empty",
+           ignored:Object.keys(plan).filter(k=>!["actions","afterMs","again"].includes(k)&&(!plan.action||plan.actions!=null))});
+         break;
        }
-     }catch{}
+       await mark(io,"reject",{...ref,reason:"shape",parsed});
+     }catch(e){await mark(io,"reject",{...ref,reason:"json",...fault(e)});}
    }
    if(!plan){
      if((memories.length||history.length)&&routes.some(c=>!exhausted.has(JSON.stringify(c)))){
+       await mark(io,"repeat",{iteration,reason:"shrink_history_and_memory"});
        memories=memories.slice(0,Math.floor(memories.length/2));
        history=history.slice(Math.ceil(history.length/2));
        continue;
      }
+     await mark(io,"stop",{iteration,reason:"routes_unavailable"});
      return {code:"routes_unavailable",afterMs,listen,pause,writes,stats};
    }
    results=[];
+   let index=0;
    for(const d of plan.actions??(plan.action?[plan]:[])){
-     if(!d||d.action==="none")continue;
+     const step={iteration,index:index++};
+     if(!d||d.action==="none"){await mark(io,"ignored",{...step,entry:d});continue;}
+     await mark(io,"tool_call",{...step,entry:d});
      if(typeof d.action==="string"&&"telegram model send reply history remember revise sql fetch patch github worker session inventory secret storage config api pause sleep observe".split(" ").includes(d.action))stats[d.action]=(stats[d.action]||0)+1;
-     if(d.action==="pause"){pause=true;continue;}
-     if(d.action==="listen"){listen=true;continue;}
-     if(d.action==="sleep"){listen=false;afterMs=d.minutes*60000;continue;}
+     if(d.action==="pause"){pause=true;await mark(io,"control",{...step,pause,listen,afterMs});continue;}
+     if(d.action==="listen"){listen=true;await mark(io,"control",{...step,pause,listen,afterMs});continue;}
+     if(d.action==="sleep"){listen=false;afterMs=d.minutes*60000;await mark(io,"control",{...step,pause,listen,afterMs});continue;}
      acted=true;
      try{
        if(d.action==="gmail"||d.action==="browser"||d.service==="drive")privateResults=true;
@@ -156,9 +179,14 @@ export async function think(env,io,job){
        if(d.action==="config"&&d.id==="models")routes=await readRoutes();
        if(["remember","revise"].includes(d.action)&&result?.id)writes++;
        results.push({action:d.action,result});
-     }catch{results.push({action:d.action,error:"unconfirmed"});}
+       await mark(io,"tool_result",{...step,receipt:{action:d.action,result}});
+     }catch(e){
+       results.push({action:d.action,error:"unconfirmed"});
+       await mark(io,"tool_error",{...step,...fault(e),error:"unconfirmed"});
+     }
    }
    if(Number.isFinite(plan.afterMs)&&plan.afterMs>=0){afterMs=plan.afterMs;listen=false;}
+   await mark(io,plan.again===true?"repeat":"stop",{iteration,reason:plan.again===true?"again":"plan_complete",afterMs,listen,pause,acted,writes});
    if(plan.again!==true)break;
  }
  return {code:pause?"agent_pause":acted?"acted":afterMs!=null?"self_scheduled":"no_action",route,afterMs,listen,pause,writes,stats};

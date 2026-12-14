@@ -22,6 +22,8 @@ Workers AI and Gemini are the initial decision routes. The agent can replace the
 
 Living Memory remains in the same D1 tables. The seed can remember, revise or query and change its own database directly. New wake receipts go to SQLite. The eight recent receipts in diagnostics are a display window. Earlier counters and retained receipts remain intact. Dialogue is stored privately in the host and available through history. Model requests can include that dialogue and recalled data. Never send credentials in chat.
 
+See [private runtime trace](runtime-trace.md) for diagnostic access, retention and limits.
+
 ## Communication
 
 The authenticated Telegram webhook accepts delivered update types, including captions, media metadata, callbacks and group events. A private message from the enrolled owner has role owner. Other updates have role telegram and confer no owner authority. The old /demo prefix is optional. Duplicate update IDs are ignored. By default incoming messages stay queued until the next ordinary wake. Miss Lea controls early delivery via onEvent. Selected events arriving during a wake request a follow-up. The listen action removes the timer until a selected event arrives. The authenticated browser return command is handled outside the dialogue. Pausing preserves waiting input.

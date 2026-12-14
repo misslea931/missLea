@@ -1,4 +1,4 @@
-import {createHash} from "node:crypto";
+import {createHash,generateKeyPairSync,sign} from "node:crypto";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {createRequire} from "node:module";
@@ -34,16 +34,18 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
    if(attempts===3)return Response.json({error:"unavailable"});
    return Response.json({value:{status:200,data:sha}});
  };
+ const {privateKey,publicKey}=generateKeyPairSync("ed25519");
+ const TRACE_READER=Buffer.from(publicKey.export({format:"jwk"}).x,"base64url").toString("base64");
  const id="37076c53-8440-40bb-a773-c67ffe988ee3";
  const mf=new Miniflare(convertV4MiniflareOptions({workers:[
-  {...common,name:"host",modules:modules(["fixtures/free.mjs","../src/publish.mjs","../src/observatory.mjs","../src/free_host.mjs"]),
+  {...common,name:"host",modules:modules(["fixtures/free.mjs","../src/publish.mjs","../src/observatory.mjs","../src/free_host.mjs","../src/trace.mjs"]),
     d1Databases:{MEMORY_DB:id},serviceBindings:{AGENT:"agent",BROKER:broker},durableObjects:{FirstDemo:{className:"Fixture",useSQLite:true}},
-    bindings:{DEMO_ADMIN_TOKEN:token,TELEGRAM_OWNER_ID:"42",TELEGRAM_WEBHOOK_SECRET:token,TELEGRAM_BOT_TOKEN:"fixture"},
+    bindings:{TRACE_READER,DEMO_ADMIN_TOKEN:token,TELEGRAM_OWNER_ID:"42",TELEGRAM_WEBHOOK_SECRET:token,TELEGRAM_BOT_TOKEN:"fixture"},
     outboundService:async r=>{
       assert.equal(new URL(r.url).hostname,"api.telegram.org");
       outbound.push((await r.json()).text);return Response.json({ok:true,result:{chat:{id:42},message_id:7}});
     }},
-  {...common,name:"agent",modules:modules(["../src/agent.mjs"]),d1Databases:{MEMORY_DB:id},
+  {...common,name:"agent",modules:modules(["fixtures/traced-agent.mjs","../src/agent.mjs"]),d1Databases:{MEMORY_DB:id},
     serviceBindings:{BROKER:async req=>{
      const d=await req.json();
      if(d.action==="config"&&d.id==="wake")return Response.json({value:{rules:[{sender:42,wake:true}]}});
@@ -107,6 +109,37 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
  assert.equal(commits[1].active,false);
  assert.equal(commits[1].wakes.at(-2).actions.remember,1);
  for(const privateText of ["Hello","XXXX","chosen","any-model",token,"fixture","payload","chat_id","update_id"])assert.ok(!JSON.stringify(commits).includes(privateText));
+ // The trace is read from its own object. Neither the admin bearer nor a
+ // valid signature for a different path provides access.
+ const trace=(path,signedPath=path,time=Date.now())=>mf.dispatchFetch("https://local"+path,{headers:{
+   "x-trace-time":String(time),"x-trace-signature":sign(null,Buffer.from("misslea-trace-v1\n"+signedPath+"\n"+time),privateKey).toString("base64")}});
+ const path="/runtime-trace/26";
+ assert.equal((await mf.dispatchFetch("https://local"+path,{headers:{authorization:"Bearer "+token}})).status,401);
+ assert.equal((await trace(path,path+"0")).status,401);
+ assert.equal((await trace(path,path,Date.now()-40000)).status,401);
+ const page=await trace("/runtime-trace");assert.equal(page.status,200);const list=await page.json();
+ assert.ok(list.items.some(row=>row.wake===26));
+ assert.equal(list.ttl,259200000);
+ assert.ok(list.cleanup>s.nextAt);
+ const record=await (await trace(path)).json();
+ assert.equal(record.complete,true);
+ const events=record.events;
+ const types=events.map(e=>e.kind==="agent"?e.data.kind:e.kind);
+ assert.deepEqual(types.filter(x=>["request","response","accepted","repeat","reject","stop"].includes(x)),
+   ["reject","request","response","accepted","repeat","request","response","accepted","stop"]);
+ assert.equal(events.at(-1).data.code,"acted");
+ const inputs=events.filter(e=>e.kind==="request").map(e=>e.data.body.messages);
+ assert.equal(JSON.parse(inputs[0][1].content).messages.length,2);
+ assert.equal(JSON.parse(inputs[1][1].content).results.length,3);
+ assert.equal(events.filter(e=>e.data?.kind==="tool_result").length,3);
+ assert.equal(events.find(e=>e.data?.kind==="repeat").data.data.reason,"again");
+ assert.equal(events.find(e=>e.data?.kind==="reject").data.data.status,429);
+ assert.ok(!JSON.stringify(record).includes(token));
+ assert.equal((await trace("/runtime-trace/25")).status,404);
+ const second=await (await trace("/runtime-trace/27")).json();
+ assert.ok(second.events.some(e=>e.kind==="trace_read"&&e.data.wake===26));
+ assert.equal(second.events.find(e=>e.kind==="request").data.body.messages[1].content.includes("trace_read"),false);
+ assert.equal((await status()).nextAt,s.nextAt);
  const recovered=await object.exportReading();
  assert.equal(recovered.ok,true);
  assert.equal(attempts,3);
