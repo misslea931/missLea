@@ -84,6 +84,18 @@ export const nodes=[
     "source": "https://github.com/misslea931/missLea/blob/main/docs/first-demo-status.md"
   },
   {
+    "id": "machine",
+    "stage": "control",
+    "title": "Machine identity",
+    "provider": "Infisical EU",
+    "owner": "hybrid",
+    "status": "code",
+    "subtitle": "Encrypted handle storage",
+    "detail": "The broker adapter stores encrypted copies in a dedicated project. Synthetic tests passed. A live enrollment check is pending.",
+    "tags": ["Universal Auth","Encrypted records"],
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/grant-audit.md"
+  },
+  {
     "id": "infisical-root",
     "stage": "control",
     "title": "Infisical EU",
@@ -91,7 +103,7 @@ export const nodes=[
     "owner": "hybrid",
     "status": "lab",
     "subtitle": "Separate account storage",
-    "detail": "The owner recorded the second factor in a separate project. No live machine binding to those records was verified. The historical OIDC experiment used a different pipeline.",
+    "detail": "The second factor is stored separately from runtime records. No machine binding to the owner recovery projects is configured.",
     "tags": [
       "Infisical EU"
     ],
@@ -745,6 +757,11 @@ export const edges=[
     "from": "founder",
     "to": "infisical-root",
     "label": "separate custody"
+  },
+  {
+    "from": "broker",
+    "to": "machine",
+    "label": "encrypted records"
   },
   {
     "from": "broker",

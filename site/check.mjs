@@ -28,6 +28,7 @@ assert.equal(nodes.find(n=>n.id==="d1").status,"verified");
 assert.ok(edges.some(e=>e.from==="memory-manager"&&e.to==="d1"));
 assert.equal(nodes.find(n=>n.id==="agent-sdk").status,"verified");
 assert.equal(nodes.find(n=>n.id==="infisical-root").status,"lab");
+assert.ok(edges.some(e=>e.from==="broker"&&e.to==="machine"));
 assert.ok(!edges.some(e=>e.from==="infisical-root"||/oidc/i.test(e.label)));
 assert.ok(edges.some(e=>e.from==="git-private"&&e.to==="admin-api"));
 assert.ok(nodes.every(n=>!n.source.includes("blondahouse/")));

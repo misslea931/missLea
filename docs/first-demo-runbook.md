@@ -10,6 +10,8 @@ Miss Lea can inspect worker active and versions, restore deployed revisions, or 
 
 | Action | Use |
 | --- | --- |
+| estate | Inspect Workers, namespaces, databases, storage counts and unavailable product APIs. No file contents or chat data are returned. |
+| machine-check | Exercise a disposable remote encrypted handle in Infisical when enrolled, including recovery after local deletion. |
 | access-review / contract | Check effective deployment identities and binding compatibility without returning secret data. |
 | self-check | Create isolated candidate keys, export and recover one from B2, roll back a temporary Worker and check cleanup. |
 | management | Read a D1 bookmark and verify agent and broker logic version history. |
