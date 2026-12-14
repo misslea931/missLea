@@ -72,6 +72,11 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
    headers:{"x-telegram-bot-api-secret-token":token},
    body:JSON.stringify({update_id:id,message:{text:"Hello",from:{id:from,is_bot:false},chat:{id:from,type:"private"}}})});
  const scheduled=(await status()).nextAt;
+ const defaults=await object.runtime(null,{op:"status"});
+ assert.equal(defaults.fallbackMs,7200000);
+ assert.equal(defaults.mail.interval,120000);
+ assert.equal((await object.runtime(0,{op:"set",retryMs:12})).error,"expired");
+ assert.equal((await status()).nextAt,scheduled);
  assert.equal((await (await post(21,4)).json()).accepted,true);
  assert.equal((await status()).physicalAlarm,scheduled);
  assert.equal((await status()).wakes,25);
@@ -166,6 +171,11 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
  const beforeMail=(await status()).queuedEvents;
  const watcher=ns.get(ns.idFromName("gmail-watch-v1"));
  assert.equal((await watcher.watch(true)).enabled,true);
+ await watcher.setPolling(null);
+ assert.equal((await watcher.watchStatus()).alarm,null);
+ assert.equal((await watcher.watchStatus()).enabled,false);
+ await watcher.setPolling(240000);
+ assert.equal((await watcher.watchStatus()).interval,240000);
  mailCursor="11";
  assert.equal((await watcher.watch()).ok,true);
  assert.equal((await watcher.watch()).ok,true);

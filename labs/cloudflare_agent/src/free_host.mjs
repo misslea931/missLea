@@ -99,6 +99,7 @@ class Channel extends RpcTarget{
    if(!await this.#host.reserve(this.#sequence,"help"))return {error:"expired"};
    return this.#host.help(d);
  }
+ runtime(d){return this.#host.runtime(this.#sequence,d);}
  ping(){return true;}
  async telegram(method,body,files){
    if(!await this.#host.reserve(this.#sequence,"telegram"))return {ok:false};
@@ -217,6 +218,33 @@ export class FirstDemo extends DurableObject {
      return {accepted:true};
    });
  }
+ async runtime(seq,d={}){
+   const store=this.ctx.storage;
+   const state=await store.get(key);
+   const watcher=this.env.FirstDemo.getByName("gmail-watch-v1");
+   if(d.op==="status"){
+     return {mode:state.mode,fallbackMs:state.fallbackMs??idle,retryMs:state.retryMs??idle,mail:await watcher.watchStatus()};
+   }
+   if(d.op!=="set"||!state.pending||state.pending.sequence!==seq)return {error:"expired"};
+   for(const k of ["fallbackMs","retryMs","mailMs"]){
+     if(d[k]===undefined||d[k]===null)continue;
+     if(!Number.isSafeInteger(d[k])||d[k]<0||!Number.isFinite(new Date(Date.now()+d[k]).getTime()))return {error:"invalid_time"};
+   }
+   if(d.mailMs!==undefined)await watcher.setPolling(d.mailMs);
+   return this.mutate((s,now)=>{
+     if(!s.pending||s.pending.sequence!==seq)return {error:"expired"};
+     for(const k of ["fallbackMs","retryMs"])if(d[k]!==undefined)s[k]=d[k]??idle;
+     if(d.retryMs!==undefined)s.nextAt=s.pending.expires=now+s.retryMs;
+     return {fallbackMs:s.fallbackMs??idle,retryMs:s.retryMs??idle,mailMs:d.mailMs};
+   });
+ }
+ async setPolling(ms){
+   await this.ctx.storage.transaction(async t=>{
+     await t.put("mailPeriod",ms);
+     if(ms===null)await t.deleteAlarm();
+     else await t.setAlarm(Date.now()+ms);
+   });
+ }
  async reserve(seq,kind){
    return this.mutate(s=>{
      if(s.mode!=="active"||s.pending?.sequence!==seq)return false;
@@ -249,10 +277,10 @@ export class FirstDemo extends DurableObject {
    }
    const item={id,url,text:d.text,status:"pending",at:Date.now()};
    await store.put("help:"+id,item);
-   const instructions=(url?"\n"+url+"\n/help_ready "+id+"  (открыть Browser Run → Live Sessions → Open)":"")+
-     "\n/help_done "+id+"\n/help_decline "+id+"\nНе отправляйте пароли или коды в чат.";
+   const instructions=(url?"\n"+url+"\n/help_ready "+id+"  (open Browser Run → Live Sessions → Open)":"")+
+     "\n/help_done "+id+"\n/help_decline "+id+"\nKeep passwords and codes out of chat.";
    let notified=true;
-   try{for(const part of chunks("Miss Lea просит помощи\n"+item.text+instructions)){
+   try{for(const part of chunks("Miss Lea requests help\n"+item.text+instructions)){
      if(!(await sendPart(this.env,part)).ok){notified=false;break;}
    }}catch{notified=false;}
    return {id,status:item.status,notified};
@@ -319,7 +347,9 @@ export class FirstDemo extends DurableObject {
    if(!state&&!start)return {enabled:false};
    if(!state)await store.put("mailwatch",state={total:0});
    if(start&&state.cursor&&await store.getAlarm())return this.watchStatus();
-   await store.setAlarm(Date.now()+120000);
+   const period=await store.get("mailPeriod");
+   if(period===null)return this.watchStatus();
+   await store.setAlarm(Date.now()+(period??120000));
    const since=Date.now();
    try{
      const page=await invoke(this.env,{action:"gmail",op:"changes",cursor:state.cursor,since:state.since});
@@ -335,7 +365,8 @@ export class FirstDemo extends DurableObject {
  }
  async watchStatus(){
    const s=await this.ctx.storage.get("mailwatch");
-   return {enabled:!!s?.cursor,ok:s?.ok===true,total:s?.total??0,checked:s?.since??0,alarm:await this.ctx.storage.getAlarm()};
+   const period=await this.ctx.storage.get("mailPeriod");
+   return {interval:period===undefined?120000:period,enabled:period!==null&&!!s?.cursor,ok:s?.ok===true,total:s?.total??0,checked:s?.since??0,alarm:await this.ctx.storage.getAlarm()};
  }
  async alarm(){
    if(await this.ctx.storage.get("mailwatch"))return this.watch();
@@ -353,7 +384,7 @@ export class FirstDemo extends DurableObject {
      s.wakes++;s.daily.wakes++;s.lastWake=now;
      if(s.wakeDays.at(-1)!==s.daily.date)s.wakeDays.push(s.daily.date);
      // A pre-armed alarm recovers from platform interruption. No retry of uncertain sends.
-     s.nextAt=now+idle;s.pending={sequence,expires:s.nextAt};
+     s.nextAt=now+(s.retryMs??idle);s.pending={sequence,expires:s.nextAt};
      return {sequence,now,messages,wake:extra.length?"event":messages.length?"telegram":"scheduled"};
    });
    if(!job)return;
@@ -376,7 +407,7 @@ export class FirstDemo extends DurableObject {
      this.sql.exec("CREATE TABLE IF NOT EXISTS wake_log(sequence INTEGER PRIMARY KEY,receipt TEXT)");
      this.sql.exec("INSERT INTO wake_log VALUES(?,?)",job.sequence,JSON.stringify(detail));
      s.recentWakes=[...(s.recentWakes??[]),entry].slice(-8);
-     const due=now+(Number.isFinite(r?.afterMs)&&r.afterMs>=0?r.afterMs:idle);
+     const due=now+(Number.isFinite(r?.afterMs)&&r.afterMs>=0?r.afterMs:(s.fallbackMs??idle));
      s.nextAt=Number.isFinite(new Date(due).getTime())?Math.trunc(due):now+idle;
      if(r?.listen===true){s.mode="listening";s.nextAt=null;}
      if(s.interrupt){s.mode="active";s.nextAt=now;}
@@ -460,8 +491,8 @@ export default {async fetch(req,env){
        "GitHub account not confirmed. Open https://github.com/ as misslea931-create and retry.":result.accepted?
        (result.cookies?"Confirmed. Browser profile saved.":"Confirmed without a browser profile."):"Not confirmed. Check the session.").catch(()=>{});
      if(help[1]==="ready")await sendPart(env,result.active?
-       "Cloudflare → Browser Run → Live Sessions → Open. После проверки /help_done "+help[2]+". При истечении сессии /help_retry "+help[2]:
-       "Не удалось открыть сессию. Проверьте номер запроса и доступную квоту.").catch(()=>{});
+       "Cloudflare → Browser Run → Live Sessions → Open. After verification send /help_done "+help[2]+". For an expired session send /help_retry "+help[2]:
+       "Session unavailable. Check the ticket and free capacity.").catch(()=>{});
      return json(result);
    }
    if(item?.role==="owner"&&/^\/browser_done [A-Za-z0-9_-]+$/.test(item.text)){
@@ -483,6 +514,7 @@ export default {async fetch(req,env){
    return json(path==="/mail-enable"?await watcher.watch(true):await watcher.watchStatus());
  }
  if(["/github-status","/github-check"].includes(path))return json(await stub.githubStatus(path==="/github-check"));
+ if(path==="/self-check")return json(await selfCheck(env,stub));
  if(path==="/independence")return json(await independence(env));
  if(["/signup-start","/signup-verify","/signup-use"].includes(path)){
    try{return json(await invoke(env,{action:"ackuna",op:path.slice(8)}));}
@@ -671,4 +703,51 @@ async function independence(env){
    checks.cleaned=cleaned;
  }
  return checks;
+}
+
+// Disposable objects only. Never return configuration, ciphertext, file IDs or provider bodies.
+async function selfCheck(env,stub){
+ const probe={},id="trial-"+crypto.randomUUID(),candidate=id+"-candidate";
+ const call=(action,op,extra={})=>invoke(env,{action,op,...extra});
+ const backup=op=>call("backup",op,{id,keys:["key:"+id]});
+ const secret=(op,name=id)=>call("secret",op,{id:name,candidate,origin:"https://misslea931.github.io"});
+ const worker=(op,extra={})=>call("worker",op,{name:id,...extra});
+ let archive,created=false;
+ try{
+   const timing=await stub.runtime(null,{op:"status"});
+   probe.timing=Number.isSafeInteger(timing.fallbackMs)&&Number.isSafeInteger(timing.retryMs);
+   for(const name of ["misslea-first-demo","misslea-secret-broker"]){
+     const current=await call("worker","active",{name});
+     const result=await call("worker","compatible",{name,version:current[0].id});
+     probe[name==="misslea-first-demo"?"host":"vault"]=result.compatible;
+   }
+   await secret("generate");await secret("generate",candidate);
+   probe.promote=(await secret("promote")).swapped&&(await secret("promote")).swapped;
+   probe.selected=(await backup("create")).saved===1;
+   archive=await backup("export");
+   probe.archive=!!archive.archive&&!!archive.fileId;
+   await backup("delete");await secret("forget");
+   probe.download=(await call("backup","import",{id,archive:archive.archive})).imported===1;
+   probe.restored=(await backup("restore")).keys.includes("key:"+id)&&(await secret("describe")).origin==="https://misslea931.github.io";
+   const source='export default {fetch(){return new Response("'+id+'")}}';
+   const first=await worker("deploy",{source});
+   created=first.status==="published";
+   const original=(await worker("active"))[0].id;
+   await worker("deploy",{source:source.replace(id,id+"-rev")});
+   probe.update=(await worker("active"))[0].id!==original;
+   await worker("restore",{version:original});
+   probe.rollback=(await worker("active"))[0].id===original;
+ }catch(e){probe.failure=/^(scope|conflict|missing|quota|cf_\d+)$/.test(e.message)?e.message:"unavailable";}
+ finally{
+   let ok=true;
+   if(created)ok=(await worker("remove").catch(()=>({}))).status==="removed";
+   if(archive){
+     const r=await call("storage","delete",{service:"b2",name:archive.archive,fileId:archive.fileId}).catch(()=>({}));
+     if(!r.fileId||r.fileId!==archive.fileId)ok=false;
+   }
+   if((await call("backup","list")).includes(id))await backup("delete");
+   await secret("forget");await secret("forget",candidate);
+   probe.cleaned=ok;
+ }
+ return probe;
 }
