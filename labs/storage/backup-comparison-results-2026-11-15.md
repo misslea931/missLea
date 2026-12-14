@@ -1,5 +1,7 @@
 # STO-002 — Five backup engines: comparative results (2026-11-15)
 
+> Research record. Procedures and permissions here apply only to this study. See the [running Demo](../../docs/free-runtime.md).
+
 **Status:** comparative **local synthetic** trials completed. **Decision:** no production backup engine selected, pending STO-001 storage provider independence, deletion/recovery rights and key custody gates. [Predeclared protocol](backup-comparison-protocol.md); [original durable storage criteria](selection-criteria.md).
 
 ## Verified runs and configuration

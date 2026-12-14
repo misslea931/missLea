@@ -1,5 +1,7 @@
 # Memory Lab
 
+> Research record. Procedures and permissions here apply only to this study. See the [running Demo](../../docs/free-runtime.md).
+
 This laboratory evaluates small, replaceable memory engines against the **[adopted Unified Living Memory concept](../../docs/memory-concept.md)** and its [incremental Cloudflare-first roadmap](../../docs/memory-cloudflare-roadmap.md). The concept applies to subjective memories; external operational state and contractual records follow different policies.
 
 - [Evaluation methodology](docs/memory-experiments.md)

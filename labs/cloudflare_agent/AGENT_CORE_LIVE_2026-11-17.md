@@ -1,5 +1,7 @@
 # Synthetic Agent Core — first Cloudflare live verification (17 November 2026)
 
+> Research record. Procedures and permissions here apply only to this study. See the [running Demo](../../docs/free-runtime.md).
+
 **Result: LIVE PASS for bounded autonomous scheduled continuity.**
 
 The trusted operator deployed a new isolated Cloudflare Worker and verified a real

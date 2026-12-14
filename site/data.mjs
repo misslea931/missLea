@@ -1,7 +1,7 @@
 export const metadata={
-  "version": "3.2",
+  "version": "4.0",
   "asOf": "2026-12-14",
-  "description": "Observed source and provider evidence, not a live-system dashboard. All architecture data is public-safe.",
+  "description": "Deployed components, tested capabilities and known gaps as of 14 December 2026.",
   "repo": "misslea931/missLea",
   "operator": "misslea931/misslea-operator"
 };
@@ -48,21 +48,9 @@ export const statuses=[
   },
   {
     "id": "lab",
-    "title": "Synthetic lab",
-    "short": "Offline lab",
+    "title": "Separate evidence",
+    "short": "Separate",
     "color": "#e9bc75"
-  },
-  {
-    "id": "research",
-    "title": "Research",
-    "short": "Research",
-    "color": "#bbaff9"
-  },
-  {
-    "id": "planned",
-    "title": "Planned",
-    "short": "Planned",
-    "color": "#8991a6"
   }
 ];
 
@@ -70,81 +58,44 @@ export const nodes=[
   {
     "id": "founder",
     "stage": "control",
-    "title": "Independent recovery",
-    "provider": "Human custody",
-    "owner": "policy",
+    "title": "Human assistance",
+    "provider": "Owner",
+    "owner": "hybrid",
     "status": "verified",
-    "subtitle": "Required verification and recovery",
-    "detail": "Routine decisions require no approval. Dedicated free accounts exclude personal resources and payment authority.",
+    "subtitle": "On demand",
+    "detail": "A human can complete required identity checks and manual tasks. Requests wait without opening a browser. Ordinary wakes and deployment decisions need no human approval.",
     "tags": [
-      "Recovery",
-      "Consent"
+      "Human assistance"
     ],
-    "source": "https://github.com/misslea931/missLea/blob/main/docs/free-runtime.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/digital-independence.md"
   },
   {
     "id": "git-private",
     "stage": "control",
-    "title": "Private recovery",
-    "provider": "misslea931/misslea-operator",
-    "owner": "external",
+    "title": "Private releases",
+    "provider": "GitHub Actions",
+    "owner": "hybrid",
     "status": "verified",
-    "subtitle": "Release and diagnostic workflow",
-    "detail": "The private repository holds recovery and credential code. The organization installation includes the public source and site repositories. Private recovery remains outside it.",
+    "subtitle": "Optional diagnostics",
+    "detail": "The private repository holds release workflows. No CI runner is needed during ordinary wakes. A valid web session with owner privileges can administer the organization.",
     "tags": [
-      "GitHub Actions",
-      "Recovery"
+      "Private releases"
     ],
-    "source": "https://github.com/misslea931/missLea/blob/main/docs/free-runtime.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/first-demo-status.md"
   },
   {
     "id": "infisical-root",
     "stage": "control",
-    "title": "Root Vault",
-    "provider": "Infisical Cloud EU",
-    "owner": "external",
-    "status": "verified",
-    "subtitle": "Recovery authority and root credentials",
-    "detail": "The root project and machine identity exist. Synthetic canary retrieval via GitHub OIDC was verified. Root authority is separated from routine operational privileges.",
-    "tags": [
-      "Org Admin",
-      "Emergency",
-      "Infisical"
-    ],
-    "source": "https://github.com/blondahouse/misslea-operator/blob/main/docs/INFISICAL.md"
-  },
-  {
-    "id": "infisical-ops",
-    "stage": "control",
-    "title": "Operational Vault",
-    "provider": "Infisical Cloud EU",
-    "owner": "external",
-    "status": "verified",
-    "subtitle": "Scoped, revocable daily permissions",
-    "detail": "A second Infisical project and machine identity were verified; Operations received HTTP 403 when attempting to read the Root project canary.",
-    "tags": [
-      "Member",
-      "Limited tokens",
-      "Denied 403"
-    ],
-    "source": "https://github.com/blondahouse/misslea-operator/blob/main/docs/INFISICAL.md"
-  },
-  {
-    "id": "oidc",
-    "stage": "control",
-    "title": "Machine identity / OIDC",
-    "provider": "GitHub ↔ Infisical",
+    "title": "Infisical EU",
+    "provider": "Infisical",
     "owner": "hybrid",
-    "status": "verified",
-    "subtitle": "Short-lived workload authentication",
-    "detail": "The official Infisical GitHub Action exchanged GitHub OIDC identity for short-lived credentials in verified tests. Temporary root-access diagnostics were subsequently removed.",
+    "status": "lab",
+    "subtitle": "Separate account storage",
+    "detail": "The owner recorded the second factor in a separate project. No live machine binding to those records was verified. The historical OIDC experiment used a different pipeline.",
     "tags": [
-      "JWT",
-      "Audience",
-      "Subject",
-      "TTL 300s"
+      "Infisical EU"
     ],
-    "source": "https://github.com/blondahouse/misslea-operator/actions/runs/43935642999"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/grant-audit.md"
   },
   {
     "id": "admin-api",
@@ -175,7 +126,7 @@ export const nodes=[
       "Consent",
       "Identity"
     ],
-    "source": "https://github.com/misslea931/missLea/blob/main/docs/free-runtime.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/digital-independence.md"
   },
   {
     "id": "browser",
@@ -186,7 +137,11 @@ export const nodes=[
     "status": "verified",
     "subtitle": "Private Chromium and human handoff",
     "detail": "A pending help ticket uses no browser time. The owner completed GitHub sign-in via Live Sessions. A second cloud session confirmed the dedicated account. Reauthentication can require human help.",
-    "tags": ["Browser Run","Live View","Session"],
+    "tags": [
+      "Browser Run",
+      "Live View",
+      "Session"
+    ],
     "source": "https://github.com/misslea931/missLea/blob/main/docs/digital-independence.md"
   },
   {
@@ -207,18 +162,16 @@ export const nodes=[
   {
     "id": "broker",
     "stage": "control",
-    "title": "Secret Broker",
-    "provider": "Private Worker",
-    "owner": "internal",
+    "title": "Credential vault",
+    "provider": "Cloudflare",
+    "owner": "hybrid",
     "status": "verified",
-    "subtitle": "Isolated credential use",
-    "detail": "Miss Lea can deploy broker logic and recover encrypted records. The vault keeps credentials and signing keys isolated. The live test restored a temporary key.",
+    "subtitle": "Isolated secret use",
+    "detail": "Credential operations stay in the private vault. Encrypted records can be promoted, backed up and restored. Host and vault rollback compares protected resource bindings.",
     "tags": [
-      "GitHub App",
-      "OAuth",
-      "B2"
+      "Credential vault"
     ],
-    "source": "https://github.com/misslea931/missLea/blob/main/docs/free-runtime.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/first-demo-status.md"
   },
   {
     "id": "worker",
@@ -238,30 +191,28 @@ export const nodes=[
   {
     "id": "agent-sdk",
     "stage": "runtime",
-    "title": "Replaceable agent",
-    "provider": "Replaceable JavaScript Worker",
+    "title": "Miss Lea",
+    "provider": "Cloudflare Worker",
     "owner": "hybrid",
     "status": "verified",
-    "subtitle": "No assigned goal",
-    "detail": "Order actions, request another decision, edit the entire module or do nothing. The public source records the starting point.",
+    "subtitle": "Replaceable decision logic",
+    "detail": "No assigned purpose. The agent can act, change code, select models, sleep or do nothing. The running source may diverge from the repository seed.",
     "tags": [
-      "JavaScript",
-      "D1"
+      "Miss Lea"
     ],
     "source": "https://github.com/misslea931/missLea/blob/main/docs/free-runtime.md"
   },
   {
     "id": "alarms",
     "stage": "runtime",
-    "title": "Wake scheduler",
-    "provider": "Native alarms",
-    "owner": "external",
+    "title": "Wake policy",
+    "provider": "Durable Objects",
+    "owner": "hybrid",
     "status": "verified",
-    "subtitle": "Optional timing and pause",
-    "detail": "Miss Lea chooses a delay or waits for selected events. Incoming messages are deferred by default. Her own onEvent handler decides whether to wake early.",
+    "subtitle": "Selected events and timers",
+    "detail": "Miss Lea can set wake times, choose which events interrupt sleep, wait without a timer, or edit the fallback and recovery delays.",
     "tags": [
-      "Alarm",
-      "Inactivity"
+      "Wake policy"
     ],
     "source": "https://github.com/misslea931/missLea/blob/main/docs/free-runtime.md"
   },
@@ -406,146 +357,46 @@ export const nodes=[
   {
     "id": "d1",
     "stage": "storage",
-    "title": "Authoritative D1 Memory",
-    "provider": "Cloudflare D1 + SQLite FTS5",
-    "owner": "external",
+    "title": "Living Memory store",
+    "provider": "Cloudflare D1",
+    "owner": "hybrid",
     "status": "verified",
-    "subtitle": "Persistent indexed synthetic memories",
-    "detail": "One existing dedicated D1 database stores subjective synthetic records for the integrated Cloudflare Core. The latest safe status confirmed two writes and subsequent D1-backed context. No independent replica, complete cost audit or historical rollback tool is deployed.",
+    "subtitle": "Dedicated D1 database",
+    "detail": "D1 retained its binding across releases. SQL reads and revisions are available directly. A Time Travel bookmark was obtained. No live memory restore was performed.",
     "tags": [
       "D1",
-      "FTS5",
-      "Persistence"
+      "SQL",
+      "Time Travel"
     ],
-    "source": "https://github.com/misslea931/missLea/blob/main/labs/cloudflare_agent/CORE_MEMORY_INTEGRATION.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/first-demo-status.md"
   },
   {
     "id": "edge",
     "stage": "compute",
-    "title": "Edge Functions",
-    "provider": "Cloudflare Workers / Supabase",
-    "owner": "external",
-    "status": "code",
-    "subtitle": "Light HTTP requests and dispatch",
-    "detail": "Cloudflare Worker source exists and bounded deployment was verified in a separate agent lab. A Supabase hybrid adapter remains experimental and is not required for the Cloudflare-only initial path.",
-    "tags": [
-      "HTTP",
-      "Edge",
-      "Serverless"
-    ],
-    "source": "https://github.com/misslea931/missLea/tree/main/labs/agent_sleep"
-  },
-  {
-    "id": "services",
-    "stage": "compute",
-    "title": "Scale-to-zero services",
-    "provider": "Google Cloud Run / Azure Container Apps",
-    "owner": "external",
-    "status": "research",
-    "subtitle": "Container HTTP execution candidates",
-    "detail": "Google Cloud Run and Azure Container Apps remain potential alternatives for heavier tasks. They are neither required nor deployed for the first Cloudflare-only agent.",
-    "tags": [
-      "HTTP",
-      "Container",
-      "Scale-to-zero"
-    ],
-    "source": "https://github.com/misslea931/missLea/tree/main/labs/compute"
-  },
-  {
-    "id": "jobs",
-    "stage": "compute",
-    "title": "Jobs",
-    "provider": "Google Cloud Run Jobs",
-    "owner": "external",
-    "status": "research",
-    "subtitle": "Deferred non-HTTP workloads",
-    "detail": "A synthetic Cloud Run Job probe was written. Live execution costs have not been proven, and a job service is not needed to establish native Cloudflare memory.",
-    "tags": [
-      "Batch",
-      "Container",
-      "Logging"
-    ],
-    "source": "https://github.com/misslea931/missLea/blob/main/labs/compute/README.md"
-  },
-  {
-    "id": "sandbox",
-    "stage": "compute",
-    "title": "Ephemeral sandboxes",
-    "provider": "E2B / Modal",
-    "owner": "external",
-    "status": "research",
-    "subtitle": "Future isolated code execution",
-    "detail": "An E2B trial adapter exists, but no verified production sandbox is enabled for Miss Lea. Future use may help development or heavy computation.",
-    "tags": [
-      "Ephemeral",
-      "Code exec",
-      "Cleanup"
-    ],
-    "source": "https://github.com/misslea931/missLea/blob/main/labs/compute/README.md"
-  },
-  {
-    "id": "vm",
-    "stage": "compute",
-    "title": "Optional virtual machines",
-    "provider": "Oracle Always Free / Google Compute Engine",
-    "owner": "external",
-    "status": "research",
-    "subtitle": "Full Linux as a future fallback",
-    "detail": "Long-running hosts and local models may be considered later. Their free availability and operating cost need separate validation.",
-    "tags": [
-      "Linux",
-      "ARM",
-      "Fallback"
-    ],
-    "source": "https://github.com/misslea931/missLea/blob/main/labs/compute/README.md"
-  },
-  {
-    "id": "hybrid",
-    "stage": "compute",
-    "title": "Hybrid Sleep Lab",
-    "provider": "Cloudflare → Supabase / Deno",
+    "title": "Worker deployments",
+    "provider": "Cloudflare",
     "owner": "hybrid",
-    "status": "code",
-    "subtitle": "Optional external wake executor",
-    "detail": "A Cloudflare alarm to external HTTP function was tested offline. It remains an alternative, not a dependency of the Cloudflare-only launch.",
+    "status": "verified",
+    "subtitle": "Agent-managed releases",
+    "detail": "A temporary Worker was published, updated, rolled back and removed without changing the live instance.",
     "tags": [
-      "Alarm",
-      "External compute",
-      "Fallback"
+      "Worker deployments"
     ],
-    "source": "https://github.com/misslea931/missLea/tree/main/labs/agent_sleep"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/first-demo-status.md"
   },
   {
     "id": "snapshot",
     "stage": "storage",
-    "title": "Consistent snapshot experiment",
-    "provider": "Own • SQLite backup API",
-    "owner": "internal",
-    "status": "lab",
-    "subtitle": "Synthetic archive integrity and quarantine",
-    "detail": "Storage Lab verified coherent SQLite snapshots, corruption detection and inactive recovery on synthetic fixtures. This is historical engineering evidence, not a required personality-backup policy.",
-    "tags": [
-      "SQLite backup",
-      "SHA-256",
-      "Quarantine"
-    ],
-    "source": "https://github.com/misslea931/missLea/blob/main/labs/storage/README.md"
-  },
-  {
-    "id": "restic",
-    "stage": "storage",
-    "title": "Encrypted backup experiment",
-    "provider": "restic + real CLI tests",
+    "title": "Vault checkpoints",
+    "provider": "Vault storage",
     "owner": "hybrid",
     "status": "verified",
-    "subtitle": "Independent historical backup-engine research",
-    "detail": "The actual restic binary was exercised in isolated GitHub Actions with synthetic archives and integrity verification. This is not a deployed autobackup of Miss Lea's personal recollections.",
+    "subtitle": "Selective backup and merge",
+    "detail": "An encrypted checkpoint can include chosen keys, configuration and saved profiles. Import stages a checkpoint separately from an explicit restore.",
     "tags": [
-      "restic",
-      "Archive",
-      "Integrity"
+      "Vault checkpoints"
     ],
-    "source": "https://github.com/misslea931/missLea/blob/main/labs/storage/sto006-dual-provider-results-2026-11-16.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/first-demo-status.md"
   },
   {
     "id": "b2",
@@ -580,104 +431,180 @@ export const nodes=[
   {
     "id": "restore",
     "stage": "storage",
-    "title": "Recovery and fencing lab",
-    "provider": "Own • inactive restore",
-    "owner": "internal",
-    "status": "verified",
-    "subtitle": "Inactive isolated restore verified",
-    "detail": "STO-006 restored test artifacts independently from both providers into inactive quarantine. This does not implement a convergent mirror of currently evolving Living Memory.",
-    "tags": [
-      "Integrity",
-      "Quarantine",
-      "No authority"
-    ],
-    "source": "https://github.com/misslea931/missLea/blob/main/labs/storage/sto006-dual-provider-results-2026-11-16.md"
-  },
-  {
-    "id": "keyrecovery",
-    "stage": "storage",
-    "title": "Independent recovery authority",
-    "provider": "Root Vault + external escrow",
+    "title": "Remote recovery",
+    "provider": "Backblaze B2",
     "owner": "hybrid",
-    "status": "planned",
-    "subtitle": "Protected keys outside the systems they unlock",
-    "detail": "Recovery requires keys and authority records independent of the data provider. Verified live key escrow, provider outage recovery and current-state identity fencing remain future work.",
+    "status": "verified",
+    "subtitle": "B2 round trip",
+    "detail": "A disposable encrypted key was recovered after local deletion. The temporary remote version was removed. Decryption still requires the original vault key.",
     "tags": [
-      "Escrow",
-      "Unseal",
-      "Failover"
+      "Remote recovery"
     ],
-    "source": "https://github.com/misslea931/missLea/blob/main/docs/architecture-principles.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/first-demo-status.md"
   },
   {
     "id": "kv",
     "stage": "storage",
-    "title": "KV and objects",
-    "provider": "Cloudflare Workers KV / R2",
-    "owner": "external",
-    "status": "research",
-    "subtitle": "Optional cache and document storage",
-    "detail": "Cloudflare KV or R2 may support caches, public reference content or a separate Document Vault. D1 is the current proposed native personal-memory baseline; KV's eventual consistency is unsuitable for an authoritative mutation log.",
+    "title": "Workers KV",
+    "provider": "Cloudflare KV",
+    "owner": "hybrid",
+    "status": "verified",
+    "subtitle": "Dedicated namespaces",
+    "detail": "The data grant supports KV operations. There is no dependency on KV for agent identity or wake scheduling.",
     "tags": [
-      "KV",
-      "Eventual consistency",
-      "R2"
+      "Workers KV"
     ],
-    "source": "https://github.com/misslea931/missLea/blob/main/labs/cloudflare_agent/README.md"
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/grant-audit.md"
   },
   {
-    "id": "portability",
-    "stage": "storage",
-    "title": "Portability and handoff",
-    "provider": "Own • architecture principles",
-    "owner": "internal",
-    "status": "planned",
-    "subtitle": "Data is not authority",
-    "detail": "The portable artifact is the current surviving Living Memory, separate external obligations and current operational authority. A former or archived copy does not authorize a second active instance or restore forgotten history.",
+    "id": "github-app",
+    "stage": "control",
+    "title": "GitHub App",
+    "provider": "GitHub",
+    "owner": "hybrid",
+    "status": "verified",
+    "subtitle": "Installation and user grants",
+    "detail": "The broker issued and revoked installation grants. A separate renewable user grant was checked against the dedicated account and both public repositories. Neither method signs in to the website.",
     "tags": [
-      "G5",
-      "Identity",
-      "Restore"
+      "JWT",
+      "GitHub",
+      "Installation"
+    ],
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/first-demo-status.md"
+  },
+  {
+    "id": "github-profile",
+    "stage": "control",
+    "title": "GitHub profile",
+    "provider": "GitHub",
+    "owner": "hybrid",
+    "status": "verified",
+    "subtitle": "Interactive identity",
+    "detail": "The cloud browser restored a profile after manual sign-in. Account permissions can exceed the App grant. Unattended password and TOTP login remains unverified.",
+    "tags": [
+      "GitHub profile"
     ],
     "source": "https://github.com/misslea931/missLea/blob/main/docs/digital-independence.md"
+  },
+  {
+    "id": "logic",
+    "stage": "runtime",
+    "title": "Secret Broker logic",
+    "provider": "Cloudflare",
+    "owner": "hybrid",
+    "status": "verified",
+    "subtitle": "Editable private Worker",
+    "detail": "Miss Lea can replace broker logic or roll it back using the direct worker interface. Secrets remain behind the vault binding.",
+    "tags": [
+      "Secret Broker logic"
+    ],
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/delegated-access.md"
+  },
+  {
+    "id": "observer",
+    "stage": "runtime",
+    "title": "Mail observer",
+    "provider": "Cloudflare + Gmail",
+    "owner": "hybrid",
+    "status": "verified",
+    "subtitle": "Independent alarm",
+    "detail": "A separate object queues mail identifiers and sender metadata. The agent can adjust or disable polling and select events without a model call.",
+    "tags": [
+      "Mail observer"
+    ],
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/digital-independence.md"
+  },
+  {
+    "id": "ackuna",
+    "stage": "compute",
+    "title": "External signup",
+    "provider": "Ackuna",
+    "owner": "hybrid",
+    "status": "verified",
+    "subtitle": "Email verification",
+    "detail": "A controlled registration confirmed an emailed proof, stored a key privately and authenticated again after redeployment. Miss Lea has no obligation to use this service.",
+    "tags": [
+      "External signup"
+    ],
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/digital-independence.md"
+  },
+  {
+    "id": "observatory",
+    "stage": "storage",
+    "title": "Life Observatory",
+    "provider": "GitHub Pages",
+    "owner": "hybrid",
+    "status": "verified",
+    "subtitle": "Public wake receipts",
+    "detail": "Completed wakes are published through the outbox. The public file can lag pending events. The site does not read the private dialogue.",
+    "tags": [
+      "Life Observatory"
+    ],
+    "source": "https://github.com/misslea931/missLea/blob/main/site/observatory/README.md"
+  },
+  {
+    "id": "profiles",
+    "stage": "compute",
+    "title": "Provider profiles",
+    "provider": "Agent configuration",
+    "owner": "hybrid",
+    "status": "verified",
+    "subtitle": "Editable API clients",
+    "detail": "Reusable profiles select HTTPS providers and encrypted handles. A test account was accessed with its saved profile.",
+    "tags": [
+      "Provider profiles"
+    ],
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/digital-independence.md"
+  },
+  {
+    "id": "timing",
+    "stage": "compute",
+    "title": "Runtime settings",
+    "provider": "Agent RPC",
+    "owner": "hybrid",
+    "status": "code",
+    "subtitle": "Change idle and retry delays",
+    "detail": "During a wake the agent can inspect the clock and change its schedule defaults. The same interface can reschedule or suspend mail polling. Changes were tested in isolation and the live clock was preserved.",
+    "tags": [
+      "Runtime settings"
+    ],
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/digital-independence.md"
+  },
+  {
+    "id": "help",
+    "stage": "runtime",
+    "title": "Help tickets",
+    "provider": "Host SQLite",
+    "owner": "hybrid",
+    "status": "verified",
+    "subtitle": "Asynchronous owner response",
+    "detail": "Pending requests leave the agent free to act or wait. Only the authenticated private owner can return a browser session.",
+    "tags": [
+      "Help tickets"
+    ],
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/digital-independence.md"
+  },
+  {
+    "id": "time-travel",
+    "stage": "storage",
+    "title": "D1 Time Travel",
+    "provider": "Cloudflare",
+    "owner": "hybrid",
+    "status": "verified",
+    "subtitle": "Provider bookmarks",
+    "detail": "A live bookmark was checked. Restoring to an earlier time can discard newer memory. A production database rewind was deliberately omitted.",
+    "tags": [
+      "D1 Time Travel"
+    ],
+    "source": "https://github.com/misslea931/missLea/blob/main/docs/first-demo-runbook.md"
   }
 ];
 
 export const edges=[
   {
-    "from": "founder",
-    "to": "git-private",
-    "label": "delegates"
-  },
-  {
-    "from": "git-private",
-    "to": "oidc",
-    "label": "historical JWT trial"
-  },
-  {
-    "from": "oidc",
-    "to": "infisical-root",
-    "label": "auth"
-  },
-  {
-    "from": "oidc",
-    "to": "infisical-ops",
-    "label": "auth"
-  },
-  {
     "from": "git-private",
     "to": "admin-api",
     "label": "executes"
-  },
-  {
-    "from": "infisical-root",
-    "to": "admin-api",
-    "label": "root recovery rights"
-  },
-  {
-    "from": "infisical-ops",
-    "to": "admin-api",
-    "label": "historical grant trial"
   },
   {
     "from": "admin-api",
@@ -775,46 +702,6 @@ export const edges=[
     "label": "indexed read / write"
   },
   {
-    "from": "state",
-    "to": "snapshot",
-    "label": "historical trial only"
-  },
-  {
-    "from": "snapshot",
-    "to": "restic",
-    "label": "archive"
-  },
-  {
-    "from": "restic",
-    "to": "b2",
-    "label": "upload"
-  },
-  {
-    "from": "restic",
-    "to": "drive",
-    "label": "upload"
-  },
-  {
-    "from": "b2",
-    "to": "restore",
-    "label": "isolated restore"
-  },
-  {
-    "from": "drive",
-    "to": "restore",
-    "label": "isolated restore"
-  },
-  {
-    "from": "keyrecovery",
-    "to": "restore",
-    "label": "decrypt"
-  },
-  {
-    "from": "restore",
-    "to": "portability",
-    "label": "inactive handoff"
-  },
-  {
     "from": "workers-ai",
     "to": "llm-router",
     "label": "replaceable backend"
@@ -823,46 +710,6 @@ export const edges=[
     "from": "agent-sdk",
     "to": "edge",
     "label": "runs on"
-  },
-  {
-    "from": "agent-sdk",
-    "to": "services",
-    "label": "fallback • research"
-  },
-  {
-    "from": "agent-sdk",
-    "to": "jobs",
-    "label": "offload • research"
-  },
-  {
-    "from": "agent-sdk",
-    "to": "sandbox",
-    "label": "offload • research"
-  },
-  {
-    "from": "agent-sdk",
-    "to": "vm",
-    "label": "fallback • research"
-  },
-  {
-    "from": "alarms",
-    "to": "hybrid",
-    "label": "alternative"
-  },
-  {
-    "from": "hybrid",
-    "to": "services",
-    "label": "remote executor"
-  },
-  {
-    "from": "kv",
-    "to": "state",
-    "label": "secondary cache"
-  },
-  {
-    "from": "portability",
-    "to": "registry",
-    "label": "grants after restore"
   },
   {
     "from": "agent-sdk",
@@ -888,5 +735,155 @@ export const edges=[
     "from": "worker",
     "to": "telegram",
     "label": "owner delivery"
+  },
+  {
+    "from": "founder",
+    "to": "help",
+    "label": "responds when requested"
+  },
+  {
+    "from": "founder",
+    "to": "infisical-root",
+    "label": "separate custody"
+  },
+  {
+    "from": "broker",
+    "to": "github-app",
+    "label": "signs and renews grants"
+  },
+  {
+    "from": "browser",
+    "to": "github-profile",
+    "label": "interactive sign-in"
+  },
+  {
+    "from": "agent-sdk",
+    "to": "logic",
+    "label": "private tools"
+  },
+  {
+    "from": "logic",
+    "to": "broker",
+    "label": "protected operations"
+  },
+  {
+    "from": "broker",
+    "to": "snapshot",
+    "label": "create or restore"
+  },
+  {
+    "from": "snapshot",
+    "to": "b2",
+    "label": "encrypted export"
+  },
+  {
+    "from": "b2",
+    "to": "restore",
+    "label": "authenticated import"
+  },
+  {
+    "from": "restore",
+    "to": "snapshot",
+    "label": "stage checkpoint"
+  },
+  {
+    "from": "memory-manager",
+    "to": "time-travel",
+    "label": "optional recovery"
+  },
+  {
+    "from": "time-travel",
+    "to": "d1",
+    "label": "point-in-time operation"
+  },
+  {
+    "from": "agent-sdk",
+    "to": "timing",
+    "label": "selects defaults"
+  },
+  {
+    "from": "timing",
+    "to": "alarms",
+    "label": "idle and retry"
+  },
+  {
+    "from": "timing",
+    "to": "observer",
+    "label": "poll interval"
+  },
+  {
+    "from": "email",
+    "to": "observer",
+    "label": "mail history"
+  },
+  {
+    "from": "observer",
+    "to": "state",
+    "label": "queue metadata"
+  },
+  {
+    "from": "state",
+    "to": "alarms",
+    "label": "event policy"
+  },
+  {
+    "from": "agent-sdk",
+    "to": "help",
+    "label": "request"
+  },
+  {
+    "from": "help",
+    "to": "browser",
+    "label": "start on readiness"
+  },
+  {
+    "from": "help",
+    "to": "state",
+    "label": "result event"
+  },
+  {
+    "from": "help",
+    "to": "telegram",
+    "label": "private notice"
+  },
+  {
+    "from": "agent-sdk",
+    "to": "profiles",
+    "label": "edit"
+  },
+  {
+    "from": "profiles",
+    "to": "ackuna",
+    "label": "authenticated use"
+  },
+  {
+    "from": "email",
+    "to": "ackuna",
+    "label": "verification"
+  },
+  {
+    "from": "profiles",
+    "to": "registry",
+    "label": "origin handles"
+  },
+  {
+    "from": "admin-api",
+    "to": "kv",
+    "label": "data grant"
+  },
+  {
+    "from": "github-app",
+    "to": "observatory",
+    "label": "publish counters"
+  },
+  {
+    "from": "state",
+    "to": "observatory",
+    "label": "completion outbox"
+  },
+  {
+    "from": "admin-api",
+    "to": "edge",
+    "label": "publish and restore"
   }
 ];

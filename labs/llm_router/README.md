@@ -1,5 +1,7 @@
 # LLM Router Lab
 
+> Research record. Procedures and permissions here apply only to this study. See the [running Demo](../../docs/free-runtime.md).
+
 Evaluate off-the-shelf model gateways with identical synthetic local upstreams; do not treat routing functionality as evidence of secure operation.
 
 - [**Project-wide criteria-first evaluation policy**](../../docs/evaluation-policy.md)

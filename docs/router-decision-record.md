@@ -1,5 +1,7 @@
 # ADR-001 — LLM Router for Miss Lea Demo
 
+> Research record. Procedures and permissions here apply only to this study. See the [running Demo](free-runtime.md).
+
 **Status:** SELECTED for the first Demo integration; **NOT approved for deployment with real provider credentials or paid calls**  
 **Decision date:** 2026-11-13  
 **Methodology:** retrospective decision using earlier exploratory evidence; criteria were documented after most comparative tests. Subsequent evaluations must follow the [criteria-first evaluation policy](evaluation-policy.md).  

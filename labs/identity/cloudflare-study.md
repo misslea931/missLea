@@ -1,5 +1,7 @@
 # Cloudflare service identity — first provider study
 
+> Research record. Procedures and permissions here apply only to this study. See the [running Demo](../../docs/free-runtime.md).
+
 **Scope:** investigate a legally bootstrapped, independently operable Cloudflare **account API token** and a minimal Workers capability. No Cloudflare account is registered, no real token is created/revoked, and no paid resource is activated by this research.
 
 **Decision question:** can a dedicated Cloudflare account and service principal provide Miss Lea with useful compute access after initial human bootstrap, without a permanent dependency on the bootstrap user's personal API token?

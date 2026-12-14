@@ -1,5 +1,7 @@
 # Autonomous Cloudflare lab operations — one-time bootstrap
 
+> Research record. Procedures and permissions here apply only to this study. See the [running Demo](../../docs/free-runtime.md).
+
 **Status (2026-11-17):** The synthetic lab was deployed and a two-wake cycle was **verified live** through the **private trusted operator**, not through this public repository's optional deployment workflow. [Verified operator Actions](https://github.com/blondahouse/misslea-operator/actions/runs/43979791125). The public workflow described below is a legacy alternative and has **not** been bootstrapped with Cloudflare API credentials. Do not confuse offline CI or its no-op outcome with a live deployment.
 
 ## Purpose — optional legacy deployment route

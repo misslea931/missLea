@@ -1,5 +1,7 @@
 # STO-003 — Restricted remote services and clean-runner recovery: results
 
+> Research record. Procedures and permissions here apply only to this study. See the [running Demo](../../docs/free-runtime.md).
+
 **Date:** 2026-11-15 · **Evidence:** [GitHub Actions run #43716887347](https://github.com/misslea931/missLea/actions/runs/43716887347), revision `6ac4fa1372c5188d9bbe5ca522e931ad73648c20`. Both jobs **PASS**. [Predeclared protocol](remote-recovery-protocol.md).
 
 **Decision:** remote-protocol recovery mechanics demonstrated in an **ephemeral, non-production, same-platform laboratory**. Actual independent storage provider selection **DEFERRED**. Neither production storage nor root-key custody was provisioned.

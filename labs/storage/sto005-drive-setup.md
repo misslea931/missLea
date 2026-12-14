@@ -1,5 +1,7 @@
 # STO-005 — Second real provider: Google Drive (browser-only bootstrap)
 
+> Research record. Procedures and permissions here apply only to this study. See the [running Demo](../../docs/free-runtime.md).
+
 **State:** prepared but **not yet authorized or run**. This is a short-lived **synthetic-only** experiment; no real Miss Lea memory, files, payment method, B2 credentials or permanent secrets are used. [STO-001 criteria](selection-criteria.md), [prior B2 success](sto004-b2-results-2026-11-15.md).
 
 ## Fixed experimental objective

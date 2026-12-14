@@ -1,6 +1,8 @@
 # Evaluation policy — requirements before tests
 
-**Applies to:** every Miss Lea research lab and every future decision to select, replace, or retire a component. This policy governs decisions, not merely test implementation.
+> Research record. Procedures and permissions here apply only to this study. See the [running Demo](free-runtime.md).
+
+This methodology applies to research comparisons. It creates no deployment gate or consent requirement for the running Demo.
 
 ## Order of work
 

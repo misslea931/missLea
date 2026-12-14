@@ -1,6 +1,6 @@
 # Memory implementation roadmap — Cloudflare first, replaceable internals
 
-**Status (2026-11-18):** Incremental delivery plan implementing the [adopted Unified Living Memory concept](memory-concept.md). **Phase 1 synthetic Cloudflare Core + Memory Manager + D1 is now deployed with confirmed cross-wake memory continuity**, but the trial has stopped on an invalid model decision and full acceptance (including resource usage verification) remains open. Later phases are designs, **not approvals** for personal memory import, paid services or new external resources.
+This November design and its synthetic results are historical. The [live agent](free-runtime.md) now reads and modifies its dedicated D1 store. Its actual implementation is independent of the phases described below.
 
 ## Starting evidence
 

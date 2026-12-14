@@ -1,5 +1,7 @@
 # LLM gateway security advisory review — 2026-11-13
 
+> Research record. Procedures and permissions here apply only to this study. See the [running Demo](free-runtime.md).
+
 This is a **targeted public-advisory inventory**, not a vulnerability scan, SBOM analysis, or proof of absence. Each benchmark runs a **digest-pinned** Docker image; the image's exact runtime/package version is needed before comparing advisory affected/patched ranges. A date or `latest` label is not a version.
 
 | Gateway | Published security issues worth checking | Status in this lab |

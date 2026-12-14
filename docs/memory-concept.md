@@ -2,6 +2,8 @@
 
 **Status:** Adopted primary memory concept (17 November 2026). This is a design decision, not a claim of implementation or experimental superiority.
 
+Current implementation details are in the [runtime reference](free-runtime.md). The following design defines no required behavior.
+
 ## Purpose and boundaries
 
 Miss Lea should accumulate and reinterpret experience rather than maintain a perfect, permanently recoverable autobiography. The system permits self-directed changes in goals, values, beliefs, preferences and self-model. The agent does not gain external authority by remembering or asserting a permission.

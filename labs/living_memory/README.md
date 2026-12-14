@@ -1,5 +1,7 @@
 # Unified Living Memory — Cloudflare D1 Phase 1
 
+> Research record. Procedures and permissions here apply only to this study. See the [running Demo](../../docs/free-runtime.md).
+
 **Status (2026-11-18):** The standalone synthetic D1 service has an independent live PASS for create/revise/reinterpret/FTS5 across three authenticated requests. **It has since been connected** to an isolated autonomous Agent Core in `misslea-core-memory-lab`. Cross-wake writes and reads are live-verified, and its previous `invalid_decision` block was safely re-armed **in the same run** on 18 November (Kyiv local time). A native wake is scheduled for 2026-11-18 00:01 UTC; execution of that wake and full Phase 1 acceptance remain open.
 
 ## Actual boundaries

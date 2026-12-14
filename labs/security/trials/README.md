@@ -1,5 +1,7 @@
 # SEC-001 — First isolated vendor evidence
 
+> Research record. Procedures and permissions here apply only to this study. See the [running Demo](../../../docs/free-runtime.md).
+
 These are **real vendor services on ephemeral GitHub Actions runners**, not mocks of their health and API endpoints. Inputs, accounts, keys and project data are **synthetic only**. No cloud credentials, user accounts or Miss Lea memory are used.
 
 ## Comparable question and explicit limitations

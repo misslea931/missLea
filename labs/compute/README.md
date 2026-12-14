@@ -1,5 +1,7 @@
 # Compute Lab — disposable remote execution
 
+> Research record. Procedures and permissions here apply only to this study. See the [running Demo](../../docs/free-runtime.md).
+
 Three **independent experiments**, not a Compute Router and not a TinyFund migration. Source, probes, credentials and reports are separate from the running Miss Lea. No real user data or LLM calls are sent to compute providers.
 
 ## Question, criteria, evidence (recorded before any live trials)

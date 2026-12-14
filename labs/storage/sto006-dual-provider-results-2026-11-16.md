@@ -1,5 +1,7 @@
 # STO-006 — Verified identical encrypted generation in Backblaze B2 and Google Drive
 
+> Research record. Procedures and permissions here apply only to this study. See the [running Demo](../../docs/free-runtime.md).
+
 **Verified 2026-11-16 (Kyiv local time; 2026-11-15 UTC)** · **Status: PASS for the stated STO-006 experimental gates, NOT production storage acceptance.**
 
 ## Primary reproducible evidence

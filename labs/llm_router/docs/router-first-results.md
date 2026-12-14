@@ -1,5 +1,7 @@
 # LLM Router Lab — first observed results (2026-11-13)
 
+> Research record. Procedures and permissions here apply only to this study. See the [running Demo](../../../docs/free-runtime.md).
+
 These are **real gateway binaries** exercised only against local synthetic providers on public GitHub Actions runners. No paid AI services, real vendor credentials, private conversations, or production data were used.
 
 - [CI run: LLM Router Lab](https://github.com/misslea931/missLea/actions/runs/43413371923) — three successful jobs: unit tests, LiteLLM integration, GoModel integration.

@@ -1,5 +1,7 @@
 # STO-005 — Verified Google Drive second-provider encrypted recovery
 
+> Research record. Procedures and permissions here apply only to this study. See the [running Demo](../../docs/free-runtime.md).
+
 **Evidence time:** 2026-11-15 (GitHub Actions UTC). **Result:** SUCCESS for a real Google Drive provider and clean cloud-runner recovery of a **synthetic** archive. **Project-wide STO-001 decision:** still DEFERRED until same-generation two-provider failover, actual root-key custody and retention/deletion isolation are proven.
 
 ## Verified real run

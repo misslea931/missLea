@@ -1,5 +1,7 @@
 # STO-004 — Real Backblaze B2 connection, one-time trial (SETUP REQUIRED)
 
+> Research record. Procedures and permissions here apply only to this study. See the [running Demo](../../docs/free-runtime.md).
+
 **State:** prepared but not executed; this trial needs the user's explicit one-time configuration of a GitHub Actions **protected environment** and credentials. **No keys or test bytes have been read/written to B2 by this PR.**
 
 This trial is deliberately narrower than the final [STO-001 requirements](selection-criteria.md): it validates only **one actual provider** (`misslea-storage-lab-b2`, EU Central) with a short-lived restricted bucket-specific application key. A second provider and independently stored recovery keys remain mandatory future work.

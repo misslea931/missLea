@@ -1,5 +1,7 @@
 # Memory Lab — evaluation methodology (aligned to Unified Living Memory)
 
+> Research record. Procedures and permissions here apply only to this study. See the [running Demo](../../../docs/free-runtime.md).
+
 **Scope:** Compare low-cost memory approaches for an agent that can revise recollections, change its self-model and forget irreversibly. The [adopted architecture](../../../docs/memory-concept.md) defines desired behavior, but does not predetermine which engine or decay formula wins. See the [Cloudflare-first plan](../../../docs/memory-cloudflare-roadmap.md) and [evaluation policy](../../../docs/evaluation-policy.md).
 
 ## Research priorities

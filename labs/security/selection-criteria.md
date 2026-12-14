@@ -1,5 +1,7 @@
 # SEC-001 — Choosing secret custody for a sustainable Miss Lea (PROPOSED)
 
+> Research record. Procedures and permissions here apply only to this study. See the [running Demo](../../docs/free-runtime.md).
+
 **Recorded:** 2026-11-15 · **Decision type:** component research, NOT installation or production authorization · **Decision:** DEFER selection pending evidence · **Criteria owner:** project discussion; thresholds below are proposed for confirmation before any comparative trials.
 
 ## Actual problem

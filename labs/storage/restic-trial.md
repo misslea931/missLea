@@ -1,5 +1,7 @@
 # STO-001 — Restic encrypted recovery, first real CLI trial
 
+> Research record. Procedures and permissions here apply only to this study. See the [running Demo](../../docs/free-runtime.md).
+
 The [GitHub Actions workflow](../../.github/workflows/storage-restic-trial.yml) runs **the real restic executable** with synthetic SQLite source records and **two distinct, randomly generated repository passwords**. It does not access any storage provider or the running Miss Lea agent.
 
 ## Predeclared acceptance

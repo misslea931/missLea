@@ -1,5 +1,11 @@
 # Dedicated account and grant audit
 
+14 December 2026. [Updated verification](first-demo-status.md) covers the four live Workers, fresh GitHub App authentication, web session limitations, deployment history and encrypted B2 recovery. [Effective boundaries](delegated-access.md) describe the active release.
+
+See the [GitHub identity guide](digital-independence.md#github-and-telegram) for the distinction between installation tokens, renewable user grants and website authentication.
+
+## Earlier audit
+
 13 December 2026, 21:34 UTC. This is a snapshot of the deployed connections and the dedicated accounts visible during the review. It cannot certify that no other credentials or accounts exist. See the [operating contract](free-runtime.md) and [boundary register](delegated-access.md).
 
 ## Change in effective access
@@ -24,7 +30,7 @@ The account interface also accepts action cloudflare. Credential-bearing calls s
 
 | Connection | Effective authority and evidence | Remaining gap and reason |
 | --- | --- | --- |
-| GitHub | Organization-owned public source, public organization site and private recovery repository. The installation selects both public repositories with Contents write and Metadata read. Temporary installation grants were created, rotated, revoked and rejected after revocation. | The API initially required owner authorization. The updated installation allows direct edits to the site repository. Repository administration and workflow changes remain outside the grant. The private recovery repository must remain independent. |
+| GitHub | Organization-owned public source, public organization site and private recovery repository. The installation selects both public repositories with Contents write and Metadata read. Temporary installation grants were created, rotated, revoked and rejected after revocation. | The API initially required owner authorization. The updated installation allows direct edits to the site repository. Repository administration and workflow changes remain outside the grant. That installation excluded the private repository. The later browser session had different authority. |
 | Cloudflare | Workers, service metadata, Queues and Durable Object namespace discovery. A second grant adds D1 and KV management, model discovery and inference on [Workers Free](https://developers.cloudflare.com/workers-ai/platform/pricing/). | The original deployment token alone cannot access the data APIs. Pages, R2, Vectorize and token management returned 403 with that credential. The shared historic D1 database is excluded. No account or payment administration was delegated. |
 | Google | Dedicated identity, separate [Personal mode](https://support.google.com/cloud/answer/15544987?hl=en) project and full Drive scope. The broker checks account identity on refresh. A temporary file was created, renamed, checked and deleted. Gemini model discovery succeeded through the existing host binding. | A [later release](digital-independence.md) added a separate Gmail grant. Account administration remains separate. The OAuth scope covers files accessible to this identity. Keep personal files, recovery exports and credentials outside the dedicated Drive. Use a distinct project for replacement because [Google revocation](https://developers.google.com/identity/protocols/oauth2/web-server#tokenrevoke) invalidates all grants for the project. |
 | Backblaze | The new application key covers the dedicated bucket without a prefix. A synthetic object was written, found in a listing, read back and removed by version ID. | The account retains authority to issue and revoke keys. The agent has no billing authority. |

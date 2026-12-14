@@ -1,5 +1,7 @@
 # STO-006 — Identical backup generation, two real storage providers
 
+> Research record. Procedures and permissions here apply only to this study. See the [running Demo](../../docs/free-runtime.md).
+
 **Prospective protocol (2026-11-16).** Research only; no production migration, paid subscriptions, or new credentials. Both test providers and their manually protected GitHub environments already exist from STO-004/005.
 
 ## Question and strict acceptance

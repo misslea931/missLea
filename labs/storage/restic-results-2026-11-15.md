@@ -1,5 +1,7 @@
 # STO-001 — First real encrypted-backup findings (2026-11-15)
 
+> Research record. Procedures and permissions here apply only to this study. See the [running Demo](../../docs/free-runtime.md).
+
 **Scope:** isolated ephemeral GitHub Actions on **one** Ubuntu 24.04 runner; no cloud accounts, real memory or real keys. **Result:** PASS_ENCRYPTED_LOCAL_ONLY, not distributed backup acceptance.
 
 ## Reproducible evidence

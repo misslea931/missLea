@@ -1,5 +1,7 @@
 # D1 Living Memory — Cloudflare live acceptance (17 November 2026)
 
+> Research record. Procedures and permissions here apply only to this study. See the [running Demo](../../docs/free-runtime.md).
+
 **Status: LIVE PASS for isolated synthetic memory storage. NOT integrated with Agent Core.**
 
 The trusted operator verified the existing dedicated Cloudflare D1 database through

@@ -1,5 +1,7 @@
 # Storage selection criteria — separate personal memory from durable records
 
+> Research record. Procedures and permissions here apply only to this study. See the [running Demo](../../docs/free-runtime.md).
+
 **Current scope (17 November 2026):** The [Unified Living Memory concept](../../docs/memory-concept.md) is authoritative for **subjective memory**. This document supersedes the earlier proposed STO-001 retention criteria as a policy. The completed STO-002 through STO-006 comparisons remain historical **synthetic experiments** and their result files are retained unchanged. Their successful snapshot/restore tests must not be mistaken for an obligation to archive all of Miss Lea's personal history.
 
 ## Data classes and different requirements

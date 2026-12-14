@@ -1,5 +1,7 @@
 # Router Lab — symmetric security checks
 
+> Research record. Procedures and permissions here apply only to this study. See the [running Demo](free-runtime.md).
+
 Status: research, synthetic credentials, **no real-key deployment clearance**.
 
 ## Design

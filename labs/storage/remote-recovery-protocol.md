@@ -1,5 +1,7 @@
 # STO-003 — Restricted remote backends and clean-host recovery
 
+> Research record. Procedures and permissions here apply only to this study. See the [running Demo](../../docs/free-runtime.md).
+
 **Prospective criteria written 2026-11-15 before implementation.** Scope: experimental **STO-001 D4/D5/D8 mechanics** with genuine backup daemons / SSH protocol on disposable GitHub Actions machines. Not approval to handle real Miss Lea memory or buy storage.
 
 ## Decision

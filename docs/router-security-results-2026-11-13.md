@@ -1,5 +1,7 @@
 # Security comparison — 19 symmetric research probes (2026-11-13)
 
+> Research record. Procedures and permissions here apply only to this study. See the [running Demo](free-runtime.md).
+
 Evidence: [full GitHub Actions run 43441661924](https://github.com/misslea931/missLea/actions/runs/43441661924) and [raw ZIP artifacts](https://github.com/misslea931/missLea/actions/runs/43441661924/artifacts/14047235705). The same pinned gateway images were exercised sequentially on one Linux runner with three synthetic model upstreams and a fourth **forbidden localhost canary**. No real model, private data, credentials or paid API requests were used.
 
 **This is an expanded, evidence-backed *profile* comparison, not a full vulnerability audit or production approval.** Each outcome is scoped to one attack vector, image, gateway configuration and mock endpoint. `PASS` does not imply the complete product is secure. `NOT TESTED` does not imply that the product lacks the capability.

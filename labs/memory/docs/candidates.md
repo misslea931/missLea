@@ -1,5 +1,7 @@
 # Memory candidates — research inventory, not rankings
 
+> Research record. Procedures and permissions here apply only to this study. See the [running Demo](../../../docs/free-runtime.md).
+
 The [adopted concept](../../../docs/memory-concept.md) and [Cloudflare-first roadmap](../../../docs/memory-cloudflare-roadmap.md) are the requirements; **no memory engine has been selected as a production winner**.
 
 | Candidate | Possible role | Current state | Critical consideration |

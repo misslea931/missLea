@@ -1,5 +1,7 @@
 # Agent Core — portable synthetic lifecycle and integrated Cloudflare runtime
 
+> Research record. Procedures and permissions here apply only to this study. See the [running Demo](../../docs/free-runtime.md).
+
 **Current status (2026-11-18):** The portable Core is deployed in two distinct kinds of **synthetic** Cloudflare lab: a previously verified standalone Core Worker and the newer memory-integrated `misslea-core-memory-lab`. These are not the former TinyFund agent, a migrated personal identity, or a production-ready independent Miss Lea.
 
 ## What actually runs

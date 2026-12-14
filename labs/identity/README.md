@@ -1,5 +1,7 @@
 # Identity & Capability Hub — Lab 1
 
+> Research record. Procedures and permissions here apply only to this study. See the [running Demo](../../docs/free-runtime.md).
+
 This is an **offline, synthetic first slice** of the [digital independence principle](../../docs/digital-independence.md). The research repository is not the running Miss Lea. This lab does not register accounts, access real email, use genuine credentials, spend money, or provide production authentication.
 
 ## Research question and acceptance criteria

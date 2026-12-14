@@ -1,13 +1,7 @@
-# Miss Lea — Architecture Atlas
+# Architecture Atlas
 
-Public-facing, synthetic-safe **architectural atlas**, not a monitor of production resources.
+[Open the Atlas](https://misslea931.github.io/missLea/) · [Current grants](../docs/delegated-access.md) · [Verification record](../docs/first-demo-status.md)
 
-- **Primary memory concept**: [Unified Living Memory](memory/index.html) is the adopted design direction, not an implemented production service. See [English decision record](../docs/memory-concept.md) and [Cloudflare-first implementation roadmap](../docs/memory-cloudflare-roadmap.md).
-- **Source**: `site/index.html`, `site/style.css`, `site/app.mjs`, `site/data.mjs`.
-- **Data basis**: public `missLea` laboratory README/evidence files and sanitized results of the private `misslea-operator` OIDC isolation canary. No actual secret values, recovery details, access tokens or personal account credentials are included.
-- **Status semantics**: **Live verified** only denotes narrowly scoped actual-provider trial evidence, not overall production readiness; **Code / CI** means source/test present but no live deploy; **Lab** means controlled synthetic/mock validation; **Research** means candidate only; **Planned** means not implemented.
-- **Maintenance**: edit node status and source references in `site/data.mjs` when a lab changes. A standalone two-wake Cloudflare Agent Lab and a separate integrated Core + Memory Manager + D1 lab have provider evidence. The integrated Worker confirmed four native wakes and D1 continuity, then blocked on `invalid_decision`. The later one-time authorized same-run resume restored a native Cloudflare alarm for 2026-11-18 00:01 UTC, preserving its previous state; the fifth model wake is not yet verified. These are narrowly scoped synthetic results, not production readiness, full Living Memory maturity or measured free-tier headroom.
-- **Source of truth**: lab documentation remains authoritative. This site is a dated public snapshot, not an automatically refreshed operational inventory. Keep all user-facing text and committed documentation in English.
-- **Hosting**: [GitHub Pages](https://misslea931.github.io/missLea/) for public `misslea931/missLea`; `.github/workflows/architecture-atlas.yml` validates JS modules and publishes a standalone no-build artifact. GitHub Pages must be enabled once in repository Settings → Pages → Source = GitHub Actions (if not already).
-- **No sensitive permissions**: the workflow only checks committed static files then uses GitHub's pages deploy token. It does **not** read Infisical, Gmail, Cloudflare or any workflow Environment secret.
-- **Local usage**: static source uses ES modules, so serve `site/` through a local HTTP server. Opening `index.html` directly from `file://` may fail module loading. No external JS libraries or backend are required. Google Fonts in CSS is optional; system fallbacks work offline.
+The Atlas describes the continuing Demo. Its four domains show identity, runtime, compute and storage. Each component links to the relevant implementation or evidence. The research archive preserves earlier trials and alternative technologies. Only the [Life Observatory](observatory/README.md) consumes a wake snapshot.
+
+Maintain the English data in data.mjs, the interface in index.html, style.css and app.mjs, and the memory design in memory/index.html. A verified status refers only to the operation described. No static page uses account credentials. Run `node site/check.mjs` and `node scripts/check-english.mjs` at the repository root before publication. The [Pages workflow](../.github/workflows/architecture-atlas.yml) publishes site changes on main.

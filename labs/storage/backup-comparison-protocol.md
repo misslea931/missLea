@@ -1,5 +1,7 @@
 # STO-002 — Five-way backup engine comparison (prospective protocol)
 
+> Research record. Procedures and permissions here apply only to this study. See the [running Demo](../../docs/free-runtime.md).
+
 **Recorded:** 2026-11-15, before comparative tests. **Research only:** synthetic evidence; no account creation, cloud billing, Live integration, or use of the running agent's state. This is a child of [STO-001](selection-criteria.md) and does not reopen its primary-database selection.
 
 ## Decision

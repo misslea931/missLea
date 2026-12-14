@@ -1,5 +1,7 @@
 # Agent + Memory + Sleep Lab — free hybrid prototype
 
+> Research record. Procedures and permissions here apply only to this study. See the [running Demo](../../docs/free-runtime.md).
+
 **Status:** deploy-ready synthetic implementation; actual cross-cloud alarms/compute **NOT YET TESTED**.
 No real Miss Lea memory, personal data, cloud account mutation, paid work or TinyFund migration.
 

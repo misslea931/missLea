@@ -1,5 +1,7 @@
 # Storage Lab — recoverable operational state and evidence (historical experiments)
 
+> Research record. Procedures and permissions here apply only to this study. See the [running Demo](../../docs/free-runtime.md).
+
 **Research scope:** benchmark durability, cryptographic backup, failure-domain separation and isolated restoration on **synthetic fixtures**. These earlier studies used snapshots of simulated experiences and are valid **experimental evidence**, but do **not** define the target retention policy of Miss Lea's subjective memory. Under the adopted [Unified Living Memory concept](../../docs/memory-concept.md), personal memory may be revised, forgotten and evicted irreversibly; external records (contracts, permissions, unresolved obligations and operational state) have their own retention rules. The [Cloudflare-first roadmap](../../docs/memory-cloudflare-roadmap.md) begins with a Cloudflare-native store; cross-provider current-state mirroring is a later milestone, not a launch precondition.
 
 **Sustainability principle:** operations must be recoverable without treating the founder, one provider, one live LLM or one machine as an irreplaceable component.

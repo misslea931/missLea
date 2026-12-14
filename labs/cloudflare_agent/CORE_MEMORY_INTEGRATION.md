@@ -1,5 +1,7 @@
 # Synthetic Agent Core + Unified Living Memory (D1) integration
 
+> Research record. Procedures and permissions here apply only to this study. See the [running Demo](../../docs/free-runtime.md).
+
 **Status (2026-11-18): deployed and memory continuity live-verified; the four-wake `invalid_decision` stop has been safely re-armed in the same run. The next native wake is scheduled for 2026-11-18 00:01 UTC; it is not yet verified.** This is a **bounded synthetic lab**, not a production/personal Miss Lea.
 
 ## Deployed components

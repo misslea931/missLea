@@ -1,5 +1,7 @@
 # LLM Router Lab — Fair Comparison Protocol (v1)
 
+> Research record. Procedures and permissions here apply only to this study. See the [running Demo](free-runtime.md).
+
 ## The question
 
 This lab now follows the [project-wide criteria-first evaluation policy](evaluation-policy.md): define the decision and its mandatory requirements, then select only tests that provide the necessary evidence. The original router benchmark started as exploratory research; [ADR-001](router-decision-record.md) explicitly labels its later formalized decision retrospective.

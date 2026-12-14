@@ -1,5 +1,7 @@
 # LLM Router Lab — synthetic selection protocol
 
+> Research record. Procedures and permissions here apply only to this study. See the [running Demo](../../../docs/free-runtime.md).
+
 ## Scope
 
 Select an existing, replaceable router that can direct Miss Lea to independent **free-tier** model APIs while using **OpenRouter only as a paid pool**. A route's price class is a **policy**, not a property inferred from a model name. OpenRouter `:free` endpoints are excluded from the intended free-provider pool. Never send experimental traffic to real paid endpoints.

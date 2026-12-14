@@ -1,5 +1,7 @@
 # Security Lab — sustainability, secrets, and trusted execution
 
+> Research record. Procedures and permissions here apply only to this study. See the [running Demo](../../docs/free-runtime.md).
+
 **First slice:** manually submit one harmless computation to Miss Lea's existing Cloudflare Worker with a dedicated **task secret**, entirely separate from the Cloudflare account API token. This is research, not the running TinyFund agent, not a general agent executor, and **not a secret manager**.
 
 ## Decision and acceptance (defined before live execution)

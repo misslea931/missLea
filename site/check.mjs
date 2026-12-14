@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {metadata,categories,statuses,nodes,edges} from "./data.mjs";
-import {readFileSync} from "node:fs";
+import {existsSync,readFileSync} from "node:fs";
 
 const ids=new Set(nodes.map(n=>n.id));
 const cats=new Set(categories.map(c=>c.id));
@@ -14,7 +14,9 @@ for(const n of nodes){
  assert.ok(cats.has(n.stage),n.id+" category");
  assert.ok(state.has(n.status),n.id+" status");
  assert.ok(["internal","external","hybrid","policy"].includes(n.owner),n.id+" owner");
- assert.ok(n.source.startsWith("https://github.com/"),n.id+" source");
+ const prefix="https://github.com/"+metadata.repo+"/blob/main/";
+ assert.ok(n.source.startsWith(prefix),n.id+" source");
+ assert.ok(existsSync(new URL("../"+n.source.slice(prefix.length).split("#")[0],import.meta.url)),n.id+" missing source");
 }
 for(const e of edges){
  assert.ok(ids.has(e.from)&&ids.has(e.to),JSON.stringify(e));
@@ -25,7 +27,10 @@ assert.equal(nodes.find(n=>n.id==="memory-manager").status,"verified");
 assert.equal(nodes.find(n=>n.id==="d1").status,"verified");
 assert.ok(edges.some(e=>e.from==="memory-manager"&&e.to==="d1"));
 assert.equal(nodes.find(n=>n.id==="agent-sdk").status,"verified");
-assert.equal(nodes.find(n=>n.id==="infisical-root").status,"verified");
+assert.equal(nodes.find(n=>n.id==="infisical-root").status,"lab");
+assert.ok(!edges.some(e=>e.from==="infisical-root"||/oidc/i.test(e.label)));
+assert.ok(edges.some(e=>e.from==="git-private"&&e.to==="admin-api"));
+assert.ok(nodes.every(n=>!n.source.includes("blondahouse/")));
 assert.equal(nodes.find(n=>n.id==="restore").status,"verified");
 const html=readFileSync(new URL("./index.html",import.meta.url),"utf8");
 const js=readFileSync(new URL("./app.mjs",import.meta.url),"utf8");

@@ -1,5 +1,7 @@
 # Miss Lea Operator Control Plane — V1
 
+> Research record. Procedures and permissions here apply only to this study. See the [running Demo](../../docs/free-runtime.md).
+
 The deployed [Trusted Operator V2](../../docs/operator-v2.md) supersedes this historical laboratory. Its private implementation is in misslea931/misslea-operator.
 
 **Status of this public package:** only synthetic adapter/tests are implemented here; it is **not** the deployed trusted runner. **Current separate private Operator:** `blondahouse/misslea-operator` has successfully used GitHub OIDC with Infisical and Cloudflare Operations credentials to provision D1 and deploy synthetic Cloudflare Workers. Its D1 provisioning job separately uses Root credentials without passing them to agent runtime. Current autonomous Core + D1 state is recorded in the [integration report](../cloudflare_agent/CORE_MEMORY_INTEGRATION.md). This public repository contains neither real secrets nor access to the private runner's operational state. Never add secrets to its Actions, issues, files, branches or chats.
