@@ -34,6 +34,7 @@ Credentials stay in the broker. You may write your own tools. No particular acti
 async function broker(env,command){
  const backend=env.TOOLS&&!["worker","backup"].includes(command.action)?env.TOOLS:env.BROKER;
  const response=await backend.fetch("https://broker.internal/",{method:"POST",body:JSON.stringify(command)});
+ if(!response.ok)return {error:"broker_http",status:response.status};
  return response.json();
 }
 // Diagnostic RPC is optional and cannot supply model inputs.
@@ -66,15 +67,19 @@ export async function execute(env,io,d){
  case "remember":{
    const id=crypto.randomUUID(),now=new Date().toISOString();
    if(typeof d.text!=="string"||!d.text)return {error:"content"};
-   await env.MEMORY_DB.prepare("INSERT INTO living_memory(id,kind,content,strength,confidence,significance,accessibility,stability,created_at,updated_at) VALUES(?,'experience',?,0.5,0.5,0.5,0.5,0.5,?,?)").bind(id,d.text,now,now).run();
+   const inserted=await env.MEMORY_DB.prepare("INSERT INTO living_memory(id,kind,content,strength,confidence,significance,accessibility,stability,created_at,updated_at) VALUES(?,'experience',?,0.5,0.5,0.5,0.5,0.5,?,?)").bind(id,d.text,now,now).run();
+   if(inserted.success===false||!(inserted.meta?.changes>0))return {error:"insert_unconfirmed"};
    return {id,revision:1};
  }
  case "revise":{
    if(typeof d.text!=="string"||!d.text)return {error:"content"};
    const r=await env.MEMORY_DB.prepare("UPDATE living_memory SET content=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?").bind(d.text,new Date().toISOString(),d.id,d.revision).run();
-   return r.meta.changes?{id:d.id,revision:d.revision+1}:{error:"conflict"};
+   return r.success!==false&&r.meta.changes>0?{id:d.id,revision:d.revision+1}:{error:"conflict"};
  }
- case "sql":return (await env.MEMORY_DB.prepare(d.sql).bind(...(d.args??[])).all()).results;
+ case "sql":{
+   const r=await env.MEMORY_DB.prepare(d.sql).bind(...(d.args??[])).all();
+   return r.success===false?{error:"sql_failed"}:r.results;
+ }
  case "fetch":{
    const url=new URL(d.url);
    if(url.protocol!=="https:"||url.username||url.password)return {error:"https_required"};
@@ -89,6 +94,160 @@ export async function execute(env,io,d){
  default:return broker(env,d);
  }
 }
+// Decision boundary. Validate the entire batch before performing any effects.
+const fields={
+ none:"",pause:"",listen:"",sleep:"minutes",history:"before limit",observe:"",inventory:"",
+ reply:"text chat_id",send:"text chat_id",remember:"text",revise:"text id revision",sql:"sql args",
+ telegram:"method body files",fetch:"url method body headers",patch:"find replacement",
+ runtime:"op fallbackMs retryMs mailMs",help:"op id text url session",
+ github:"path api method body accept format select asUser renew upload contentType text base64",worker:"op name path method body format select text base64 source version public modules bindings flags date migrations query contentType upload",
+ config:"op id value",session:"op",backup:"op id keys archive fileId",
+ browser:"op id tab url keepAlive selector text handle totp key",
+ gmail:"op path method body to subject text threadId files mimeFile message attachment part file format origin kind index handle cursor since",
+ storage:"op service path method name body data upload contentType bucket fileId cursor account format select etag text base64",
+ secret:"op id origin path method body field candidate",infisical:"op id name environment folder replace",
+ cloudflare:"path method body contentType upload query format select text base64",ackuna:"op",
+ api:"origin path method headers body text base64 handle header prefix capture profile format select contentType fields form",
+ model:"provider model input profile system context origin path method headers handle header prefix format select contentType"
+};
+const operations={
+ runtime:"status set",help:"request list status cancel",config:"list get set delete",session:"open verify rotate revoke",
+ worker:"account list source active versions compatible deploy restore remove visibility api",
+ browser:"list open go read tabs newTab click fill press save restore handoff status close forgetProfile githubIdentity",
+ gmail:"grant fileRead fileDelete proof parts attachment mime draft send changes insert import",
+ storage:"inspect grant api save list read delete",backup:"create list inspect restore delete export import",
+ secret:"list generate describe promote acquire rotate use revoke forget",infisical:"create update list describe restore delete",
+ ackuna:"start verify use"
+};
+const object=x=>x!==null&&typeof x==="object"&&!Array.isArray(x);
+const text=x=>typeof x==="string"&&x.trim().length>0;
+const int=Number.isSafeInteger;
+const delay=x=>int(x)&&x>=0&&Number.isFinite(new Date(Date.now()+x).getTime());
+const only=(x,keys)=>Object.keys(x).every(k=>keys.includes(k));
+function valid(d){
+ if(!object(d)||!text(d.action)||!Object.hasOwn(fields,d.action))return false;
+ const a=d.action;
+ if(!only(d,["action",...fields[a].split(" ").filter(Boolean)]))return false;
+ if(Object.hasOwn(operations,a)&&!(a==="gmail"&&d.op===undefined&&text(d.path))&&
+    !operations[a].split(" ").includes(d.op))return false;
+ for(const k of ["api","asUser","renew","replace","form","totp","public","upload"])if(k in d&&typeof d[k]!=="boolean")return false;
+ for(const k of ["method","path","id","name","url","handle","profile","origin"])if(k in d&&!text(d[k]))return false;
+ if("headers" in d&&!object(d.headers)||"files" in d&&!Array.isArray(d.files))return false;
+ if(["github","cloudflare","storage","worker","api"].includes(a)&&
+    ["body","text","base64","data"].filter(k=>k in d).length>1)return false;
+ switch(a){
+ case "reply":case "send":return text(d.text)&&(!("chat_id" in d)||int(d.chat_id)&&d.chat_id!==0||text(d.chat_id));
+ case "remember":return text(d.text);
+ case "revise":return text(d.id)&&text(d.text)&&int(d.revision)&&d.revision>0;
+ case "history":return ["limit","before"].every(k=>!(k in d)||int(d[k]));
+ case "sql":return text(d.sql)&&(!("args" in d)||Array.isArray(d.args));
+ case "sleep":return Number.isFinite(d.minutes)&&delay(d.minutes*60000);
+ case "telegram":return text(d.method)&&/^[a-z][a-z0-9]*$/i.test(d.method)&&(!("body" in d)||object(d.body));
+ case "fetch":return text(d.url)&&URL.canParse(d.url)&&new URL(d.url).protocol==="https:";
+ case "patch":return text(d.find)&&typeof d.replacement==="string";
+ case "help":return d.op==="request"?text(d.text):d.op==="list"||text(d.id);
+ case "runtime":{
+   const keys=["fallbackMs","retryMs","mailMs"].filter(k=>k in d);
+   return d.op==="status"?!keys.length:keys.length>0&&keys.every(k=>delay(d[k])||d[k]===null);
+ }
+ case "worker":return d.op==="deploy"?text(d.source):["restore","compatible"].includes(d.op)?text(d.version):
+   d.op==="visibility"?"public" in d:["account","api"].includes(d.op)?text(d.path):true;
+ case "model":return [!!(d.profile||d.origin||d.handle),["cloudflare","gemini"].includes(d.provider)].filter(Boolean).length===1;
+ case "config":return (d.op==="list"||text(d.id))&&("value" in d)===(d.op==="set");
+ case "backup":return (d.op==="list"||text(d.id))&&(d.op!=="import"||text(d.archive))&&
+   (!("keys" in d)||Array.isArray(d.keys)&&d.keys.every(text));
+ case "secret":return (d.op==="list"||text(d.id))&&(d.op!=="generate"||text(d.origin))&&
+   (d.op!=="promote"||text(d.candidate))&&(d.op!=="acquire"||text(d.field))&&
+   (!["acquire","use","revoke"].includes(d.op)||text(d.path));
+ case "infisical":return d.op==="list"||text(d.name);
+ case "browser":return (d.op==="list"||text(d.id))&&(d.op!=="go"||text(d.url))&&
+   (!["click","fill"].includes(d.op)||text(d.selector))&&(d.op!=="press"||text(d.key))&&
+   (d.op!=="fill"||text(d.handle)!==(typeof d.text==="string"));
+ case "storage":return ["drive","b2"].includes(d.service)&&(d.op!=="save"||"data" in d)&&
+   (d.op!=="api"||text(d.path))&&(d.op!=="delete"||text(d.fileId))&&
+   (d.service==="b2"||!["read","delete","list"].includes(d.op));
+ case "api":return !!(d.profile||d.origin||d.handle)&&["body","text","base64"].filter(k=>k in d).length<=1;
+ case "github":case "cloudflare":return text(d.path);
+ case "gmail":
+   if(!d.op)return true;
+   if("path" in d||"method" in d||"body" in d)return false;
+   if(["import","insert"].includes(d.op))return text(d.mimeFile);
+   if(["send","draft"].includes(d.op))return text(d.mimeFile)?
+     !["text","to","subject","files"].some(k=>k in d):text(d.to)&&(!("subject" in d)||typeof d.subject==="string")&&typeof d.text==="string";
+   if(["parts","mime","attachment","proof"].includes(d.op))return text(d.message);
+   return !["fileRead","fileDelete"].includes(d.op)||text(d.file);
+ default:return true;
+ }
+}
+// JSON.parse alone discards earlier keys. Scan valid JSON tokens before dispatch.
+function duplicates(raw){
+ const stack=[];
+ for(const m of raw.matchAll(/"(?:\\.|[^"\\])*"\s*:?|[{}]/g)){
+   const t=m[0];
+   if(t==="{")stack.push(new Set());
+   else if(t==="}")stack.pop();
+   else if(t.endsWith(":")){
+     const key=JSON.parse(t.slice(0,-1)),keys=stack.at(-1);
+     if(keys.has(key))return true;
+     keys.add(key);
+   }
+ }
+ return false;
+}
+export function decode(raw){
+ let parsed=raw;
+ if(typeof raw==="string"){
+   try{parsed=JSON.parse(raw);if(duplicates(raw))return {reason:"duplicate_key"};}
+   catch{return {reason:"json"};}
+ }
+ if(!object(parsed))return {reason:"shape"};
+ const {again,afterMs,...command}=parsed;
+ if("again" in parsed&&typeof again!=="boolean"||"afterMs" in parsed&&!delay(afterMs))return {reason:"control"};
+ const keys=Object.keys(command);
+ let actions=[],dispatch="empty";
+ if("actions" in command){
+   if(keys.length!==1||!Array.isArray(command.actions))return {reason:"mixed_or_invalid_actions"};
+   actions=command.actions;dispatch="array";
+ }else if("action" in command){
+   actions=[command];dispatch="single";
+ }else if(keys.length){
+   const [key]=keys;
+   if(keys.length!==1||!["reply","send","remember"].includes(key)||!text(command[key]))return {reason:"unrecognized"};
+   actions=[{action:key,text:command[key]}];dispatch="shorthand";
+ }
+ if(!actions.every(valid))return {reason:"invalid_action"};
+ const control=actions.filter(d=>["pause","listen","sleep"].includes(d.action));
+ if(control.length+(afterMs!==undefined?1:0)>1||actions.length>1&&actions.some(d=>d.action==="none"))return {reason:"conflict"};
+ return {parsed,dispatch,plan:{actions,afterMs,again}};
+}
+function failed(r){
+ return r?.error||r?.ok===false||r?.success===false||r?.uncertain===true||r?.accepted===false||
+   r?.notified===false||r?.stored===false||r?.removed===false||r?.closed===false||
+   typeof r?.status==="number"&&(r.status<200||r.status>=300);
+}
+export function success(d,r){
+ if(r==null||failed(r))return false;
+ switch(d.action){
+ case "reply":case "send":case "telegram":return r.ok===true;
+ case "remember":case "revise":return text(r.id)&&int(r.revision);
+ case "sql":case "history":return Array.isArray(r);
+ case "fetch":return typeof r.status==="number";
+ case "model":return d.model==="list"?!!r.data:!!r.raw;
+ case "observe":case "runtime":case "help":return typeof r==="object";
+ default:{
+   if(!Object.hasOwn(r,"value"))return false;
+   if(d.action==="config"&&d.op==="get")return true;
+   const v=r.value;
+   if(v==null||v===false||failed(v))return false;
+   if(["github","api","cloudflare"].includes(d.action)&&typeof v.status!=="number")return false;
+   if(d.action==="worker"&&d.op==="visibility")return v.public===d.public;
+   if(d.action==="patch"||d.action==="worker"&&d.op==="deploy")return v.status==="published";
+   if(d.action==="infisical"&&d.op==="restore"&&v.found===false)return false;
+   if(d.action==="ackuna")return (!v.request||v.request===202)&&!v.verify&&(!v.saved||v.authorized===200&&v.reopened===200);
+   return true;
+ }
+ }
+}
 export async function think(env,io,job){
  const stats={recalls:0,changes:0,programs:0,connected:0,disconnected:0,resources:0,customCalls:0,customTokens:0,customUsage:0};
  function custom(d,r){
@@ -97,9 +256,10 @@ export async function think(env,io,job){
    const n=r?.data?.usage?.total_tokens??r?.data?.usageMetadata?.totalTokenCount;
    if(Number.isSafeInteger(n)&&n>=0){stats.customUsage++;stats.customTokens+=n;}
  }
+ let failures=0,partial=false;
  let memories=[];
  try{memories=(await env.MEMORY_DB.prepare("SELECT id,revision,content,kind FROM living_memory ORDER BY seq DESC").all()).results;}
- catch(e){await mark(io,"memory_error",fault(e));}
+ catch(e){failures++;await mark(io,"memory_error",fault(e));}
  if(memories.length)stats.recalls++;
  let history=await io.history();
  let privateResults=!!job.messages?.some(m=>m.kind==="gmail");
@@ -108,10 +268,12 @@ export async function think(env,io,job){
  const exhausted=new Set();
  const readRoutes=async()=>{
    let list;
-   try{list=(await broker(env,{action:"config",op:"get",id:"models"})).value;}catch(e){await mark(io,"routes_error",fault(e));}
+   try{const cfg=await broker(env,{action:"config",op:"get",id:"models"});if(cfg.error)throw Error();list=cfg.value;}catch(e){failures++;await mark(io,"routes_error",fault(e));}
    return Array.isArray(list)?list:[{provider:"cloudflare"},{provider:"gemini"}];
  };
  routes=await readRoutes();
+ const finish=code=>({code:partial||acted&&(failures||code==="unrecognized"||code==="routes_unavailable")?"partial_failure":
+   failures?"execution_error":code,route,afterMs,listen,pause,writes,stats,failures});
  let iteration=0;
  for(;;){
    iteration++;
@@ -127,17 +289,17 @@ export async function think(env,io,job){
      let result;
      try{result=await model(env,io,candidate,instruction,context);custom(candidate,result);}catch(e){custom(candidate);await mark(io,"reject",{...ref,reason:"exception",...fault(e)});continue;}
      if([401,403,429].includes(result?.status)){exhausted.add(key);await mark(io,"reject",{...ref,reason:"exhausted",status:result.status});continue;}
-     if(!result.raw){await mark(io,"reject",{...ref,reason:"empty",status:result.status});continue;}
-     try{
-       const parsed=typeof result.raw==='string'?JSON.parse(result.raw):result.raw;
-       if(parsed&&typeof parsed==="object"&&!Array.isArray(parsed)&&(!("actions" in parsed)||Array.isArray(parsed.actions))){
-         plan=parsed;route=candidate.profile?"custom":candidate.provider;
-         await mark(io,"accepted",{...ref,route,plan,dispatch:plan.actions!=null?"array":plan.action?"single":"empty",
-           ignored:Object.keys(plan).filter(k=>!["actions","afterMs","again"].includes(k)&&(!plan.action||plan.actions!=null))});
-         break;
-       }
-       await mark(io,"reject",{...ref,reason:"shape",parsed});
-     }catch(e){await mark(io,"reject",{...ref,reason:"json",...fault(e)});}
+     if(result.raw==null||typeof result.status==="number"&&(result.status<200||result.status>=300)){await mark(io,"reject",{...ref,reason:"empty",status:result.status});continue;}
+     const decision=decode(result.raw);
+     route=candidate.profile?"custom":candidate.provider;
+     if(!decision.plan){
+       await mark(io,"reject",{...ref,reason:decision.reason});
+       await mark(io,"stop",{iteration,reason:"unrecognized"});
+       return finish("unrecognized");
+     }
+     plan=decision.plan;
+     await mark(io,"accepted",{...ref,route,plan:decision.parsed,dispatch:decision.dispatch,ignored:[]});
+     break;
    }
    if(!plan){
      if((memories.length||history.length)&&routes.some(c=>!exhausted.has(JSON.stringify(c)))){
@@ -147,11 +309,11 @@ export async function think(env,io,job){
        continue;
      }
      await mark(io,"stop",{iteration,reason:"routes_unavailable"});
-     return {code:"routes_unavailable",afterMs,listen,pause,writes,stats};
+     return finish("routes_unavailable");
    }
    results=[];
    let index=0;
-   for(const d of plan.actions??(plan.action?[plan]:[])){
+   for(const d of plan.actions){
      const step={iteration,index:index++};
      if(!d||d.action==="none"){await mark(io,"ignored",{...step,entry:d});continue;}
      await mark(io,"tool_call",{...step,entry:d});
@@ -159,10 +321,15 @@ export async function think(env,io,job){
      if(d.action==="pause"){pause=true;await mark(io,"control",{...step,pause,listen,afterMs});continue;}
      if(d.action==="listen"){listen=true;await mark(io,"control",{...step,pause,listen,afterMs});continue;}
      if(d.action==="sleep"){listen=false;afterMs=d.minutes*60000;await mark(io,"control",{...step,pause,listen,afterMs});continue;}
-     acted=true;
      try{
        if(d.action==="gmail"||d.action==="browser"||d.service==="drive")privateResults=true;
        const result=await execute(env,io,d);
+       const ok=success(d,result);
+       if(ok)acted=true;
+       else{
+         failures++;
+         if(result?.sent>0||result?.notified===false)partial=true;
+       }
        if(d.action==="model")custom(d,result);
        if(d.action==="sql"&&/^\s*select\b[\s\S]*\bliving_memory\b/i.test(d.sql)&&result?.length)stats.recalls++;
        if(d.action==="worker"||d.action==="patch"){
@@ -177,10 +344,11 @@ export async function think(env,io,job){
        if(d.action==="secret"&&result?.value?.status==="stored"&&d.op==="acquire")stats.connected++;
        if(d.action==="secret"&&result?.value?.status==="forgotten_locally")stats.disconnected++;
        if(d.action==="config"&&d.id==="models")routes=await readRoutes();
-       if(["remember","revise"].includes(d.action)&&result?.id)writes++;
+       if(ok&&["remember","revise"].includes(d.action)&&result?.id)writes++;
        results.push({action:d.action,result});
-       await mark(io,"tool_result",{...step,receipt:{action:d.action,result}});
+       await mark(io,"tool_result",{...step,ok,receipt:{action:d.action,result}});
      }catch(e){
+       failures++;
        results.push({action:d.action,error:"unconfirmed"});
        await mark(io,"tool_error",{...step,...fault(e),error:"unconfirmed"});
      }
@@ -189,7 +357,7 @@ export async function think(env,io,job){
    await mark(io,plan.again===true?"repeat":"stop",{iteration,reason:plan.again===true?"again":"plan_complete",afterMs,listen,pause,acted,writes});
    if(plan.again!==true)break;
  }
- return {code:pause?"agent_pause":acted?"acted":afterMs!=null?"self_scheduled":"no_action",route,afterMs,listen,pause,writes,stats};
+ return finish(pause?"agent_pause":acted?"acted":listen?"listening":afterMs!=null?"self_scheduled":"no_action");
 }
 export function routeEvent(e,policy){
  const u=e.update??{};

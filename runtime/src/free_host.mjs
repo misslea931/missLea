@@ -5,7 +5,7 @@ import {DurableObject,RpcTarget,WorkerEntrypoint} from "cloudflare:workers";
 
 const instance="first-goal-free-v1",key="demo-v1-state";
 const idle=7200000;
-const executionCode=r=>["no_action","acted","self_scheduled","agent_pause","routes_unavailable"].includes(r?.code)?r.code:"wake_failed";
+const executionCode=r=>["no_action","acted","unrecognized","execution_error","partial_failure","listening","self_scheduled","agent_pause","routes_unavailable"].includes(r?.code)?r.code:"wake_failed";
 const json=(v,status=200)=>Response.json(v,{status,headers:{"cache-control":"no-store"}});
 function matches(a,b){
  if(!a||!b||a.length!==b.length)return false;
