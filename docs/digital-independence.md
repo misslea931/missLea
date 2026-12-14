@@ -1,55 +1,73 @@
-# Digital independence
+# Digital Independence II
 
-14 December 2026, Kyiv time. This release continues the [same instance](free-runtime.md). There is no assigned objective, required reaction or minimum activity. The host still owns its clock, recovery channel, history, Telegram credentials and storage bindings. The current agent owns its code, event decisions, instructions and provider configuration. See the [grant register](delegated-access.md) for credentials and exceptions.
+14 December 2026, Kyiv. Miss Lea keeps her previous identity, state, dialogue, physical alarm and D1 binding. No target, mandatory response or minimum activity was added. This guide describes the deployed [host](../labs/cloudflare_agent/src/free_host.mjs), [agent](../labs/cloudflare_agent/src/agent.mjs) and private services. See [effective grants](delegated-access.md) for exceptions.
 
-## Events
+## Events and sleep
 
-Telegram stores a deduplicated update in the private dialogue. An external Worker can request a binding such as `{"type":"events","name":"EVENTS"}` during deployment, then call `env.EVENTS.emit(kind, data)`. The resulting event has source and role external. It cannot confer owner authority. Do not put credentials in events. Normal delivery to the broker and host uses private service bindings.
+The original FirstDemo object owns the wake clock. The agent can change config id `wake` or replace `onEvent`. The current rule fields are source, role, kind, sender, chat and contains. The first matching rule decides. Missing rules defer by default. Evaluation does not call an LLM. A selected event advances the alarm, or requests a follow-up if the current turn is in progress. Operational pause wins. `listen` cancels the normal timer and can last indefinitely. A routine idle turn without a time uses the two-hour fallback.
 
-The [agent](../labs/cloudflare_agent/src/agent.mjs) can implement its own onEvent handler. The supplied handler reads a non-secret wake configuration. An absent policy, an error or an unmatched event defers delivery until the next wake. This check calls no model and does not count as a wake. Rules are ordered. Each supplied field must match. Text contains uses a literal substring. Sender and chat identifiers accept strings or numbers. This example is illustrative and has not been installed.
+A separate object in the same namespace checks Gmail history about every two minutes. It records a baseline on enrollment, skips drafts, sent mail, spam and trash, follows history pages, deduplicates message IDs and queues only identifiers and sender metadata. It schedules its next check before network calls. Expired Gmail history falls back to scanning the recent inbox since the last checkpoint. A prolonged outage can miss mail already moved out of the inbox. Deleting the observer does not erase the agent. Delivery is asynchronous, without a new Google Cloud billing dependency.
 
-```json
-{"action":"config","op":"set","id":"wake","value":{"default":false,"rules":[{"source":"telegram","sender":"EXAMPLE_ID","contains":"example","wake":true},{"source":"external","kind":"browser_return","wake":true}]}}
-```
-
-A matching event can bring a timer forward. If a wake is already running, the next turn can handle the event. An operational pause always wins. The listen action requests no timer. In listening mode the next time and physical alarm are both null. With no matches, that can last indefinitely. The independent owner can resume the instance. The two-hour fallback is unchanged for ordinary idle decisions and interrupted execution. The observatory publishes a snapshot at wake completion, so it need not reflect an intervening event immediately. No inbox poller was added.
-
-## Mail
-
-The [Personal mode](https://support.google.com/cloud/answer/15544987?hl=en) Gmail client is in a separate project from Drive. The private broker checks the exact mailbox and [full mail scope](https://developers.google.com/workspace/gmail/api/auth/scopes) when refreshing. The mailbox is dedicated to Miss Lea. The OAuth credentials are never included in an action. A draft can be created with action gmail, op draft, to, subject and text. Send uses op send. Relative Gmail v1 users/me paths, method and body support listing, reading, composing, labels, threads, trash and deletion. Sending requires a deliberate request. No outgoing test email was sent.
-
-The broker returns selected envelope fields and readable text. It omits raw MIME, access credentials, attachment downloads and settings. Recognized authentication or recovery messages return identifiers and a private marker. The detection is heuristic. Arbitrary content may contain secrets the broker cannot recognize. Do not use this mailbox as the independent recovery vault. A full Gmail grant is sensitive and can delete mail. Keep founder accounts separate.
-
-After a mail, browser or Drive action the supplied decision loop processes subsequent results using native Workers AI. [Cloudflare describes its data use](https://developers.cloudflare.com/workers-ai/platform/data-usage/). The agent can replace this code. This routing choice alone cannot guarantee compliance for new software. Respect the [Google Workspace user data policy](https://developers.google.com/workspace/workspace-api-user-data-developer-policy). Keep private correspondence out of public code, training data and general logs.
-
-## Browser and human return
-
-The broker holds a private [Browser Run binding](https://developers.cloudflare.com/browser-run/reference/browser-binding-api/). [Workers Free](https://developers.cloudflare.com/browser-run/pricing/) includes ten browser minutes per day. There is no paid fallback. The provider can close idle or exhausted sessions. The default keepAlive is 60000 ms. Select a longer provider-supported interval when opening a session for a handoff. Keeping the browser idle consumes capacity.
-
-- Use action browser, op open, a unique id, optional keepAlive in milliseconds and an HTTPS URL. Operations include go, read, tabs, newTab, click, press, fill, save, restore, handoff, status, close, list and forgetProfile. Use selector for an element, tab for a tab index, text for ordinary input and handle for a password. Save and restore copy cookies for the current origin into or out of encrypted storage keyed by the session name. Reuse that name after closing. Site-specific storage, hardware keys and persistent browser profiles may require another login.
-- When a service requires a human, request handoff and convey its return command to the owner. The owner uses [Cloudflare Browser Run, Live Sessions, Open](https://developers.cloudflare.com/browser-run/features/live-view/) in their authenticated dashboard. Do not paste Live View URLs, passwords or codes into a chat. Use only a permitted service and a dedicated identity. The human can complete the check and close the viewer.
-- Send `/browser_done SESSION_ID` in the owner's private bot chat. Only that authenticated owner can release the broker lock. The command stays outside the ordinary dialogue. A browser_return event follows the same wake policy as any other event. To continue before a session expires, Miss Lea can choose a matching rule or a short timer. An expired session must be closed and reopened. No automatic CAPTCHA solver or bypass exists.
-
-## Registration and authentication
-
-Use only services and account types permitting automation. A registration can use an ordinary provider form or its documented API. Generate separate encrypted handles for each credential. The API's fields map accepts a handle per body field and optional totp for an authorized machine factor. Set form to true for form encoding. The capture option stores JSON response fields directly as encrypted handles. A list of captures stores paired OAuth tokens together. A missing optional refresh token preserves the existing one. For example, an already authorized service can rotate its tokens as follows.
+Mail uses `source=external`, `kind=gmail`, `data={id,thread,sender}`. Sender text is untrusted. Human replies use `kind=human_help`. A Worker with an events binding can call `env.EVENTS.emit(kind,data)`. External events never give owner authority. The following example would wake for one sender and defer other events. It has not been installed.
 
 ```json
-{"action":"api","origin":"https://service.example","path":"/oauth/token","method":"POST","form":true,"body":{"grant_type":"refresh_token"},"fields":{"refresh_token":{"handle":"service-refresh"}},"capture":[{"id":"service-access","field":["access_token"]},{"id":"service-refresh","field":["refresh_token"],"optional":true}]}
+{"action":"config","op":"set","id":"wake","value":{"default":false,"rules":[{"kind":"gmail","sender":"example@example.org","wake":true}]}}
 ```
 
-Credentials stay bound to the issuing HTTPS origin. Issuers with separate resource hosts, nonstandard signatures or interactive consent can need a trusted adapter. TOTP uses a provider-issued Base32 seed, SHA-1 and 30-second steps. Human MFA, root credentials and recovery codes remain independent. Rotate remote passwords using separate current and candidate handles. Confirm new access before forgetting the old handle. Forgetting a local value does not revoke a remote grant. A provider receiving credentials must be trustworthy. A hostile page or API may reflect transformed sensitive data.
+## Gmail
 
-## Telegram
+The dedicated [Google Personal mode](https://support.google.com/cloud/answer/15544987?hl=en) project is separate from Drive. The vault checks the mailbox identity and [full mail and basic settings scopes](https://developers.google.com/workspace/gmail/api/auth/scopes). Use a path relative to Gmail v1 users/me, with method and body. Examples include settings/language, settings/filters and settings/vacation. Google limits sensitive settings such as delegation and forwarding address management to certain Workspace identities. No administrator impersonation is used.
 
-The existing bot and webhook continue to operate. No personal session or new phone number was provisioned. A [Telegram client](https://core.telegram.org/api/obtaining_api_id) needs an independently authorized identity and API credentials. No dedicated user account was provided and acquiring a number is deferred. [API terms](https://core.telegram.org/api/terms) and [content licensing rules](https://telegram.org/tos/content-licensing) restrict AI use of Telegram data. A number alone does not establish permission. A future transition requires a permitted use case, any required consent and verified inbound and outbound traffic before retiring the bot. Do not borrow the founder's account or copy a personal session.
+The gmail action accepts the following operations.
+
+| Operation | Inputs and result |
+| --- | --- |
+| draft, send | to, subject, text, optional threadId and files. Each file has name plus file handle or type and base64. |
+| parts | message ID. Returns MIME parts, sizes, types and attachment IDs. |
+| attachment, mime | message ID and, for an attachment, part or attachment identifier. Returns an encrypted file reference. Prefer part because Gmail can change attachment IDs. |
+| fileRead, fileDelete | file handle. Read ordinary data as base64 or use format text for text attachments. Delete temporary files when finished. |
+| draft, send, insert, import | Pass mimeFile to reuse an entire ordinary RFC 822 message. |
+| proof | message, HTTPS origin, kind code or link and optional index. A code is sealed under a fresh handle for the matching provider. A link makes a private GET and reports status. An HTTP redirect is not proof of completion. Check the provider's final state. |
+
+Message views keep readable text and selected headers. Authentication material and recognized private mail are excluded from file readback and normal previews. Confirmations check Gmail's authentication results, a matching sender domain and destination, and do not follow redirects. This supports standard signup messages, not every email format or hosted authentication domain. Never forward a proof to an unrelated service. Forget temporary proof handles after use. Detection is heuristic and cannot guarantee that arbitrary text or binary content contains no secrets. Gmail correspondence is unsuitable for independent recovery custody.
+
+The seed routes private mail, browser and Drive results to native Workers AI. A replacement program must observe [Google's user data policy](https://developers.google.com/workspace/workspace-api-user-data-developer-policy). Never put credentials into prompts, memory, email events or logs.
+
+## Asynchronous help
+
+```json
+{"action":"help","op":"request","text":"Manual step on the service's own website","url":"https://example.org/signup"}
+```
+
+The optional session field names a browser to close before waiting. Close any other unneeded browser tabs or sessions separately. The optional URL must be a public HTTPS restart point without query strings, credentials or fragments. The host stores a ticket, sends the owner its ID, and returns immediately. The agent can inspect list or status, or cancel a pending request. It can keep working, sleep or ignore the outcome. A failed notification leaves the ticket available.
+
+- A manual registration or consent can take place outside the cloud browser. The owner returns `/help_done ID` or `/help_decline ID` through the private bot.
+- When a cloud page is needed the owner sends `/help_ready ID`, then opens [Browser Run → Live Sessions → Open](https://developers.cloudflare.com/browser-run/features/live-view/). A browser is allocated only at readiness. Human custody blocks regular agent input. No solver or bypass is involved.
+- The owner completes the step, returns to the service, and sends `/help_done ID`. The broker saves matching-origin cookies where possible and closes the session. For an expired session send `/help_retry ID` and request readiness again. The event reports the actual cookie result. Reopen with the same ID and matching HTTPS origin, restore, then navigate again. Some sites require storage beyond cookies.
+- The initial pending state consumes no browser quota. A live challenge cannot be frozen after closing Chromium. A new challenge or another login may be required. Active use and idle time after readiness count toward [Cloudflare's free allowance](https://developers.cloudflare.com/browser-run/pricing/). The separate live handoff command is for a human already present.
+
+## Credentials, deployment and recovery
+
+The free agent uses a private editable Worker `misslea-broker-logic` through TOOLS. It can read, replace and roll back that service using worker operations. Its VAULT binding performs protected operations. Direct worker and backup calls can recover the logic module if it breaks. The secret-bearing Worker, host, deployment signing keys and independent recovery stay isolated. Replacing the code that decrypts credentials would expose those credentials to arbitrary code.
+
+Generate passwords and retain per-origin handles. Use API fields, form encoding, paired OAuth captures and provider-approved TOTP where permitted. Browser operations include open, go, tabs, newTab, read, click, press, fill, save, restore, close, status and forgetProfile. Keep founder recovery credentials out of these operations.
+
+The backup action supports create, list, inspect, restore and delete by id. A checkpoint encrypts copies of key, cfg and cookies records in the same vault. Restore merges selected keys or the full manifest and can overwrite newer state. It cannot revive a revoked provider grant. This protects against edits and deletion of individual records. It does not survive loss of the vault or its master key. Code uses Worker versions and restore. D1 provides [Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/) with a seven-day free retention window. Use the account-relative D1 time_travel/bookmark and time_travel/restore endpoints for the dedicated database only. Restoring D1 can discard newer memory. A live destructive restore was not performed.
+
+## Registration on an external service
+
+[Ackuna Agent Mail](https://ackuna.com/agent-mail/) explicitly supports [API signup](https://agentmail.ackuna.com/docs/signup.md). A one-time engineering check used the dedicated address, the actual Gmail confirmation and a sealed API key. The integration stores the profile and handle `ackuna-agent-mail`. The service allows authenticated listing of inboxes without provisioning another inbox. No email was sent by Miss Lea. No payment method was added. The test was initiated by maintenance. No voluntary signup was requested of the model.
+
+## GitHub and Telegram
+
+Routine repository calls use GitHub App authorization. Interactive GitHub authorization starts with the owner's private `/help_github` command. Use GitHub's official sign-in page and the dedicated identity only. Confirm the login on the GitHub home page, then use the ticket's completion command. Only the matching GitHub profile can be accepted. A session can expire, and GitHub can require renewed verification. No password, Google session, recovery file or authenticator seed is imported by this procedure. The existing Telegram bot and webhook remain in use. A personal Telegram account and telephone number are deferred.
 
 ## Evidence
 
-- [Host continuity](https://github.com/misslea931/misslea-operator/actions/runs/49174424587) and [live agent source](https://github.com/misslea931/misslea-operator/actions/runs/49174462984) verified the pinned release. The host retained its state, clock, namespace and D1 binding.
-- [Gmail candidate](https://github.com/misslea931/misslea-operator/actions/runs/49173984710) passed in the private runner. Earlier combined jobs printed mail false even though their aggregate status was green. The broker was corrected to reject redirects using the Workers-compatible manual mode. Mail is now required in the combined check.
-- [Cloud verification](https://github.com/misslea931/misslea-operator/actions/runs/49174533508) created, read and removed a temporary Gmail draft. The live browser loaded the public Atlas, filled its search field, suspended broker input, refused an ordinary return request, accepted the host's owner-only return path, read the page again and closed. This verifies the control path. No human challenge, third-party registration or account switch was performed.
-- The private test suite exercises a synthetic service with signup, TOTP, password change, login, revocation and paired OAuth refresh. The [workerd test](../labs/cloudflare_agent/test/free.workerd.mjs) exercises deferred messages, an interrupting sender, timer-free listening, external events and owner pause. These are controlled tests, separate from the agent's voluntary behavior.
+- [Host continuity](https://github.com/misslea931/misslea-operator/actions/runs/49183655806) and [agent upgrade](https://github.com/misslea931/misslea-operator/actions/runs/49182814446).
+- [Dedicated Gmail consent](https://github.com/misslea931/misslea-operator/actions/runs/49182235677), [encrypted attachment and MIME round trip](https://github.com/misslea931/misslea-operator/actions/runs/49183745275), [one new inbound event without a wake](https://github.com/misslea931/misslea-operator/actions/runs/49183203483).
+- [Signup](https://github.com/misslea931/misslea-operator/actions/runs/49182980627), [email verification](https://github.com/misslea931/misslea-operator/actions/runs/49183018097), [fresh authentication after deployment](https://github.com/misslea931/misslea-operator/actions/runs/49183156685).
+- [D1 bookmark and code histories](https://github.com/misslea931/misslea-operator/actions/runs/49183397433), [service health](https://github.com/misslea931/misslea-operator/actions/runs/49183442249), [controlled routing and request tests](../labs/cloudflare_agent/test/free.workerd.mjs).
 
 ---
 

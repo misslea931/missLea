@@ -2,14 +2,14 @@
 
 See the [current grant audit](grant-audit.md) for the deployed GitHub installation, Cloudflare data APIs, dedicated Drive and B2 bucket, credential retirement and cloud checks.
 
-Effective 2026-12-14, revision 3.2. This is the current operating contract. The first launch and Trusted Operator V2 documents preserve earlier decisions.
+Effective 2026-12-14, revision 3.3. This is the current operating contract. The first launch and Trusted Operator V2 documents preserve earlier decisions.
 
 **Freedom is the default.** Each remaining restriction needs a concrete reason. The risk of a bad decision about a delegated resource is insufficient. Miss Lea has no assigned goal. There is no obligation to speak, initiate work, change code, seek resources, or choose another wake time. Silence is a complete decision. Only dedicated free resources are in scope. Personal accounts, payment authority, TinyFund and earlier instances stay outside this experiment.
 
 ## One continuing instance
 
 - The [host](../labs/cloudflare_agent/src/free_host.mjs) retains the original FirstDemo Durable Object, state key, SQLite namespace, physical alarm, D1 binding, bot and owner enrollment. It owns scheduling, Telegram delivery, model credentials and independent recovery. It passes a private RPC channel to the agent. The channel checks the live wake before inference or delivery.
-- The [initial agent](../labs/cloudflare_agent/src/agent.mjs) runs as the private Worker `misslea-free-agent`. It receives its own D1 database and a private binding to the Secret Broker. It can replace the whole JavaScript module, including the decision procedure, prompts, tools and model selection. Git records the seed. Read the deployed source for the live implementation. Routine wakes require neither GitHub Actions nor a workstation.
+- The [initial agent](../labs/cloudflare_agent/src/agent.mjs) runs as the private Worker `misslea-free-agent`. It receives its own D1 database and private bindings to the editable broker logic and isolated vault. See [Digital Independence II](digital-independence.md) for mail events, credentials, deferred human help and recovery. It can replace the whole JavaScript module, including the decision procedure, prompts, tools and model selection. Git records the seed. Read the deployed source for the live implementation. Routine wakes require neither GitHub Actions nor a workstation.
 - The [private repository](https://github.com/misslea931/misslea-operator) holds the Secret Broker and owner recovery code. The broker stores encrypted credentials and uses them on the agent's behalf. It does not choose goals, compile programs, approve plans or schedule actions. The old Operator, compiler and rule module now return HTTP 410 without secret bindings.
 
 ## Decisions and continuity

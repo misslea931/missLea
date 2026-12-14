@@ -170,7 +170,7 @@ export const nodes=[
     "owner": "external",
     "status": "verified",
     "subtitle": "Dedicated Gmail OAuth",
-    "detail": "A separate Personal mode grant connects the mailbox. The live broker created, read and deleted a draft. No email was sent during the test.",
+    "detail": "Gmail has mail and basic settings access. An independent observer queues new events. Cloud tests covered attachments, MIME and a real signup confirmation.",
     "tags": [
       "Consent",
       "Identity"
@@ -185,7 +185,7 @@ export const nodes=[
     "owner": "hybrid",
     "status": "verified",
     "subtitle": "Private Chromium and human handoff",
-    "detail": "Miss Lea can navigate, interact with forms and save encrypted origin cookies. The owner can take control in Live Sessions. The broker suspends browser input until owner release.",
+    "detail": "A pending help request uses no browser time. The owner can start a session when ready. Live Sessions allows manual input. Closing a session can require a new challenge.",
     "tags": ["Browser Run","Live View","Session"],
     "source": "https://github.com/misslea931/missLea/blob/main/docs/digital-independence.md"
   },
@@ -212,7 +212,7 @@ export const nodes=[
     "owner": "internal",
     "status": "verified",
     "subtitle": "Isolated credential use",
-    "detail": "The vault applies dedicated grants and supports custom HTTPS profiles. Records are editable by the agent. Signing keys remain separate.",
+    "detail": "Miss Lea can deploy broker logic and recover encrypted records. The vault keeps credentials and signing keys isolated. The live test restored a temporary key.",
     "tags": [
       "GitHub App",
       "OAuth",
