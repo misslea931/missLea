@@ -76,4 +76,4 @@ Redacting Living Memory does not by itself erase independently retained document
 
 This concept is the **primary design direction**, not a requirement to build every feature before launch. Begin with a low-cost Cloudflare-native baseline, compare ready-made alternatives against it, and add features only when measured benefits justify model, maintenance and infrastructure cost. Preserve a stable memory API and portable record format so later indexes, engines and replicas do not require an agent-runtime redesign.
 
-See [Cloudflare-first implementation roadmap](memory-cloudflare-roadmap.md), [Memory Lab](../labs/memory/README.md) and [Architecture principles](architecture-principles.md).
+See [Cloudflare-first implementation roadmap](memory-cloudflare-roadmap.md), [current schema](../runtime/migrations/0001_living_memory.sql) and [Architecture principles](architecture-principles.md).

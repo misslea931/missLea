@@ -9,7 +9,7 @@ Miss Lea runs in a dedicated Cloudflare account. The same agent can act, remain 
 | Question | Reference |
 | --- | --- |
 | What is the experiment? | [Principles](docs/architecture-principles.md) and [launch intent](docs/first-demo-launch.md) |
-| What executes each wake? | [Host](labs/cloudflare_agent/src/free_host.mjs), [replaceable agent seed](labs/cloudflare_agent/src/agent.mjs) and [workerd tests](labs/cloudflare_agent/test/free.workerd.mjs) |
+| What executes each wake? | [Host](runtime/src/free_host.mjs), [replaceable agent seed](runtime/src/agent.mjs) and [workerd tests](runtime/test/free.workerd.mjs) |
 | How can it manage its resources? | [Digital Independence III](docs/digital-independence.md), [delegated operations](docs/delegated-access.md) and [account audit](docs/grant-audit.md) |
 | What survives a failure? | [Recovery procedures](docs/first-demo-runbook.md) and the [private deployment repository](https://github.com/misslea931/misslea-operator) |
 | Which results are historical? | [Documentation index](docs/index.md) and [research archive](https://github.com/misslea931/missLea/tree/2e83e62f4444b10b2df64281847191f3b511fc49/labs) |

@@ -1,0 +1,7 @@
+{
+  "name": "misslea-runtime",
+  "private": true,
+  "type": "module",
+  "scripts": {"test": "node --test test/free.workerd.mjs"},
+  "devDependencies": {"wrangler": "4.162.0"}
+}

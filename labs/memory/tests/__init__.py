@@ -1,1 +1,0 @@
-"""Memory lab regression tests."""

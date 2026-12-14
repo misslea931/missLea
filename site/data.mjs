@@ -1,5 +1,5 @@
 export const metadata={
-  "version": "4.0",
+  "version": "4.1",
   "asOf": "2026-12-14",
   "description": "Deployed components, tested capabilities and known gaps as of 14 December 2026.",
   "repo": "misslea931/missLea",
@@ -28,7 +28,7 @@ export const categories=[
   {
     "id": "storage",
     "title": "STORAGE & CONTINUITY",
-    "subtitle": "External evidence, state and recovery experiments",
+    "subtitle": "State, storage and recovery",
     "tone": "#78d8b0"
   }
 ];
@@ -105,7 +105,7 @@ export const nodes=[
     "owner": "hybrid",
     "status": "verified",
     "subtitle": "Workers, Queues, D1, KV and Workers AI",
-    "detail": "Miss Lea can deploy Workers and manage queues, databases and KV namespaces. Separate credentials protect deployment and data access. Tests covered message delivery, SQL, KV readback and model inference. The historic lab database stays separate.",
+    "detail": "Miss Lea can deploy Workers and manage queues, databases and KV namespaces. Separate credentials protect deployment and data access. Tests covered message delivery, SQL, KV readback and model inference. The synthetic database was removed. The active database and its binding were retained.",
     "tags": [
       "Versions",
       "Deploy",

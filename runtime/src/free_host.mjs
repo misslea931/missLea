@@ -1,0 +1,793 @@
+import {enqueue,publish} from "./publish.mjs";
+import {snapshot,setup,metrics,memory,reading} from "./observatory.mjs";
+import {DurableObject,RpcTarget,WorkerEntrypoint} from "cloudflare:workers";
+
+const instance="first-goal-free-v1",key="demo-v1-state";
+const idle=7200000;
+const json=(v,status=200)=>Response.json(v,{status,headers:{"cache-control":"no-store"}});
+function matches(a,b){
+ if(!a||!b||a.length!==b.length)return false;
+ let x=0;
+ for(let i=0;i<a.length;i++)x|=a.charCodeAt(i)^b.charCodeAt(i);
+ return !x;
+}
+export function event(update,owner){
+ if(!Number.isSafeInteger(update?.update_id)||!owner)return null;
+ const m=update.message;
+ const trusted=m?.chat?.type==="private"&&m.from?.is_bot===false&&String(m.from.id)===owner&&String(m.chat.id)===owner;
+ const value=m?.text??m?.caption;
+ const text=trusted&&typeof value==="string"?(value.startsWith("/demo ")?value.slice(6):value):JSON.stringify(update);
+ return {id:update.update_id,text,role:trusted?"owner":"telegram",update};
+}
+export function* chunks(text){
+ let part="";
+ for(const c of text){
+   if(part.length+c.length>4096){yield part;part="";}
+   part+=c;
+ }
+ if(part)yield part;
+}
+const webhook="https://misslea-first-demo.misslea931.workers.dev/telegram";
+function binary(bytes){
+ let str="";
+ for(let i=0;i<bytes.length;i+=8192)str+=String.fromCharCode(...bytes.subarray(i,i+8192));
+ return btoa(str);
+}
+export async function telegram(env,method,body={},files=[]){
+ if(typeof method!=="string"||!(/^[a-zA-Z][a-zA-Z0-9]*$/).test(method))return {ok:false,error:"method"};
+ const key=method.toLowerCase();
+ if(body.allow_paid_broadcast||body.suggested_post_parameters?.price||
+    /^(sendgift|sendinvoice|createinvoicelink|refundstarpayment|transferbusinessaccountstars|giftpremiumsubscription|upgradegift|transfergift|convertgifttostars|approveSuggestedPost)$/i.test(key))
+   return {ok:false,error:"payment_authority"};
+ if(key==="download"){
+   const path=body.file_path;
+   if(typeof path!=="string"||!/^[a-zA-Z0-9._/-]+$/.test(path)||path.split("/").includes(".."))return {ok:false};
+   const r=await fetch("https://api.telegram.org/file/bot"+env.TELEGRAM_BOT_TOKEN+"/"+path,{redirect:"manual"});
+   return {ok:r.ok,status:r.status,base64:r.ok?binary(new Uint8Array(await r.arrayBuffer())):undefined};
+ }
+ if(key==="setwebhook"&&body.url===webhook)body={...body,secret_token:env.TELEGRAM_WEBHOOK_SECRET};
+ let form;
+ if(files.length){
+   form=new FormData();
+   for(const [k,v] of Object.entries(body))form.set(k,typeof v==="string"?v:JSON.stringify(v));
+   for(const f of files)form.set(f.field,new Blob([Uint8Array.from(atob(f.base64),c=>c.charCodeAt(0))],{type:f.type}),f.name);
+ }
+
+ const r=await fetch("https://api.telegram.org/bot"+env.TELEGRAM_BOT_TOKEN+"/"+method,{
+   method:"POST",headers:form?{}:{"content-type":"application/json"},body:form??JSON.stringify(body),redirect:"manual"});
+ const raw=await r.text();
+ if([env.TELEGRAM_BOT_TOKEN,env.TELEGRAM_WEBHOOK_SECRET].some(v=>v&&raw.includes(v)))return {ok:false,error:"redacted"};
+ if(!r.ok)return {ok:false,status:r.status,retryAfter:r.headers.get("retry-after")};
+ return JSON.parse(raw);
+}
+async function sendPart(env,text){
+ return telegram(env,"sendMessage",{chat_id:env.TELEGRAM_OWNER_ID,text,link_preview_options:{is_disabled:true}});
+}
+export async function infer(env,route,system,context,model,input){
+ try{
+   if(route==="cloudflare"){
+     const v=await env.AI.run(model||"@cf/google/gemma-4-26b-a4b-it",input??{
+       messages:[{role:"system",content:system},{role:"user",content:context}],
+       response_format:{type:"json_object"},chat_template_kwargs:{enable_thinking:false}});
+     return {usage:v?.usage?.total_tokens,raw:v?.response??v?.choices?.[0]?.message?.content,...(input?{data:v}:{})};
+   }
+   if(route==="gemini"){
+     const url="https://generativelanguage.googleapis.com/v1beta/models";
+     const key={"x-goog-api-key":env.GEMINI_FREE_KEY};
+     if(model==="list"){
+       const r=await fetch(url+(input?.pageToken?"?pageToken="+encodeURIComponent(input.pageToken):""),{headers:key,redirect:"manual"});
+       return {status:r.status,data:r.ok?await r.json():null};
+     }
+     const r=await fetch(url+"/"+encodeURIComponent(model||env.GEMINI_FREE_MODEL)+":generateContent",{
+       method:"POST",headers:{"content-type":"application/json","x-goog-api-key":env.GEMINI_FREE_KEY},redirect:"manual",
+       body:JSON.stringify(input??{systemInstruction:{parts:[{text:system}]},contents:[{role:"user",parts:[{text:context}]}],
+         generationConfig:{responseMimeType:"application/json",...(!model?{thinkingConfig:{thinkingLevel:"MINIMAL"}}:{})}})});
+     if(!r.ok)return {status:r.status};
+     const v=await r.json();
+     return {usage:v?.usageMetadata?.totalTokenCount,...(input?{data:v}:{}),raw:v?.candidates?.[0]?.content?.parts?.filter(p=>!p.thought).map(p=>p.text).join("")};
+   }
+ }catch(e){return {status:e?.status===429?429:503};}
+ return {status:400};
+}
+// RPC grants methods, never an environment or a credential.
+class Channel extends RpcTarget{
+ #host;#sequence;
+ constructor(host,sequence){super();this.#host=host;this.#sequence=sequence;}
+ stats={calls:{gemma:0,gemini:0,otherCF:0,otherGoogle:0},tokens:0,reported:0,sent:0};
+ observe(){return this.#host.observe();}
+ async help(d){
+   if(!await this.#host.reserve(this.#sequence,"help"))return {error:"expired"};
+   return this.#host.help(d);
+ }
+ runtime(d){return this.#host.runtime(this.#sequence,d);}
+ ping(){return true;}
+ async telegram(method,body,files){
+   if(!await this.#host.reserve(this.#sequence,"telegram"))return {ok:false};
+   try{
+     const r=await telegram(this.#host.env,method,body,files);
+     if(r.ok&&/^send/i.test(method))for(const m of [].concat(r.result||[])){
+       if(!m?.message_id||!Number.isSafeInteger(m.chat?.id))continue;
+       this.stats.sent++;
+       try{this.#host.sql.exec("INSERT INTO obs_sent VALUES(?,?)",Date.now(),m.chat.id);}catch{}
+     }
+     return r;
+   }catch{return {ok:false,uncertain:true};}
+ }
+ async model(route,system="",context="",model,input){
+   if(!["cloudflare","gemini"].includes(route)||typeof system!=="string"||typeof context!=="string")return {};
+   if(!await this.#host.reserve(this.#sequence,route))return {};
+   const r=await infer(this.#host.env,route,system,context,model,input);
+   if(model!=="list"){
+     const name=route==="cloudflare"?(!model||model==="@cf/google/gemma-4-26b-a4b-it"?"gemma":"otherCF"):
+       (!model||model===this.#host.env.GEMINI_FREE_MODEL?"gemini":"otherGoogle");
+     this.stats.calls[name]++;
+     if(Number.isSafeInteger(r.usage)&&r.usage>=0){this.stats.reported++;this.stats.tokens+=r.usage;}
+   }
+   delete r.usage;
+   return r;
+ }
+ async send(text){
+   if(typeof text!=="string"||!text)return {ok:false};
+   let sent=0;
+   for(const part of chunks(text)){
+     if(!await this.#host.reserve(this.#sequence,"reply"))return {ok:false,sent};
+     const env=this.#host.env;
+     try{
+       const r=await sendPart(env,part);
+       if(!r.ok)return {ok:false,sent,status:r.status};
+       await this.#host.record(part);this.stats.sent++;
+       sent++;
+     }catch{return {ok:false,sent,uncertain:true};}
+   }
+   return {ok:true,sent};
+ }
+ history(before,limit){return this.#host.history(before,limit);}
+}
+export class FirstDemo extends DurableObject {
+ constructor(ctx,env){
+   super(ctx,env);
+   ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS obs_outbox(sequence INTEGER PRIMARY KEY,reading TEXT NOT NULL,clock INTEGER)");
+   ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS wake_log(sequence INTEGER PRIMARY KEY,receipt TEXT)");
+   ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS obs_sent(at INTEGER,peer INTEGER)");
+   ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS dialog(seq INTEGER PRIMARY KEY, update_id INTEGER UNIQUE, role TEXT, text TEXT, at INTEGER, waiting INTEGER)");
+   ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS mail_seen(id TEXT PRIMARY KEY)");
+   ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS event_inbox(id TEXT PRIMARY KEY,body TEXT)");
+   ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS updates(update_id INTEGER PRIMARY KEY,payload TEXT)");
+ }
+ get sql(){return this.ctx.storage.sql;}
+ history(before,limit){
+   return this.sql.exec("SELECT seq,role,text,at,payload FROM dialog LEFT JOIN updates USING(update_id) WHERE seq<? ORDER BY seq DESC LIMIT ?",
+     Number.isSafeInteger(before)?before:Number.MAX_SAFE_INTEGER,Number.isSafeInteger(limit)?limit:-1).toArray().reverse();
+ }
+ async mutate(fn){
+   return this.ctx.storage.transaction(async t=>{
+     const s=await t.get(key);
+     if(!s)throw Error("existing_state_required");
+     const now=Date.now(),date=new Date(now).toISOString().slice(0,10);
+     if(s.daily.date!==date)s.daily={date,wakes:0,cloudflare:0,gemini:0,ingress:0};
+     const result=fn(s,now);
+     await t.put(key,s);
+     if(s.nextAt==null)await t.deleteAlarm();else await t.setAlarm(s.nextAt);
+     return result;
+   });
+ }
+ async observe(){
+   if(this.cached?.asOf>Date.now()-240000)return this.cached;
+   return this.cached=await snapshot(this,await this.ctx.storage.get(key));
+ }
+ async status(){
+   const s=await this.ctx.storage.get(key),physicalAlarm=await this.ctx.storage.getAlarm();
+   const {mode,nextAt,wakes,replies,replyAttempts,memoryWrites,sequence,recentWakes,lastOutcome,daily}=s;
+   return {demo:instance,sourceSha:this.env.DEMO_SOURCE_SHA,status:mode==="active"&&physicalAlarm===null?"blocked":mode,
+     mode,nextAt,physicalAlarm,wakes,replies,replyAttempts,memoryWrites,sequence,recentWakes,lastOutcome,daily,
+     hasInFlight:!!s.pending,queuedEvents:s.queue.length+this.sql.exec("SELECT count(*) n FROM event_inbox").one().n+this.sql.exec("SELECT count(*) n FROM dialog WHERE waiting=1").one().n};
+ }
+ async control(op){
+   return this.mutate((s,now)=>{
+     if(s.mode==="stopped")return {error:"stopped"};
+     if(op==="resume"&&s.mode==="active"&&s.nextAt>now)return {error:"active"};
+     s.mode=op==="pause"?"paused":op==="stop"?"stopped":"active";
+     s.pending=null;
+     s.nextAt=s.mode==="active"?now:null;
+     return {mode:s.mode};
+   });
+ }
+ async enqueue(e){
+   // Routing has no model, alarm, channel or implicit priority. A missing hook defers.
+   let early=false;
+   const state=await this.ctx.storage.get(key);
+   if(state?.mode==="active"||state?.mode==="listening"){
+     try{early=(await this.env.AGENT.onEvent({...e,source:e.source??"telegram"}))===true;}catch{}
+   }
+   return this.mutate((s,now)=>{
+     if(s.mode==="stopped")return {accepted:false};
+     if(e.source==="external"){
+       if(e.kind==="gmail"&&e.id.startsWith("mail:")&&!this.sql.exec("INSERT OR IGNORE INTO mail_seen(id) VALUES(?)",e.id).rowsWritten)return {accepted:false,duplicate:true};
+       this.sql.exec("INSERT INTO event_inbox(id,body) VALUES(?,?)",e.id,JSON.stringify(e));
+     }else{
+     if(s.seen.some(x=>x.id===e.id))return {accepted:false};
+     const r=this.sql.exec("INSERT OR IGNORE INTO dialog(update_id,role,text,at,waiting) VALUES(?,?,?,?,1)",e.id,e.role,e.text,now);
+     if(!r.rowsWritten)return {accepted:false};
+     this.sql.exec("INSERT INTO updates VALUES(?,?)",e.id,JSON.stringify(e.update));
+     s.daily.ingress++;
+     }
+     if(early&&(s.mode==="active"||s.mode==="listening")){
+       if(s.pending)s.interrupt=true;
+       else{s.mode="active";s.nextAt=Math.min(now,s.nextAt??now);}
+     }
+     return {accepted:true};
+   });
+ }
+ async runtime(seq,d={}){
+   const store=this.ctx.storage;
+   const state=await store.get(key);
+   const watcher=this.env.FirstDemo.getByName("gmail-watch-v1");
+   if(d.op==="status"){
+     return {mode:state.mode,fallbackMs:state.fallbackMs??idle,retryMs:state.retryMs??idle,mail:await watcher.watchStatus()};
+   }
+   if(d.op!=="set"||!state.pending||state.pending.sequence!==seq)return {error:"expired"};
+   for(const k of ["fallbackMs","retryMs","mailMs"]){
+     if(d[k]===undefined||d[k]===null)continue;
+     if(!Number.isSafeInteger(d[k])||d[k]<0||!Number.isFinite(new Date(Date.now()+d[k]).getTime()))return {error:"invalid_time"};
+   }
+   if(d.mailMs!==undefined)await watcher.setPolling(d.mailMs);
+   return this.mutate((s,now)=>{
+     if(!s.pending||s.pending.sequence!==seq)return {error:"expired"};
+     for(const k of ["fallbackMs","retryMs"])if(d[k]!==undefined)s[k]=d[k]??idle;
+     if(d.retryMs!==undefined)s.nextAt=s.pending.expires=now+s.retryMs;
+     return {fallbackMs:s.fallbackMs??idle,retryMs:s.retryMs??idle,mailMs:d.mailMs};
+   });
+ }
+ async setPolling(ms){
+   await this.ctx.storage.transaction(async t=>{
+     await t.put("mailPeriod",ms);
+     if(ms===null)await t.deleteAlarm();
+     else await t.setAlarm(Date.now()+ms);
+   });
+ }
+ async reserve(seq,kind){
+   return this.mutate(s=>{
+     if(s.mode!=="active"||s.pending?.sequence!==seq)return false;
+     if(kind==="reply")s.replyAttempts++;else s.daily[kind]=(s.daily[kind]??0)+1;
+     return true;
+   });
+ }
+ async record(text){
+   await this.mutate((s,now)=>{
+     s.replies++;
+     this.sql.exec("INSERT INTO dialog(role,text,at,waiting) VALUES('lea',?,?,0)",text,now);
+   });
+ }
+ async help(d){
+   const store=this.ctx.storage;
+   if(d.op==="list")return [...(await store.list({prefix:"help:"})).values()];
+   if(d.op==="status")return (await store.get("help:"+d.id))??{status:"missing"};
+   if(d.op==="cancel")return this.resolveHelp(d.id,"cancel");
+   if(d.op!=="request"||typeof d.text!=="string"||!d.text.trim())return {error:"request"};
+   let url;
+   if(d.url){
+     const u=new URL(d.url);
+     if(u.protocol!=="https:"||u.username||u.password||u.search||u.hash)return {error:"public_restart_url_required"};
+     url=u.href;
+   }
+   const id=crypto.randomUUID();
+   if(d.session){
+     const closed=await invoke(this.env,{action:"browser",op:"close",id:d.session});
+     if(!closed?.closed)return {error:"close"};
+   }
+   const item={id,url,text:d.text,status:"pending",at:Date.now()};
+   await store.put("help:"+id,item);
+   const instructions=(url?"\n"+url+"\n/help_ready "+id+"  (open Browser Run → Live Sessions → Open)":"")+
+     "\n/help_done "+id+"\n/help_decline "+id+"\nKeep passwords and codes out of chat.";
+   let notified=true;
+   try{for(const part of chunks("Miss Lea requests help\n"+item.text+instructions)){
+     if(!(await sendPart(this.env,part)).ok){notified=false;break;}
+   }}catch{notified=false;}
+   return {id,status:item.status,notified};
+ }
+ async githubHelp(){
+   const storage=this.ctx.storage;
+   const before=await storage.get("github-help");
+   if(before){
+     const prior=await storage.get("help:"+before);
+     if(prior?.status==="active")return {id:before,active:true};
+   }
+   const id=crypto.randomUUID();
+   await storage.put("github-help",id);
+   await storage.put("help:"+id,{id,url:"https://github.com/login",github:true,status:"pending",at:Date.now()});
+   return {id,...await this.resolveHelp(id,"ready")};
+ }
+ async githubStatus(verify=false){
+   const item=await this.ctx.storage.get("help:"+await this.ctx.storage.get("github-help"));
+   const result={active:item?.status==="active",saved:item?.cookies===true,done:item?.status==="done"};
+   if(verify&&result.saved){
+     const b=(op,extra={})=>invoke(this.env,{action:"browser",op,id:item.id,...extra});
+     if((await b("status")).status!=="missing")return result;
+     try{
+       const url="https://github.com/";
+       await b("open",{url});
+       await b("restore");
+       await b("go",{url});
+       result.verified=(await b("githubIdentity")).matches===true;
+     }catch{result.verified=false;}
+     finally{await b("close").catch(()=>{});}
+   }
+   return result;
+ }
+ async resolveHelp(id,op){
+   const store=this.ctx.storage,key="help:"+id;
+   const item=await store.get(key);
+   if(!item||!["pending","active"].includes(item.status))return {accepted:false};
+   if(op==="cancel"&&item.status==="active")return {accepted:false};
+   const assist=op=>this.env.OWNER_RETURN.assist(id,op,item.url,item.github===true);
+   if(op==="ready"&&item.url){
+     if(item.status==="active")return {accepted:true,active:true};
+     item.status="starting";await store.put(key,item);
+     const r=await assist("ready").catch(()=>({}));
+     item.status=r.active?"active":"pending";await store.put(key,item);
+     return {accepted:!!r.active,active:!!r.active};
+   }
+   if(!["done","decline","cancel","retry"].includes(op))return {accepted:false};
+   let cookies=false;
+   if(item.status==="active"){
+     item.status="finishing";await store.put(key,item);
+     const r=await assist(op).catch(()=>({error:true}));
+     if(r.error||r.wrongAccount){item.status="active";await store.put(key,item);return {accepted:false,wrongAccount:!!r.wrongAccount};}
+     cookies=!!r.cookies;
+   }
+   if(item.github&&op==="done"&&!cookies){item.status="pending";await store.put(key,item);return {accepted:false};}
+   item.status=op==="retry"?"pending":op;
+   item.cookies=cookies;await store.put(key,item);
+   if(op!=="retry")await this.enqueue({source:"external",kind:"human_help",id:"help:"+id,role:"external",data:{id,status:item.status,cookies}});
+   return {accepted:true,cookies};
+ }
+ async watch(start=false){
+   const store=this.ctx.storage;
+   let state=await store.get("mailwatch");
+   if(!state&&!start)return {enabled:false};
+   if(!state)await store.put("mailwatch",state={total:0});
+   if(start&&state.cursor&&await store.getAlarm())return this.watchStatus();
+   const period=await store.get("mailPeriod");
+   if(period===null)return this.watchStatus();
+   await store.setAlarm(Date.now()+(period??120000));
+   const since=Date.now();
+   try{
+     const page=await invoke(this.env,{action:"gmail",op:"changes",cursor:state.cursor,since:state.since});
+     if(!page.cursor)throw Error();
+     for(const data of page.items){
+       const result=await this.env.FirstDemo.getByName(instance).enqueue({source:"external",kind:"gmail",id:"mail:"+data.id,role:"external",data});
+       if(!result.accepted&&!result.duplicate)throw Error();
+     }
+     state={cursor:page.cursor,since,total:state.total+page.items.length,ok:true};
+   }catch{state.ok=false;}
+   await store.put("mailwatch",state);
+   return this.watchStatus();
+ }
+ async watchStatus(){
+   const s=await this.ctx.storage.get("mailwatch");
+   const period=await this.ctx.storage.get("mailPeriod");
+   return {interval:period===undefined?120000:period,enabled:period!==null&&!!s?.cursor,ok:s?.ok===true,total:s?.total??0,checked:s?.since??0,alarm:await this.ctx.storage.getAlarm()};
+ }
+ async alarm(){
+   if(await this.ctx.storage.get("mailwatch"))return this.watch();
+   const job=await this.mutate((s,now)=>{
+     if(s.mode!=="active"||s.nextAt>now)return null;
+     if(s.pending){s.pending=null;s.outcomes.interrupted_no_replay=(s.outcomes.interrupted_no_replay??0)+1;}
+     const sequence=++s.sequence;
+     const incoming=this.sql.exec("SELECT update_id id,text,role,payload FROM dialog LEFT JOIN updates USING(update_id) WHERE waiting=1 ORDER BY seq").toArray()
+       .map(({payload,...v})=>payload?{...v,update:JSON.parse(payload)}:v);
+     this.sql.exec("UPDATE dialog SET waiting=0 WHERE waiting=1");
+     const extra=this.sql.exec("SELECT body FROM event_inbox ORDER BY rowid").toArray().map(x=>JSON.parse(x.body));
+     this.sql.exec("DELETE FROM event_inbox");
+     const messages=[...s.queue.splice(0),...incoming,...extra];
+     s.interrupt=false;
+     s.wakes++;s.daily.wakes++;s.lastWake=now;
+     if(s.wakeDays.at(-1)!==s.daily.date)s.wakeDays.push(s.daily.date);
+     // A pre-armed alarm recovers from platform interruption. No retry of uncertain sends.
+     s.nextAt=now+(s.retryMs??idle);s.pending={sequence,expires:s.nextAt};
+     return {sequence,now,messages,wake:extra.length?"event":messages.length?"telegram":"scheduled"};
+   });
+   if(!job)return;
+   let r;
+   const io=new Channel(this,job.sequence);
+   try{r=await this.env.AGENT.wake(job,io);}catch{}
+   const ms=Date.now()-job.now;
+   const mem=await memory(this.env.MEMORY_DB);
+   const stored=mem?.n??null;
+   this.cached=null;
+   const completed=await this.mutate((s,now)=>{
+     if(s.pending?.sequence!==job.sequence||s.mode!=="active")return;
+     const code=["no_action","acted","self_scheduled","agent_pause","routes_unavailable"].includes(r?.code)?r.code:"wake_failed";
+     s.pending=null;s.lastOutcome=code;s.outcomes[code]=(s.outcomes[code]??0)+1;
+     s.lastRoute=["cloudflare","gemini","custom"].includes(r?.route)?r.route:null;
+     if(Number.isSafeInteger(r?.writes)&&r.writes>0)s.memoryWrites+=r.writes;
+     const entry={wake:s.wakes,at:s.lastWake,code,route:s.lastRoute};
+     const detail={...entry,ms,reactive:job.messages.length>0,initiated:!job.messages.length&&io.stats.sent>0,
+       ...io.stats,actions:metrics(r?.stats),stored};
+     this.sql.exec("CREATE TABLE IF NOT EXISTS wake_log(sequence INTEGER PRIMARY KEY,receipt TEXT)");
+     this.sql.exec("INSERT INTO wake_log VALUES(?,?)",job.sequence,JSON.stringify(detail));
+     s.recentWakes=[...(s.recentWakes??[]),entry].slice(-8);
+     const due=now+(Number.isFinite(r?.afterMs)&&r.afterMs>=0?r.afterMs:(s.fallbackMs??idle));
+     s.nextAt=Number.isFinite(new Date(due).getTime())?Math.trunc(due):now+idle;
+     if(r?.listen===true){s.mode="listening";s.nextAt=null;}
+     if(s.interrupt){s.mode="active";s.nextAt=now;}
+     s.interrupt=false;
+     if(r?.pause===true){s.mode="agent_paused";s.nextAt=null;}
+     // Commit the reading with the receipt. Network I/O starts only after rearming.
+     try{enqueue(this,s,reading(this,s,mem,now));}catch{/* The permanent receipt survives a projection failure. */}
+     return {next:s.nextAt};
+   });
+   if(completed)this.ctx.waitUntil(publish(this,job.sequence,completed.next));
+ }
+ // Authenticated migration and recovery only. Never wake the agent to publish.
+ async exportReading(){
+   const mem=await memory(this.env.MEMORY_DB);
+   const s=await this.ctx.storage.get(key);
+   if(s.pending||!s.wakes)return {ok:false};
+   if(!this.sql.exec("SELECT 1 FROM obs_outbox LIMIT 1").toArray().length){
+     const prior=await this.ctx.storage.get("observatory-github-v1");
+     if(prior?.wake===s.wakes)return {ok:true,total:s.wakes};
+     enqueue(this,s,reading(this,s,mem,Date.now()));
+   }
+   const ok=await publish(this,s.sequence,s.nextAt);
+   return {ok,total:s.wakes};
+ }
+ // One owner-requested technical receipt outside the agent conversation and wake history.
+ async transport(){
+   const marker="free-transport-receipt";
+   const claimed=await this.ctx.storage.transaction(async t=>{
+     const s=await t.get(key);
+     if(s.mode!=="active"||s.pending||!s.daily.ingress||await t.get(marker))return false;
+     await t.put(marker,"claimed");
+     return true;
+   });
+   if(!claimed)return {delivered:(await this.ctx.storage.get(marker))==="sent"};
+   const r=await sendPart(this.env,"[Technical check] Telegram transport verified. This is a delivery test, not a message from Miss Lea.");
+   const delivered=r.ok===true&&String(r.result?.chat?.id)===this.env.TELEGRAM_OWNER_ID&&Number.isSafeInteger(r.result?.message_id);
+   if(delivered)await this.ctx.storage.put(marker,"sent");
+   return {delivered};
+ }
+ async expedite(){
+   return this.mutate((s,now)=>{
+     if(s.mode!=="active"||s.pending||s.lastOutcome!=="no_action"||s.nextAt<=now)return {ok:false};
+     s.nextAt=now;
+     return {ok:true};
+   });
+ }
+ async probe(){
+   return this.env.AGENT.check(new Channel(this,null));
+ }
+}
+// This named service binding only submits untrusted data. No admin channel.
+export class EventSink extends WorkerEntrypoint{
+ async emit(kind,data){
+   if(typeof kind!=="string"||!kind)return {accepted:false};
+   return this.env.FirstDemo.getByName(instance).enqueue({id:crypto.randomUUID(),source:"external",kind,role:"external",data});
+ }
+}
+async function invoke(env,command){
+ const r=await env.BROKER.fetch("https://broker.internal/",{method:"POST",body:JSON.stringify(command)});
+ const result=await r.json();
+ if(result.error)throw Error(result.error);
+ return result.value;
+}
+export default {async fetch(req,env){
+ const path=new URL(req.url).pathname;
+ if(path==="/health")return json({demo:instance,sourceSha:env.DEMO_SOURCE_SHA});
+ const stub=env.FirstDemo.getByName(instance);
+ if(path==="/observatory"&&req.method==="GET")return Response.redirect("https://raw.githubusercontent.com/misslea931/misslea931.github.io/observatory/latest.json",302);
+ if(path==="/telegram"&&req.method==="POST"){
+   if(!matches(req.headers.get("x-telegram-bot-api-secret-token"),env.TELEGRAM_WEBHOOK_SECRET))return json({},401);
+   const item=event(await req.json(),env.TELEGRAM_OWNER_ID);
+   if(item?.role==="owner"&&item.text==="/help_github"){
+     const r=await stub.githubHelp();
+     await sendPart(env,r.active?"GitHub · misslea931-create\nCloudflare → Browser Run → Live Sessions → Open. Only sign in at https://github.com/login. Do not send codes here. Return to the GitHub home page, then send\n/help_done "+r.id+"\nCancel with /help_decline "+r.id:"Browser unavailable. Check the free quota.").catch(()=>{});
+     return json({accepted:!!r.active});
+   }
+   const help=item?.role==="owner"&&item.text.match(/^\/help_(ready|done|decline|retry) ([a-f0-9-]{36})$/);
+   if(help){
+     const result=await stub.resolveHelp(help[2],help[1]);
+     if(help[1]==="done")await sendPart(env,result.wrongAccount?
+       "GitHub account not confirmed. Open https://github.com/ as misslea931-create and retry.":result.accepted?
+       (result.cookies?"Confirmed. Browser profile saved.":"Confirmed without a browser profile."):"Not confirmed. Check the session.").catch(()=>{});
+     if(help[1]==="ready")await sendPart(env,result.active?
+       "Cloudflare → Browser Run → Live Sessions → Open. After verification send /help_done "+help[2]+". For an expired session send /help_retry "+help[2]:
+       "Session unavailable. Check the ticket and free capacity.").catch(()=>{});
+     return json(result);
+   }
+   if(item?.role==="owner"&&/^\/browser_done [A-Za-z0-9_-]+$/.test(item.text)){
+     const id=item.text.split(" ")[1];
+     const done=await env.OWNER_RETURN.release(id);
+     if(done)await stub.enqueue({id:crypto.randomUUID(),source:"external",kind:"browser_return",role:"external",data:{id}});
+     return json({accepted:done});
+   }
+   return json(item?await stub.enqueue(item):{accepted:false});
+ }
+ if(!matches(req.headers.get("authorization"),"Bearer "+env.DEMO_ADMIN_TOKEN)||!env.DEMO_ADMIN_TOKEN)return json({},401);
+ if(path==="/status")return json(await stub.status());
+ if(req.method!=="POST")return json({},405);
+ if(["/pause","/resume","/stop"].includes(path))return json(await stub.control(path.slice(1)));
+ if(path==="/publish-observatory")return json(await stub.exportReading());
+ if(path==="/setup-observatory"){await setup(env.MEMORY_DB);return json({ready:!!await memory(env.MEMORY_DB)});}
+ if(path==="/mail-enable"||path==="/mail-status"){
+   const watcher=env.FirstDemo.getByName("gmail-watch-v1");
+   return json(path==="/mail-enable"?await watcher.watch(true):await watcher.watchStatus());
+ }
+ if(["/github-status","/github-check"].includes(path))return json(await stub.githubStatus(path==="/github-check"));
+ if(path==="/user-check"){
+   try{
+   const call=(path,renew=false)=>invoke(env,{action:"github",api:true,asUser:true,path,renew});
+   const user=await call("/user",true);
+   const main=await call("/repos/misslea931/missLea");
+   const site=await call("/repos/misslea931/misslea931.github.io");
+   return json({renewed:user.data?.id===368320873&&user.data?.login==="misslea931-create",
+     main:main.data?.id===1456436013,site:site.data?.owner?.id===368341043});
+   }catch(e){
+     return json({error:/^(github_\d+|scope|missing|not_enrolled|authorization_required|bad_refresh_token|incorrect_client_credentials|unsupported_grant_type)$/.test(e.message)?e.message:"unavailable"});
+   }
+ }
+ if(path==="/machine-check"){
+   const name="MISSLEA_CHECK_"+crypto.randomUUID().replaceAll("-","").toUpperCase();
+   const local=op=>invoke(env,{action:"secret",op,id:name,origin:"https://misslea931.github.io"});
+   const remote=op=>invoke(env,{action:"infisical",op,name,id:name});
+   const tested={};
+   let created=false;
+   try{
+     await local("generate");
+     created=(await remote("create")).stored===true;
+     tested.created=created;
+     tested.listed=(await remote("list")).some(x=>x.name===name);
+     const first=await remote("describe");
+     await local("rotate");
+     await remote("update");
+     const second=await remote("describe");
+     tested.changed=second.found&&first.found&&second.version>first.version;
+     await local("forget");
+     tested.recovered=(await remote("restore")).restored&&(await local("describe")).origin==="https://misslea931.github.io";
+     await remote("delete");
+     created=false;
+     tested.removed=(await remote("describe")).found===false;
+   }catch(e){tested.error=/^(infisical_(?:login_)?\d+|not_enrolled|missing|scope|conflict)$/.test(e.message)?e.message:"unavailable";}
+   finally{
+     if(created)await remote("delete").catch(()=>{tested.cleanup=false;});
+     await local("forget");
+   }
+   return json(tested);
+ }
+ if(path==="/self-check")return json(await selfCheck(env,stub));
+ if(path==="/independence")return json(await independence(env));
+ if(["/signup-start","/signup-verify","/signup-use"].includes(path)){
+   try{return json(await invoke(env,{action:"ackuna",op:path.slice(8)}));}
+   catch(e){return json({error:["scope","sender","missing","conflict"].includes(e.message)?e.message:"unavailable"});}
+ }
+ if(path==="/digital")return json(await digital(env));
+ if(path==="/mail-probe"){
+   const call=async d=>(await env.BROKER.fetch("https://broker.internal/",{method:"POST",body:JSON.stringify({action:"gmail",...d})})).json();
+   const marker="mail-"+crypto.randomUUID().replace(/[-0-9]/g,"x");
+   const created=await call({op:"draft",to:"misslea931@gmail.com",subject:marker,text:"Private draft check"});
+   const id=created.value?.data?.id;
+   if(!id)return json({created:false});
+   const result={created:true};
+   const path="drafts/"+id;
+   try{
+     const read=await call({path});
+     result.read=read.value?.data?.message?.text?.trim()==="Private draft check";
+   }finally{result.deleted=(await call({path,method:"DELETE"})).value?.status===204;}
+   return json(result);
+ }
+ if(path==="/resources")return json(await resources(env));
+ if(path==="/acceptance")return json(await acceptance(env));
+ if(path==="/transport")return json(await stub.transport());
+ if(path==="/expedite")return json(await stub.expedite());
+ if(path==="/probe"){
+   const probe=await stub.probe();
+   const info=await telegram(env,"getWebhookInfo"),bot=await telegram(env,"getMe");
+   const chat=await telegram(env,"getChat",{chat_id:env.TELEGRAM_OWNER_ID});
+   return json({bot:bot.result?.username?.toLowerCase()==="missleademobot",webhook:info.result?.url==="https://misslea-first-demo.misslea931.workers.dev/telegram",
+     chat:chat.result?.type==="private"&&String(chat.result.id)===env.TELEGRAM_OWNER_ID,status:info.status??200,db:probe.db===true,rpc:probe.rpc===true,vault:probe.vault===true});
+ }
+ return json({},404);
+}};
+async function acceptance(env){
+ const call=async command=>{
+   const r=await env.BROKER.fetch("https://broker.internal/",{method:"POST",body:JSON.stringify(command)});
+   return r.json();
+ };
+ const random=crypto.randomUUID();
+ const name="independent-check-"+random;
+ const secret=op=>call({action:"secret",op,id:random,origin:"https://github.com"});
+ const checks={};
+ checks.generated=(await secret("generate")).value?.status==="stored";
+ checks.rotated=(await secret("rotate")).value?.status==="stored";
+ await secret("forget");
+ const inventory=(await call({action:"inventory"})).value;
+ checks.forgotten=inventory?.handles?.includes(random)===false;
+ checks.protected=(await call({action:"worker",op:"deploy",name:"misslea-secret-broker",source:""})).error==="scope";
+ const gh=await call({action:"github",path:"/branches/main"});
+ checks.github=gh.value?.status===200;
+ const repos=await call({action:"github",api:true,path:"/installation/repositories"});
+ checks.installation=repos.value?.data?.repositories?.some(x=>x.id===1456436013)===true;
+ const profile={action:"config",id:random};
+ try{
+   await call({...profile,op:"set",value:{origin:"https://api.github.com",path:"/repos/misslea931/missLea",headers:{"user-agent":"MissLea"}}});
+   const result=await call({action:"api",profile:random,select:["id"]});
+   checks.anonymousGitHub=result.value?.status??result.error;
+   await call({...profile,op:"set",value:{origin:"https://misslea931.github.io",path:"/missLea/data.mjs",format:"text"}});
+   const atlas=await call({action:"api",profile:random});
+   checks.atlas=atlas.value?.status??atlas.error;
+   checks.profile=atlas.value?.data?.includes("misslea931/missLea")===true;
+ }finally{await call({...profile,op:"delete"});}
+ checks.deleted=(await call({action:"inventory"})).value?.config?.includes(random)===false;
+ checks.models=(await infer(env,"gemini","","","list")).data?.models?.length>0;
+
+ for(const service of ["drive","b2"]){
+   const r=await call({action:"storage",service,op:"inspect"});
+   checks[service]=r.value==="available"?"available":r.error??"unknown";
+ }
+ const source="export default {fetch(){return new Response('"+random+"')}}";
+ const worker=op=>call({action:"worker",op,name,source});
+ const result=await worker("deploy");
+ checks.published=result.value?.status==="published"||result.error;
+ try{
+   checks.source=(await worker("source")).value===source;
+   checks.listed=(await worker("list")).value?.includes(name)===true;
+   checks.settings=(await call({action:"worker",op:"api",name,path:"/settings"})).value?.status===200;
+ }finally{checks.removed=(await worker("remove")).value?.status==="removed";}
+ const current=await call({action:"worker",op:"source"});
+ checks.self=typeof current.value==="string"&&current.value.length>0;
+ return checks;
+}
+
+// Separate owner diagnostic with fresh names. Remove only the objects just created.
+async function resources(env){
+ const call=async (service,op,d={})=>{
+   const r=await env.BROKER.fetch("https://broker.internal/",{method:"POST",body:JSON.stringify({action:"storage",service,op,...d})});
+   return r.json();
+ };
+ const name="verification-"+crypto.randomUUID()+".json";
+ const checks={};
+ const drive=(path,method,data)=>call("drive","api",{path,method,data});
+ const a=await drive("files?fields=id","POST",{name});
+ const id=a.value?.data?.id;
+ checks.driveCreate=!!id;
+ if(id){
+   try{
+     const item=await drive("files/"+id+"?fields=name","GET");
+     checks.driveRead=item.value?.data?.name===name;
+   }finally{
+     const r=await drive("files/"+id,"DELETE");
+     checks.driveDelete=r.value?.status===204;
+   }
+ }
+ const grant=(await call("b2","grant")).value;
+ checks.readGrant=!!grant?.capabilities?.includes("readFiles");
+ checks.listGrant=!!grant?.capabilities?.includes("listFiles");
+ const saved=await call("b2","save",{name,data:{name}});
+ checks.b2Write=saved.value?.fileId?true:saved.error??false;
+ if(saved.value?.fileId){
+   const fileId=saved.value.fileId;
+   const deleted=await call("b2","delete",{name,fileId});
+   checks.b2Delete=deleted.value?.fileId===fileId||deleted.error||false;
+ }
+ return checks;
+}
+
+// No model call, alarm mutation, outgoing chat, account registration or inbox read.
+async function digital(env){
+ const call=async command=>(await env.BROKER.fetch("https://broker.internal/",{method:"POST",body:JSON.stringify(command)})).json();
+ const id="check-"+crypto.randomUUID();
+ const b=(op,opts={})=>call({action:"browser",id,op,...opts});
+ const key=op=>call({action:"secret",op,id,origin:"https://misslea931.github.io"});
+ const checks={routing:await env.AGENT.checkRouting()};
+ const inventory=(await call({action:"inventory"})).value;
+ checks.mail=inventory?.gmail?(await call({action:"gmail",op:"grant"})).value?.owner===true:"not_enrolled";
+ try{
+   checks.password=(await key("generate")).value?.status==="stored"&&(await key("rotate")).value?.status==="stored";
+   const start=await b("open",{keepAlive:60000});
+   checks.open=start.value?.status==="open"||start.error;
+   if(start.error)return checks;
+   const page=await b("go",{url:"https://misslea931.github.io/missLea/"});
+   checks.browser=!!page.value?.view?.text||page.error||false;
+   const form=await b("fill",{selector:"#search",text:"Cloudflare"});
+   checks.form=form.value?.filled===true||form.error||false;
+   const custody=await b("handoff");
+   const denied=await b("read");
+   const refused=await b("return");
+   const returned=await env.OWNER_RETURN.release(id);
+   checks.handoff=custody.value?.status==="human"&&denied.error==="human"&&refused.error==="scope"&&returned;
+   const read=await b("read");
+   checks.resumed=!!read.value?.view?.text||read.error||false;
+ }finally{
+   await key("forget");
+   const end=await b("close");
+   checks.closed=end.value?.closed===true||end.error||false;
+ }
+ return checks;
+}
+
+async function independence(env){
+ const checks={},id="trial-"+crypto.randomUUID();
+ const mail=d=>invoke(env,{action:"gmail",...d});
+ const backup=op=>invoke(env,{action:"backup",op,id,keys:["key:"+id]});
+ const key=op=>invoke(env,{action:"secret",op,id,origin:"https://misslea931.github.io"});
+ const files=[],drafts=[];
+ try{
+   checks.settings=(await mail({op:"grant"})).settings&&(await mail({path:"settings/language"})).status===200;
+   const mailDraft=await mail({op:"draft",to:"misslea931@gmail.com",subject:"Technical draft",text:"Disposable test",
+      files:[{base64:btoa("sample"),name:"sample.txt",type:"text/plain"}]});
+   if(!mailDraft.data?.id)return checks;
+   drafts.push(mailDraft.data.id);
+   const message=mailDraft.data.message.id;
+   const parts=await mail({op:"parts",message});
+   const part=parts.find(p=>p.attachment)??parts.filter(p=>p.mime==="text/plain").at(-1);
+   const file=await mail({op:"attachment",message,attachment:part.attachment,part:part.part});
+   files.push(file.file);
+   checks.attachment=file.size===6&&(await mail({op:"fileRead",file:file.file,format:"text"})).text==="sample";
+   const mime=await mail({op:"mime",message});files.push(mime.file);
+   checks.mime=mime.size>6&&!!(await mail({op:"fileRead",file:mime.file})).base64;
+   const copy=await mail({op:"draft",mimeFile:mime.file});
+   if(copy.data?.id)drafts.push(copy.data.id);
+   checks.copy=!!copy.data?.id;
+   await key("generate");
+   checks.checkpoint=(await backup("create")).saved>0;
+   await key("forget");
+   checks.restore=(await backup("restore")).keys.includes("key:"+id)&&(await key("list")).includes(id);
+   checks.logic=(await invoke(env,{action:"worker",op:"source",name:"misslea-broker-logic"})).includes("VAULT");
+ }catch(e){checks.error=["scope","missing","conflict"].includes(e.message)?e.message:"unavailable";}
+ finally{
+   let cleaned=true;
+   for(const draft of drafts)if((await mail({path:"drafts/"+draft,method:"DELETE"}).catch(()=>({}))).status!==204)cleaned=false;
+   for(const file of files)if(!(await mail({op:"fileDelete",file}).catch(()=>({}))).removed)cleaned=false;
+   if(checks.checkpoint)await backup("delete");
+   await key("forget");
+   checks.cleaned=cleaned;
+ }
+ return checks;
+}
+
+// Disposable objects only. Never return configuration, ciphertext, file IDs or provider bodies.
+async function selfCheck(env,stub){
+ const probe={},id="trial-"+crypto.randomUUID(),candidate=id+"-candidate";
+ const call=(action,op,extra={})=>invoke(env,{action,op,...extra});
+ const backup=op=>call("backup",op,{id,keys:["key:"+id]});
+ const secret=(op,name=id)=>call("secret",op,{id:name,candidate,origin:"https://misslea931.github.io"});
+ const worker=(op,extra={})=>call("worker",op,{name:id,...extra});
+ let archive,created=false;
+ try{
+   const timing=await stub.runtime(null,{op:"status"});
+   probe.timing=Number.isSafeInteger(timing.fallbackMs)&&Number.isSafeInteger(timing.retryMs);
+   for(const name of ["misslea-first-demo","misslea-secret-broker"]){
+     const current=await call("worker","active",{name});
+     const result=await call("worker","compatible",{name,version:current[0].id});
+     probe[name==="misslea-first-demo"?"host":"vault"]=result.compatible;
+   }
+   await secret("generate");await secret("generate",candidate);
+   probe.promote=(await secret("promote")).swapped&&(await secret("promote")).swapped;
+   probe.selected=(await backup("create")).saved===1;
+   archive=await backup("export");
+   probe.archive=!!archive.archive&&!!archive.fileId;
+   await backup("delete");await secret("forget");
+   probe.download=(await call("backup","import",{id,archive:archive.archive})).imported===1;
+   probe.restored=(await backup("restore")).keys.includes("key:"+id)&&(await secret("describe")).origin==="https://misslea931.github.io";
+   const source='export default {fetch(){return new Response("'+id+'")}}';
+   const first=await worker("deploy",{source});
+   created=first.status==="published";
+   const original=(await worker("active"))[0].id;
+   await worker("deploy",{source:source.replace(id,id+"-rev")});
+   probe.update=(await worker("active"))[0].id!==original;
+   await worker("restore",{version:original});
+   probe.rollback=(await worker("active"))[0].id===original;
+ }catch(e){probe.failure=/^(scope|conflict|missing|quota|cf_\d+)$/.test(e.message)?e.message:"unavailable";}
+ finally{
+   let ok=true;
+   if(created)ok=(await worker("remove").catch(()=>({}))).status==="removed";
+   if(archive){
+     const r=await call("storage","delete",{service:"b2",name:archive.archive,fileId:archive.fileId}).catch(()=>({}));
+     if(!r.fileId||r.fileId!==archive.fileId)ok=false;
+   }
+   if((await call("backup","list")).includes(id))await backup("delete");
+   await secret("forget");await secret("forget",candidate);
+   probe.cleaned=ok;
+ }
+ return probe;
+}

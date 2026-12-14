@@ -1,40 +1,24 @@
-name: Synthetic Memory Lab
-
+name: Miss Lea runtime
 on:
   push:
     branches: [main]
   pull_request:
-
 permissions:
   contents: read
-
 jobs:
-  memory-lab:
-    runs-on: ubuntu-latest
+  runtime:
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
-      - name: Verify all committed text remains English-only
-        run: node scripts/check-english.mjs
-      - name: Validate Architecture Atlas and memory concept
-        run: |
-          node --check site/app.mjs
-          node --check site/data.mjs
-          node site/check.mjs
-      - name: Unit tests (stdlib only)
-        run: python -m unittest discover -s labs -t . -p 'test_*.py' -v
-      - name: Cloudflare identity lifecycle fixture (offline only)
-        run: python -m labs.identity.cloudflare_cli simulate > cloudflare-identity-report.json
-      - name: Validate manual Worker dispatch authentication offline
-        run: node --test labs/security/tests/manual_worker.test.mjs
-      - name: Test Agent Core offline (no credits)
-        run: node --test labs/agent_core/test/*.test.mjs
-      - name: Validate Compute Lab Worker syntax (no cloud access)
-        run: node --check labs/compute/worker/worker.mjs
-      - name: Run synthetic memory benchmark
-        run: python -m labs.memory.cli run --candidate sqlite --scenario labs/memory/scenarios/memory_v1.json --output memory-report.json
-      - name: Validate restoration report
-        run: python -c "import json; d=json.load(open('memory-report.json')); assert d['summary']['same_candidate_snapshot_recovery']=='passed'; assert d['synthetic']"
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node scripts/check-english.mjs
+      - run: node --check site/app.mjs && node site/check.mjs
+      - run: npm ci --ignore-scripts --no-fund --no-audit
+        working-directory: runtime
+      - run: npm test
+        working-directory: runtime

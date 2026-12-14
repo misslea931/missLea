@@ -1,6 +1,6 @@
 # Digital Independence III
 
-14 December 2026, Kyiv. Miss Lea keeps her previous identity, state, dialogue, physical alarm and D1 binding. No target, mandatory response or minimum activity was added. This guide describes the deployed [host](../labs/cloudflare_agent/src/free_host.mjs), [agent](../labs/cloudflare_agent/src/agent.mjs) and private services. See [effective grants](delegated-access.md) for exceptions.
+14 December 2026, Kyiv. Miss Lea keeps her previous identity, state, dialogue, physical alarm and D1 binding. No target, mandatory response or minimum activity was added. This guide describes the deployed [host](../runtime/src/free_host.mjs), [agent](../runtime/src/agent.mjs) and private services. See [effective grants](delegated-access.md) for exceptions.
 
 [Runtime](free-runtime.md) · [Grants](delegated-access.md) · [Live checks](first-demo-status.md) · [Earlier decisions](https://github.com/misslea931/missLea/blob/2e83e62f4444b10b2df64281847191f3b511fc49/docs/digital-independence.md)
 
@@ -85,4 +85,4 @@ Interactive GitHub authorization starts with the owner's private `/help_github` 
 - [Host continuity](https://github.com/misslea931/misslea-operator/actions/runs/49183655806) and [agent upgrade](https://github.com/misslea931/misslea-operator/actions/runs/49182814446).
 - [Dedicated Gmail consent](https://github.com/misslea931/misslea-operator/actions/runs/49182235677), [encrypted attachment and MIME round trip](https://github.com/misslea931/misslea-operator/actions/runs/49183745275), [one new inbound event without a wake](https://github.com/misslea931/misslea-operator/actions/runs/49183203483).
 - [Signup](https://github.com/misslea931/misslea-operator/actions/runs/49182980627), [email verification](https://github.com/misslea931/misslea-operator/actions/runs/49183018097), [fresh authentication after deployment](https://github.com/misslea931/misslea-operator/actions/runs/49183156685).
-- [D1 bookmark and code histories](https://github.com/misslea931/misslea-operator/actions/runs/49183397433), [service health](https://github.com/misslea931/misslea-operator/actions/runs/49183442249), [controlled routing and request tests](../labs/cloudflare_agent/test/free.workerd.mjs).
+- [D1 bookmark and code histories](https://github.com/misslea931/misslea-operator/actions/runs/49183397433), [service health](https://github.com/misslea931/misslea-operator/actions/runs/49183442249), [controlled routing and request tests](../runtime/test/free.workerd.mjs).

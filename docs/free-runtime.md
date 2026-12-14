@@ -4,14 +4,14 @@
 
 See the [current grant audit](grant-audit.md) for the deployed GitHub installation, Cloudflare data APIs, dedicated Drive and B2 bucket, credential retirement and cloud checks.
 
-Effective 2026-12-14, revision 4.0. This is the current operating contract. The first launch and Trusted Operator V2 documents preserve earlier decisions.
+Effective 2026-12-14, revision 4.1. The [infrastructure inventory](grant-audit.md) records the current deployment and cleanup.
 
 **Freedom is the default.** Each remaining restriction needs a concrete reason. The risk of a bad decision about a delegated resource is insufficient. Miss Lea has no assigned goal. There is no obligation to speak, initiate work, change code, seek resources, or choose another wake time. Silence is a complete decision. Only dedicated free resources are in scope. Personal accounts, payment authority, TinyFund and earlier instances stay outside this experiment.
 
 ## One continuing instance
 
-- The [host](../labs/cloudflare_agent/src/free_host.mjs) retains the original FirstDemo Durable Object, state key, SQLite namespace, physical alarm, D1 binding, bot and owner enrollment. It owns scheduling, Telegram delivery, model credentials and independent recovery. It passes a private RPC channel to the agent. The channel checks the live wake before inference or delivery.
-- The [initial agent](../labs/cloudflare_agent/src/agent.mjs) runs as the private Worker `misslea-free-agent`. It receives its own D1 database and private bindings to the editable broker logic and isolated vault. See [Digital Independence III](digital-independence.md) for mail events, credentials, deferred human help and recovery. It can replace the whole JavaScript module, including the decision procedure, prompts, tools and model selection. Git records the seed. Read the deployed source for the live implementation. Routine wakes require neither GitHub Actions nor a workstation.
+- The [host](../runtime/src/free_host.mjs) retains the original FirstDemo Durable Object, state key, SQLite namespace, physical alarm, D1 binding, bot and owner enrollment. It owns scheduling, Telegram delivery, model credentials and independent recovery. It passes a private RPC channel to the agent. The channel checks the live wake before inference or delivery.
+- The [initial agent](../runtime/src/agent.mjs) runs as the private Worker `misslea-free-agent`. It receives its own D1 database and private bindings to the editable broker logic and isolated vault. See [Digital Independence III](digital-independence.md) for mail events, credentials, deferred human help and recovery. It can replace the whole JavaScript module, including the decision procedure, prompts, tools and model selection. Git records the seed. Read the deployed source for the live implementation. Routine wakes require neither GitHub Actions nor a workstation.
 - The [private repository](https://github.com/misslea931/misslea-operator) holds the Secret Broker and owner recovery code. The broker stores encrypted credentials and uses them on the agent's behalf. It does not choose goals, compile programs, approve plans or schedule actions. The retired Operator and compiler are outside the execution path. The agent can inspect release versions and roll back compatible host and vault deployments.
 
 ## Decisions and continuity
@@ -36,11 +36,4 @@ The broker encrypts stored handle values using AES-GCM with the handle as associ
 
 An agent edit can corrupt memory, disclose information through an authorized tool, consume free capacity or break the next wake. Independent [recovery](first-demo-runbook.md) can restore code. It cannot undo every external side effect.
 
-## Earlier production evidence on 2026-12-13 UTC
-
-Operational receipts require access to the private repository.
-
-- [Continuity](https://github.com/misslea931/misslea-operator/actions/runs/49105671376) preserved 17 wakes and the existing alarm. [Accelerated idle check](https://github.com/misslea931/misslea-operator/actions/runs/49105766363) reached wake 18.
-- [Resource acceptance](https://github.com/misslea931/misslea-operator/actions/runs/49106083808) read the deployed agent, published, read back and removed a temporary Worker, checked refusal of a broker target, exercised local handle rotation and checked Drive and B2 authorization. [GitHub grant audit](https://github.com/misslea931/misslea-operator/actions/runs/49106165531) checked short-lived access and rejection after revocation.
-- [Host release](https://github.com/misslea931/misslea-operator/actions/runs/49106238053) preserved wake 19, its clock and history. One plain owner message was accepted, processed and left no queued input. The result was no_action. [Separate Telegram receipt](https://github.com/misslea931/misslea-operator/actions/runs/49106249691) verified outbound delivery without counting a model reply. [Final checks](https://github.com/misslea931/misslea-operator/actions/runs/49106322912) confirmed bot, chat, webhook, D1, vault and RPC.
-- These controlled checks establish capability. They do not establish spontaneous self-modification, unlimited access or future availability. The [workerd test](../labs/cloudflare_agent/test/free.workerd.mjs) exercises repeated decisions, memory and Telegram behavior with isolated fixtures.
+[Release evidence](first-demo-status.md) includes native alarms, continuity, deployment, restoration and integration checks.

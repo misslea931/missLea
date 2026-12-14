@@ -1,1 +1,0 @@
-"""Synthetic Storage Lab tests."""
