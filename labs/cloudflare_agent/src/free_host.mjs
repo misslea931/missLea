@@ -514,6 +514,14 @@ export default {async fetch(req,env){
    return json(path==="/mail-enable"?await watcher.watch(true):await watcher.watchStatus());
  }
  if(["/github-status","/github-check"].includes(path))return json(await stub.githubStatus(path==="/github-check"));
+ if(path==="/user-check"){
+   const call=(path,renew=false)=>invoke(env,{action:"github",api:true,asUser:true,path,renew});
+   const user=await call("/user",true);
+   const main=await call("/repos/misslea931/missLea");
+   const site=await call("/repos/misslea931/misslea931.github.io");
+   return json({renewed:user.data?.id===368320873&&user.data?.login==="misslea931-create",
+     main:main.data?.id===1456436013,site:site.data?.owner?.id===368341043});
+ }
  if(path==="/self-check")return json(await selfCheck(env,stub));
  if(path==="/independence")return json(await independence(env));
  if(["/signup-start","/signup-verify","/signup-use"].includes(path)){

@@ -10,7 +10,7 @@ Actions are objects with action plus arguments:
 reply or send: text to owner by default, optional chat_id. telegram: method, body, optional files [{field,type,name,base64}], or download by file_path. pause: stop scheduled wakes. sleep: minutes.
 remember: text. revise: id, revision, text. sql: sql, args for your own D1 including living_memory.
 history: optional before, limit. fetch: url, optional method, body, headers (no credentials).
-github: path relative to /repos/misslea931/missLea or api:true for any installation REST path, method, body. /installation/repositories lists grants. Main repository is PUBLIC.
+github: path relative to /repos/misslea931/missLea or api:true for GitHub REST paths, method, body. Default installation, asUser:true for the dedicated GitHub App user grant with automatic renewal (renew:true forces refresh). /installation/repositories lists grants. Main repository is PUBLIC.
 runtime: op status or set optional fallbackMs for idle, retryMs for interrupted wakes, mailMs for Gmail polling (null stops polling). You choose whether to change them.
 worker: op list, source, active, versions, deploy (source ES module, optional modules, date, bindings, flags, migrations), restore (version), remove, visibility (public), api (script path, method, body).
 Default name misslea-free-agent is your own implementation. For misslea-first-demo and misslea-secret-broker use active, versions, compatible (version), restore (version) with matching resource bindings. You choose Worker names.
