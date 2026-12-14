@@ -64,6 +64,7 @@ Routine repository calls use GitHub App authorization. Interactive GitHub author
 
 ## Evidence
 
+- [GitHub profile verification](https://github.com/misslea931/misslea-operator/actions/runs/49184641061) passed on 14 December. Google declined cloud sign-in. The owner completed direct GitHub sign-in. A second cloud session confirmed the dedicated identity. Fresh authentication still requires human participation. The browser has owner permissions while authorized, including access to the private repository. The narrower App installation does not limit those web permissions.
 - [Host continuity](https://github.com/misslea931/misslea-operator/actions/runs/49183655806) and [agent upgrade](https://github.com/misslea931/misslea-operator/actions/runs/49182814446).
 - [Dedicated Gmail consent](https://github.com/misslea931/misslea-operator/actions/runs/49182235677), [encrypted attachment and MIME round trip](https://github.com/misslea931/misslea-operator/actions/runs/49183745275), [one new inbound event without a wake](https://github.com/misslea931/misslea-operator/actions/runs/49183203483).
 - [Signup](https://github.com/misslea931/misslea-operator/actions/runs/49182980627), [email verification](https://github.com/misslea931/misslea-operator/actions/runs/49183018097), [fresh authentication after deployment](https://github.com/misslea931/misslea-operator/actions/runs/49183156685).

@@ -185,7 +185,7 @@ export const nodes=[
     "owner": "hybrid",
     "status": "verified",
     "subtitle": "Private Chromium and human handoff",
-    "detail": "A pending help request uses no browser time. The owner can start a session when ready. Live Sessions allows manual input. Closing a session can require a new challenge.",
+    "detail": "A pending help ticket uses no browser time. The owner completed GitHub sign-in via Live Sessions. A second cloud session confirmed the dedicated account. Reauthentication can require human help.",
     "tags": ["Browser Run","Live View","Session"],
     "source": "https://github.com/misslea931/missLea/blob/main/docs/digital-independence.md"
   },
