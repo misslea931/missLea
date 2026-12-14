@@ -10,11 +10,12 @@ const token="a".repeat(40);
 const modules=list=>list.map(path=>({type:"ESModule",path:fileURLToPath(new URL(path,import.meta.url))}));
 const common={modulesRoot:fileURLToPath(new URL("..",import.meta.url)),compatibilityDate:"2026-11-16",cf:false};
 test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and memory",async t=>{
- let listen=false;
+ let listen=false,mailCursor="10";
  const outbound=[],profiles=[],commits=[];
  let sha="1".repeat(40),attempts=0;
  const broker=async req=>{
    const d=await req.json();
+   if(d.action==="gmail"&&d.op==="changes")return Response.json({value:{cursor:mailCursor,items:d.cursor?[{id:"mail-id",sender:"test@example.test"}]:[]}});
    assert.equal(d.action,"github");
    assert.equal(d.api,true);
    const path="/repos/misslea931/misslea931.github.io/contents/latest.json";
@@ -136,4 +137,22 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
  await post(42,104);
  assert.equal((await status()).physicalAlarm,null);
  assert.equal((await status()).mode,"paused");
+ const help=await object.help({op:"request",text:"Manual test",url:"https://service.test/start"});
+ assert.equal(help.status,"pending");assert.equal(help.notified,true);
+ assert.equal((await object.help({op:"status",id:help.id})).status,"pending");
+ assert.equal((await status()).physicalAlarm,null);
+ const complete=()=>mf.dispatchFetch("https://local/telegram",{method:"POST",
+   headers:{"x-telegram-bot-api-secret-token":token},
+   body:JSON.stringify({update_id:107,message:{text:"/help_done "+help.id,from:{id:42,is_bot:false},chat:{id:42,type:"private"}}})});
+ assert.equal((await (await complete()).json()).accepted,true);
+ assert.equal((await (await complete()).json()).accepted,false);
+ assert.equal((await object.help({op:"status",id:help.id})).status,"done");
+ const beforeMail=(await status()).queuedEvents;
+ const watcher=ns.get(ns.idFromName("gmail-watch-v1"));
+ assert.equal((await watcher.watch(true)).enabled,true);
+ mailCursor="11";
+ assert.equal((await watcher.watch()).ok,true);
+ assert.equal((await watcher.watch()).ok,true);
+ assert.equal((await status()).queuedEvents,beforeMail+1);
+ assert.equal((await status()).physicalAlarm,null);
 });

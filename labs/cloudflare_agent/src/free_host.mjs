@@ -95,6 +95,10 @@ class Channel extends RpcTarget{
  constructor(host,sequence){super();this.#host=host;this.#sequence=sequence;}
  stats={calls:{gemma:0,gemini:0,otherCF:0,otherGoogle:0},tokens:0,reported:0,sent:0};
  observe(){return this.#host.observe();}
+ async help(d){
+   if(!await this.#host.reserve(this.#sequence,"help"))return {error:"expired"};
+   return this.#host.help(d);
+ }
  ping(){return true;}
  async telegram(method,body,files){
    if(!await this.#host.reserve(this.#sequence,"telegram"))return {ok:false};
@@ -145,6 +149,7 @@ export class FirstDemo extends DurableObject {
    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS wake_log(sequence INTEGER PRIMARY KEY,receipt TEXT)");
    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS obs_sent(at INTEGER,peer INTEGER)");
    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS dialog(seq INTEGER PRIMARY KEY, update_id INTEGER UNIQUE, role TEXT, text TEXT, at INTEGER, waiting INTEGER)");
+   ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS mail_seen(id TEXT PRIMARY KEY)");
    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS event_inbox(id TEXT PRIMARY KEY,body TEXT)");
    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS updates(update_id INTEGER PRIMARY KEY,payload TEXT)");
  }
@@ -196,6 +201,7 @@ export class FirstDemo extends DurableObject {
    return this.mutate((s,now)=>{
      if(s.mode==="stopped")return {accepted:false};
      if(e.source==="external"){
+       if(e.kind==="gmail"&&e.id.startsWith("mail:")&&!this.sql.exec("INSERT OR IGNORE INTO mail_seen(id) VALUES(?)",e.id).rowsWritten)return {accepted:false,duplicate:true};
        this.sql.exec("INSERT INTO event_inbox(id,body) VALUES(?,?)",e.id,JSON.stringify(e));
      }else{
      if(s.seen.some(x=>x.id===e.id))return {accepted:false};
@@ -224,7 +230,91 @@ export class FirstDemo extends DurableObject {
      this.sql.exec("INSERT INTO dialog(role,text,at,waiting) VALUES('lea',?,?,0)",text,now);
    });
  }
+ async help(d){
+   const store=this.ctx.storage;
+   if(d.op==="list")return [...(await store.list({prefix:"help:"})).values()];
+   if(d.op==="status")return (await store.get("help:"+d.id))??{status:"missing"};
+   if(d.op==="cancel")return this.resolveHelp(d.id,"cancel");
+   if(d.op!=="request"||typeof d.text!=="string"||!d.text.trim())return {error:"request"};
+   let url;
+   if(d.url){
+     const u=new URL(d.url);
+     if(u.protocol!=="https:"||u.username||u.password||u.search||u.hash)return {error:"public_restart_url_required"};
+     url=u.href;
+   }
+   const id=crypto.randomUUID();
+   if(d.session){
+     const closed=await invoke(this.env,{action:"browser",op:"close",id:d.session});
+     if(!closed?.closed)return {error:"close"};
+   }
+   const item={id,url,text:d.text,status:"pending",at:Date.now()};
+   await store.put("help:"+id,item);
+   const instructions=(url?"\n"+url+"\n/help_ready "+id+"  (открыть Browser Run → Live Sessions → Open)":"")+
+     "\n/help_done "+id+"\n/help_decline "+id+"\nНе отправляйте пароли или коды в чат.";
+   let notified=true;
+   try{for(const part of chunks("Miss Lea просит помощи\n"+item.text+instructions)){
+     if(!(await sendPart(this.env,part)).ok){notified=false;break;}
+   }}catch{notified=false;}
+   return {id,status:item.status,notified};
+ }
+ async resolveHelp(id,op){
+   const store=this.ctx.storage,key="help:"+id;
+   const item=await store.get(key);
+   if(!item||!["pending","active"].includes(item.status))return {accepted:false};
+   if(op==="cancel"&&item.status==="active")return {accepted:false};
+   const b=(op,extra={})=>invoke(this.env,{action:"browser",op,id,...extra});
+   if(op==="ready"&&item.url){
+     if(item.status==="active")return {accepted:true,active:true};
+     item.status="starting";await store.put(key,item);
+     try{
+       await b("open",{url:item.url,keepAlive:90000});await b("handoff");
+       item.status="active";await store.put(key,item);return {accepted:true,active:true};
+     }catch{
+       await b("close").catch(()=>{});item.status="pending";await store.put(key,item);return {accepted:false};
+     }
+   }
+   if(!["done","decline","cancel","retry"].includes(op))return {accepted:false};
+   let cookies=false;
+   if(item.status==="active"){
+     item.status="finishing";await store.put(key,item);
+     try{
+       if(await this.env.OWNER_RETURN.release(id)){
+         if(op==="done")try{cookies=(await b("save")).count>0;}catch{}
+         await b("close").catch(()=>{});
+       }
+     }catch{item.status="active";await store.put(key,item);return {accepted:false};}
+   }
+   item.status=op==="retry"?"pending":op;
+   item.cookies=cookies;await store.put(key,item);
+   if(op!=="retry")await this.enqueue({source:"external",kind:"human_help",id:"help:"+id,role:"external",data:{id,status:item.status,cookies}});
+   return {accepted:true,cookies};
+ }
+ async watch(start=false){
+   const store=this.ctx.storage;
+   let state=await store.get("mailwatch");
+   if(!state&&!start)return {enabled:false};
+   if(!state)await store.put("mailwatch",state={total:0});
+   if(start&&state.cursor&&await store.getAlarm())return this.watchStatus();
+   await store.setAlarm(Date.now()+120000);
+   const since=Date.now();
+   try{
+     const page=await invoke(this.env,{action:"gmail",op:"changes",cursor:state.cursor,since:state.since});
+     if(!page.cursor)throw Error();
+     for(const data of page.items){
+       const result=await this.env.FirstDemo.getByName(instance).enqueue({source:"external",kind:"gmail",id:"mail:"+data.id,role:"external",data});
+       if(!result.accepted&&!result.duplicate)throw Error();
+     }
+     state={cursor:page.cursor,since,total:state.total+page.items.length,ok:true};
+   }catch{state.ok=false;}
+   await store.put("mailwatch",state);
+   return this.watchStatus();
+ }
+ async watchStatus(){
+   const s=await this.ctx.storage.get("mailwatch");
+   return {enabled:!!s?.cursor,ok:s?.ok===true,total:s?.total??0,checked:s?.since??0,alarm:await this.ctx.storage.getAlarm()};
+ }
  async alarm(){
+   if(await this.ctx.storage.get("mailwatch"))return this.watch();
    const job=await this.mutate((s,now)=>{
      if(s.mode!=="active"||s.nextAt>now)return null;
      if(s.pending){s.pending=null;s.outcomes.interrupted_no_replay=(s.outcomes.interrupted_no_replay??0)+1;}
@@ -320,6 +410,12 @@ export class EventSink extends WorkerEntrypoint{
    return this.env.FirstDemo.getByName(instance).enqueue({id:crypto.randomUUID(),source:"external",kind,role:"external",data});
  }
 }
+async function invoke(env,command){
+ const r=await env.BROKER.fetch("https://broker.internal/",{method:"POST",body:JSON.stringify(command)});
+ const result=await r.json();
+ if(result.error)throw Error(result.error);
+ return result.value;
+}
 export default {async fetch(req,env){
  const path=new URL(req.url).pathname;
  if(path==="/health")return json({demo:instance,sourceSha:env.DEMO_SOURCE_SHA});
@@ -328,6 +424,14 @@ export default {async fetch(req,env){
  if(path==="/telegram"&&req.method==="POST"){
    if(!matches(req.headers.get("x-telegram-bot-api-secret-token"),env.TELEGRAM_WEBHOOK_SECRET))return json({},401);
    const item=event(await req.json(),env.TELEGRAM_OWNER_ID);
+   const help=item?.role==="owner"&&item.text.match(/^\/help_(ready|done|decline|retry) ([a-f0-9-]{36})$/);
+   if(help){
+     const result=await stub.resolveHelp(help[2],help[1]);
+     if(help[1]==="ready")await sendPart(env,result.active?
+       "Cloudflare → Browser Run → Live Sessions → Open. После проверки /help_done "+help[2]+". При истечении сессии /help_retry "+help[2]:
+       "Не удалось открыть сессию. Проверьте номер запроса и доступную квоту.").catch(()=>{});
+     return json(result);
+   }
    if(item?.role==="owner"&&/^\/browser_done [A-Za-z0-9_-]+$/.test(item.text)){
      const id=item.text.split(" ")[1];
      const done=await env.OWNER_RETURN.release(id);
@@ -342,6 +446,15 @@ export default {async fetch(req,env){
  if(["/pause","/resume","/stop"].includes(path))return json(await stub.control(path.slice(1)));
  if(path==="/publish-observatory")return json(await stub.exportReading());
  if(path==="/setup-observatory"){await setup(env.MEMORY_DB);return json({ready:!!await memory(env.MEMORY_DB)});}
+ if(path==="/mail-enable"||path==="/mail-status"){
+   const watcher=env.FirstDemo.getByName("gmail-watch-v1");
+   return json(path==="/mail-enable"?await watcher.watch(true):await watcher.watchStatus());
+ }
+ if(path==="/independence")return json(await independence(env));
+ if(["/signup-start","/signup-verify","/signup-use"].includes(path)){
+   try{return json(await invoke(env,{action:"ackuna",op:path.slice(8)}));}
+   catch(e){return json({error:["scope","sender","missing","conflict"].includes(e.message)?e.message:"unavailable"});}
+ }
  if(path==="/digital")return json(await digital(env));
  if(path==="/mail-probe"){
    const call=async d=>(await env.BROKER.fetch("https://broker.internal/",{method:"POST",body:JSON.stringify({action:"gmail",...d})})).json();
@@ -483,6 +596,46 @@ async function digital(env){
    await key("forget");
    const end=await b("close");
    checks.closed=end.value?.closed===true||end.error||false;
+ }
+ return checks;
+}
+
+async function independence(env){
+ const checks={},id="trial-"+crypto.randomUUID();
+ const mail=d=>invoke(env,{action:"gmail",...d});
+ const backup=op=>invoke(env,{action:"backup",op,id,keys:["key:"+id]});
+ const key=op=>invoke(env,{action:"secret",op,id,origin:"https://misslea931.github.io"});
+ const files=[],drafts=[];
+ try{
+   checks.settings=(await mail({op:"grant"})).settings&&(await mail({path:"settings/language"})).status===200;
+   const mailDraft=await mail({op:"draft",to:"misslea931@gmail.com",subject:"Technical draft",text:"Disposable test",
+      files:[{base64:btoa("sample"),name:"sample.txt",type:"text/plain"}]});
+   if(!mailDraft.data?.id)return checks;
+   drafts.push(mailDraft.data.id);
+   const message=mailDraft.data.message.id;
+   const parts=await mail({op:"parts",message});
+   const part=parts.find(p=>p.attachment)??parts.filter(p=>p.mime==="text/plain").at(-1);
+   const file=await mail({op:"attachment",message,attachment:part.attachment,part:part.part});
+   files.push(file.file);
+   checks.attachment=file.size===6;
+   const mime=await mail({op:"mime",message});files.push(mime.file);
+   checks.mime=mime.size>6;
+   const copy=await mail({op:"draft",mimeFile:mime.file});
+   if(copy.data?.id)drafts.push(copy.data.id);
+   checks.copy=!!copy.data?.id;
+   await key("generate");
+   checks.checkpoint=(await backup("create")).saved>0;
+   await key("forget");
+   checks.restore=(await backup("restore")).keys.includes("key:"+id)&&(await key("list")).includes(id);
+   checks.logic=(await invoke(env,{action:"worker",op:"source",name:"misslea-broker-logic"})).includes("VAULT");
+ }catch(e){checks.error=["scope","missing","conflict"].includes(e.message)?e.message:"unavailable";}
+ finally{
+   let cleaned=true;
+   for(const draft of drafts)if((await mail({path:"drafts/"+draft,method:"DELETE"}).catch(()=>({}))).status!==204)cleaned=false;
+   for(const file of files)if(!(await mail({op:"fileDelete",file}).catch(()=>({}))).removed)cleaned=false;
+   if(checks.checkpoint)await backup("delete");
+   await key("forget");
+   checks.cleaned=cleaned;
  }
  return checks;
 }
