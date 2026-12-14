@@ -257,33 +257,57 @@ export class FirstDemo extends DurableObject {
    }}catch{notified=false;}
    return {id,status:item.status,notified};
  }
+ async githubHelp(){
+   const storage=this.ctx.storage;
+   const before=await storage.get("github-help");
+   if(before){
+     const prior=await storage.get("help:"+before);
+     if(prior?.status==="active")return {id:before,active:true};
+   }
+   const id=crypto.randomUUID();
+   await storage.put("github-help",id);
+   await storage.put("help:"+id,{id,url:"https://github.com/login",github:true,status:"pending",at:Date.now()});
+   return {id,...await this.resolveHelp(id,"ready")};
+ }
+ async githubStatus(verify=false){
+   const item=await this.ctx.storage.get("help:"+await this.ctx.storage.get("github-help"));
+   const result={active:item?.status==="active",saved:item?.cookies===true,done:item?.status==="done"};
+   if(verify&&result.saved){
+     const b=(op,extra={})=>invoke(this.env,{action:"browser",op,id:item.id,...extra});
+     if((await b("status")).status!=="missing")return result;
+     try{
+       const url="https://github.com/";
+       await b("open",{url});
+       await b("restore");
+       await b("go",{url});
+       result.verified=(await b("githubIdentity")).matches===true;
+     }catch{result.verified=false;}
+     finally{await b("close").catch(()=>{});}
+   }
+   return result;
+ }
  async resolveHelp(id,op){
    const store=this.ctx.storage,key="help:"+id;
    const item=await store.get(key);
    if(!item||!["pending","active"].includes(item.status))return {accepted:false};
    if(op==="cancel"&&item.status==="active")return {accepted:false};
-   const b=(op,extra={})=>invoke(this.env,{action:"browser",op,id,...extra});
+   const assist=op=>this.env.OWNER_RETURN.assist(id,op,item.url,item.github===true);
    if(op==="ready"&&item.url){
      if(item.status==="active")return {accepted:true,active:true};
      item.status="starting";await store.put(key,item);
-     try{
-       await b("open",{url:item.url,keepAlive:90000});await b("handoff");
-       item.status="active";await store.put(key,item);return {accepted:true,active:true};
-     }catch{
-       await b("close").catch(()=>{});item.status="pending";await store.put(key,item);return {accepted:false};
-     }
+     const r=await assist("ready").catch(()=>({}));
+     item.status=r.active?"active":"pending";await store.put(key,item);
+     return {accepted:!!r.active,active:!!r.active};
    }
    if(!["done","decline","cancel","retry"].includes(op))return {accepted:false};
    let cookies=false;
    if(item.status==="active"){
      item.status="finishing";await store.put(key,item);
-     try{
-       if(await this.env.OWNER_RETURN.release(id)){
-         if(op==="done")try{cookies=(await b("save")).count>0;}catch{}
-         await b("close").catch(()=>{});
-       }
-     }catch{item.status="active";await store.put(key,item);return {accepted:false};}
+     const r=await assist(op).catch(()=>({error:true}));
+     if(r.error||r.wrongAccount){item.status="active";await store.put(key,item);return {accepted:false,wrongAccount:!!r.wrongAccount};}
+     cookies=!!r.cookies;
    }
+   if(item.github&&op==="done"&&!cookies){item.status="pending";await store.put(key,item);return {accepted:false};}
    item.status=op==="retry"?"pending":op;
    item.cookies=cookies;await store.put(key,item);
    if(op!=="retry")await this.enqueue({source:"external",kind:"human_help",id:"help:"+id,role:"external",data:{id,status:item.status,cookies}});
@@ -424,9 +448,17 @@ export default {async fetch(req,env){
  if(path==="/telegram"&&req.method==="POST"){
    if(!matches(req.headers.get("x-telegram-bot-api-secret-token"),env.TELEGRAM_WEBHOOK_SECRET))return json({},401);
    const item=event(await req.json(),env.TELEGRAM_OWNER_ID);
+   if(item?.role==="owner"&&item.text==="/help_github"){
+     const r=await stub.githubHelp();
+     await sendPart(env,r.active?"GitHub · misslea931-create\nCloudflare → Browser Run → Live Sessions → Open. Only sign in at https://github.com/login. Do not send codes here. Return to the GitHub home page, then send\n/help_done "+r.id+"\nCancel with /help_decline "+r.id:"Browser unavailable. Check the free quota.").catch(()=>{});
+     return json({accepted:!!r.active});
+   }
    const help=item?.role==="owner"&&item.text.match(/^\/help_(ready|done|decline|retry) ([a-f0-9-]{36})$/);
    if(help){
      const result=await stub.resolveHelp(help[2],help[1]);
+     if(help[1]==="done")await sendPart(env,result.wrongAccount?
+       "GitHub account not confirmed. Open https://github.com/ as misslea931-create and retry.":result.accepted?
+       (result.cookies?"Confirmed. Browser profile saved.":"Confirmed without a browser profile."):"Not confirmed. Check the session.").catch(()=>{});
      if(help[1]==="ready")await sendPart(env,result.active?
        "Cloudflare → Browser Run → Live Sessions → Open. После проверки /help_done "+help[2]+". При истечении сессии /help_retry "+help[2]:
        "Не удалось открыть сессию. Проверьте номер запроса и доступную квоту.").catch(()=>{});
@@ -450,6 +482,7 @@ export default {async fetch(req,env){
    const watcher=env.FirstDemo.getByName("gmail-watch-v1");
    return json(path==="/mail-enable"?await watcher.watch(true):await watcher.watchStatus());
  }
+ if(["/github-status","/github-check"].includes(path))return json(await stub.githubStatus(path==="/github-check"));
  if(path==="/independence")return json(await independence(env));
  if(["/signup-start","/signup-verify","/signup-use"].includes(path)){
    try{return json(await invoke(env,{action:"ackuna",op:path.slice(8)}));}
@@ -617,9 +650,9 @@ async function independence(env){
    const part=parts.find(p=>p.attachment)??parts.filter(p=>p.mime==="text/plain").at(-1);
    const file=await mail({op:"attachment",message,attachment:part.attachment,part:part.part});
    files.push(file.file);
-   checks.attachment=file.size===6;
+   checks.attachment=file.size===6&&(await mail({op:"fileRead",file:file.file,format:"text"})).text==="sample";
    const mime=await mail({op:"mime",message});files.push(mime.file);
-   checks.mime=mime.size>6;
+   checks.mime=mime.size>6&&!!(await mail({op:"fileRead",file:mime.file})).base64;
    const copy=await mail({op:"draft",mimeFile:mime.file});
    if(copy.data?.id)drafts.push(copy.data.id);
    checks.copy=!!copy.data?.id;
