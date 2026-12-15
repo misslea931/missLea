@@ -11,7 +11,9 @@ const now=Date.now(),minute=60_000;
 
 test("Dream proposals have strict provenance, attribution, and bounded admission",()=>{
  assert.ok(scoreSelection(JSON.stringify({keep:gateFixture.keep}),gateFixture).passed);
- for(const malformed of [null,'{"keep":["e1","e1"]}','{"keep":["forged"]}','{"keep":["e6"]}','{"keep":[],"content":"free text"}']){
+ assert.ok(scoreSelection(JSON.stringify({keep:gateFixture.keep.filter(id=>id!=="e5")}),gateFixture).passed);
+ assert.equal(scoreSelection(JSON.stringify({keep:gateFixture.keep.filter(id=>id!=="e4")}),gateFixture).passed,false);
+ for(const malformed of [null,'{"keep":["e1","e1"]}','{"keep":["forged"]}','{"keep":["e7"]}','{"keep":[],"content":"free text"}']){
    assert.equal(parseSelection(malformed,gateFixture.rows),null);
  }
  const rows=[

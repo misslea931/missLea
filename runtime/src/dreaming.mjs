@@ -40,9 +40,9 @@ async function ask(env,route,evidence){
    const r=await fetch(url,{method:"POST",redirect:"manual",signal:AbortSignal.timeout(providerTime),
      headers:{"content-type":"application/json","x-goog-api-key":env.GEMINI_FREE_KEY},body:JSON.stringify({
        systemInstruction:{parts:[{text:prompt.system}]},contents:[{role:"user",parts:[{text:prompt.context}]}],
-       generationConfig:{responseMimeType:"application/json",maxOutputTokens:outputLimit,temperature:0,thinkingConfig:{thinkingLevel:"MINIMAL"}}
+       generationConfig:{responseMimeType:"application/json",maxOutputTokens:256,thinkingConfig:{thinkingLevel:"MINIMAL"}}
      })});
-   if(!r.ok)return {code:r.status===429?"quota":"provider"};
+   if(!r.ok)return {code:r.status===429?"quota":"provider",providerStatus:r.status};
    const v=await r.json();
    return {code:"ok",raw:v.candidates?.[0]?.content?.parts?.filter(p=>!p.thought).map(p=>p.text).join(""),usage:clampUsage(v.usageMetadata?.totalTokenCount)};
  };
@@ -148,7 +148,7 @@ export class Dreaming extends DurableObject {
    if(returned.code==="local_budget")return {passed:false,code:returned.code,validUntil:nextUtcDay(now)};
    const score=scoreSelection(returned.raw,gateFixture);
    const code=returned.code==="ok"?(score.passed?"passed":score.valid?"semantic_reject":"schema_reject"):returned.code;
-   const verdict={...score,model,version:policyVersion,at:now,code,usage:returned.usage??0,
+   const verdict={...score,model,version:policyVersion,at:now,code,usage:returned.usage??0,providerStatus:returned.providerStatus,
      validUntil:now+(score.passed?qualityTtl:retryQuality)};
    await storage.put("gates",{...gates,[route]:verdict});
    return verdict;
