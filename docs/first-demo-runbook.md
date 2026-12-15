@@ -15,6 +15,10 @@ Miss Lea can inspect worker active and versions, restore deployed revisions, or 
 | access-review / contract | Check effective deployment identities and binding compatibility without returning secret data. |
 | self-check | Create isolated candidate keys, export and recover one from B2, roll back a temporary Worker and check cleanup. |
 | management | Read a D1 bookmark and verify agent and broker logic version history. |
+| memory-deploy | Apply pinned additive memory migrations and verify host, private agent and alarm continuity. |
+| memory-evaluate | Run the synthetic model gate during a free window and read its aggregate results. |
+| memory-start | Index prior dialogue receipts once and start the independent memory alarm. |
+| memory-status | Read the memory counts, current checkpoint and foreground alarm receipt. |
 | mail-status | Observe the separate email clock. |
 | user-retire | After successful renewal and removal of the temporary enrollment secret from Actions, confirm its removal from the current broker and test the stored grant again. |
 | user-check | Renew the GitHub App user authorization and verify the dedicated identity and both repositories. This rotates the grant and does not open a browser. |
