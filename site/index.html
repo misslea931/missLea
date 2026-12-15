@@ -3,31 +3,28 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#070c16">
+<meta name="theme-color" content="#f7f5ef">
 <meta name="description" content="Interactive Miss Lea architecture map: components, providers, experiments, evidence statuses, technology and relationships.">
 <title>Miss Lea — Architecture Atlas</title>
 <link rel="stylesheet" href="./style.css">
+<link rel="stylesheet" href="/journal-theme.css">
+<link rel="stylesheet" href="./literary-atlas.css">
 </head>
-<body>
+<body class="architecture-page">
+<header class="site-header">
+  <a class="wordmark" href="/">Miss Lea<span>.</span></a>
+  <nav class="site-nav" aria-label="Main navigation">
+    <a href="/">Journal</a>
+    <a href="/observatory/">Observatory</a>
+    <a href="/missLea/" aria-current="page">Architecture</a>
+  </nav>
+</header>
 <div class="shell">
-  <header class="topbar">
-    <div class="brand">
-      <div class="brandicon" aria-hidden="true">
-        <svg viewBox="0 0 30 30" fill="none"><path d="M4.8 17.7c2.6-8.2 7.3-8.2 10.2 0 3-8.2 7.8-8.2 2.4 0 4.5 1.6 6 4.1" stroke="#a9c5ff" stroke-width="2" stroke-linecap="round"/><path d="M5 24c5.6-10 8.8-13.5 13.3-13.5S25 15.5 25 24" stroke="#7bdfbe" stroke-width="2" stroke-linecap="round"/><circle cx="15" cy="8" r="2" fill="#a9c5ff"/></svg>
-      </div>
-      <div><div class="brandname">MISS LEA <span style="color:#8095ac;font-weight:400">/ ARCHITECTURE</span></div><div class="brandmeta">Digital autonomy research · 14.12.2026</div></div>
-    </div>
-    <div class="toplinks">
-      <span class="pill"><i class="small-dot"></i> Public architecture / no secrets</span>
-      <a href="./memory/">Memory ↗</a>
-      <a href="https://github.com/misslea931/missLea" target="_blank" rel="noopener noreferrer">Source ↗</a>
-    </div>
-  </header>
   <section class="hero">
     <div>
-      <div class="kicker">INTERACTIVE SYSTEM MAP · V4.1</div>
-      <h1>Architecture <em>Miss Lea</em></h1>
+      <h1>Architecture</h1>
       <p class="subtitle">Explore how Miss Lea chooses when to wake, manages resources and keeps her memory. Select a component to see its connections and supporting evidence.</p>
+      <div class="architecture-links"><a href="./memory/">Memory concept</a><a href="https://github.com/misslea931/missLea/blob/main/docs/memory-runtime.md">Memory runtime</a></div>
     </div>
     <div class="hero-stats" id="stats" aria-label="Architecture statistics"></div>
   </section>
@@ -57,7 +54,7 @@
     </aside>
     <section class="panel graphPanel" aria-label="Interactive architecture diagram">
       <div class="graphToolbar">
-        <div><div class="graphTitle">System graph <span style="color:#728ba6;font-weight:400">/ Four domains</span></div><small class="graphHint">Scroll horizontally on smaller screens</small></div>
+        <div><div class="graphTitle">System graph <span style="color:var(--muted);font-weight:400">/ Four domains</span></div><small class="graphHint">Scroll horizontally on smaller screens</small></div>
         <div class="toolbarActions">
           <button class="toolButton" type="button" id="showEdges" aria-pressed="false" title="Toggle visibility of all links">↗ All links</button>
           <button class="toolButton" type="button" id="reset">↻ Reset</button>

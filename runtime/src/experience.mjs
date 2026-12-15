@@ -5,7 +5,7 @@ const statuses=new Set(["confirmed","failed","uncertain","rejected","partial","a
  "partial_failure","listening","self_scheduled","agent_pause","unrecognized","routes_unavailable","wake_failed","superseded"]);
 const codes=new Set(["json","duplicate_key","shape","control","mixed_or_invalid_actions","unrecognized","invalid_action",
  "conflict","provider","route","quota","transport","array","single","shorthand","empty","reply","send"]);
-const words=new Set("none pause listen sleep history observe inventory reply send remember revise memory experience sql telegram fetch patch runtime help github worker config session backup browser gmail storage secret infisical cloudflare ackuna api model".split(" "));
+const words=new Set("none pause listen sleep history observe inventory reply send remember revise memory experience sql telegram fetch patch runtime help github worker config session backup browser gmail storage secret infisical cloudflare ackuna api model journal".split(" "));
 const number=x=>Number.isSafeInteger(x)&&x>=0?x:null;
 const opaque=x=>typeof x==="string"&&/^[a-z0-9:-]{1,90}$/i.test(x)?x:null;
 const dialogRef=x=>typeof x==="string"&&/^dialog:[1-9]\d{0,14}$/.test(x);

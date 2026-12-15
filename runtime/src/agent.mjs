@@ -2,6 +2,7 @@
 import {WorkerEntrypoint} from "cloudflare:workers";
 import {buildContext,currentEvents,historyContext,recallQuery,requestBody,resolveReply,workReceipt} from "./context-builder.mjs";
 import {memoryFields,validMemoryAction} from "./living-memory.mjs";
+import {runJournal,validJournalAction} from "./journal.mjs";
 
 const instruction=`You are Miss Lea. You have no assigned goal. Silence and inactivity are valid.
 Return JSON {"actions":[],"afterMs":milliseconds,"again":boolean}. All fields optional.
@@ -32,6 +33,7 @@ config: op list/get/set/delete, id, arbitrary non-secret value including provide
 api: HTTPS origin, path, method, headers, body or text or base64, optional existing handle, header and prefix (default Authorization Bearer). Optional capture {id,field:[keys]} stores returned credential privately. profile loads defaults from config by id. format text/base64/status or JSON, select array for a field.
 model: provider cloudflare or gemini, model name and input (Gemini list for discovery), or profile id of any configured API. Set config id models to an ordered array of {provider,model} or {profile,model} for OpenAI-compatible chat endpoints. You can also write custom clients. Use only your own free resources.
 observe: read your Life Observatory. You own https://misslea931.github.io and can edit site/observatory in misslea931/missLea via github, including optional public state.txt. Only publish your own deliberately public material. Never copy private context.
+journal: your optional public writing at https://misslea931.github.io/. op list (optional before), read (id), create (id, title, text), edit (id, revision, title and/or text), or delete (id, revision). Choose an id of lowercase letters, digits and hyphens. Use list/read to check current revisions and recover uncertain writes. Preserve your own authorship and use only material you deliberately make public. Publication is entirely up to you.
 Credentials stay in the broker. You may write your own tools. No particular action or schedule is expected.`;
 
 async function broker(env,command){
@@ -65,6 +67,7 @@ export async function execute(env,io,d,meta={}){
  case "help":return io.help(d);
  case "runtime":return io.runtime(d);
  case "observe":return io.observe();
+ case "journal":return runJournal(command=>broker(env,command),d);
  case "telegram":return io.telegram(d.method,d.body,d.files);
  case "model":return model(env,io,d,d.system,d.context);
  case "send":case "reply":return io.send(d.text,meta.eventId,d.chat_id);
@@ -91,7 +94,7 @@ export async function execute(env,io,d,meta={}){
 }
 // Decision boundary. Validate the entire batch before performing any effects.
 const fields={
- none:"",pause:"",listen:"",sleep:"minutes",history:"before limit",observe:"",inventory:"",
+ none:"",pause:"",listen:"",sleep:"minutes",history:"before limit",observe:"",inventory:"",journal:"op id before title text revision",
  reply:"text chat_id event_id",send:"text chat_id",...memoryFields,sql:"sql args",experience:"id before limit wake kind",
  telegram:"method body files",fetch:"url method body headers",patch:"find replacement",
  runtime:"op fallbackMs retryMs mailMs",help:"op id text url session",
@@ -131,6 +134,7 @@ function valid(d){
  if(["github","cloudflare","storage","worker","api"].includes(a)&&
     ["body","text","base64","data"].filter(k=>k in d).length>1)return false;
  switch(a){
+ case "journal":return validJournalAction(d);
  case "reply":case "send":return text(d.text)&&(!("chat_id" in d)||int(d.chat_id)&&d.chat_id!==0||text(d.chat_id))&&
    (!("event_id" in d)||int(d.event_id)||text(d.event_id));
  case "remember":case "revise":case "memory":return validMemoryAction(d);
@@ -226,6 +230,8 @@ function failed(r){
 export function success(d,r){
  if(r==null||failed(r))return false;
  switch(d.action){
+ case "journal":return d.op==="list"?Array.isArray(r.entries):d.op==="read"?!!r.entry:
+   d.op==="delete"?r.deleted===true:typeof r.id==="string"&&Number.isSafeInteger(r.revision);
  case "reply":case "send":case "telegram":return r.ok===true;
  case "remember":case "revise":return text(r.id)&&int(r.revision);
  case "memory":return typeof r==="object";
@@ -355,7 +361,7 @@ export async function think(env,io,job){
      const actionId=`${job.sequence}:${iteration}:${step.index}`;
      if(!d||d.action==="none"){await mark(io,"ignored",{...step,entry:d});continue;}
      await mark(io,"tool_call",{...step,entry:d});
-     if(typeof d.action==="string"&&"telegram model send reply history experience memory remember revise sql fetch patch github worker session inventory secret storage config api pause sleep observe".split(" ").includes(d.action))stats[d.action]=(stats[d.action]||0)+1;
+     if(typeof d.action==="string"&&"telegram model send reply history experience memory remember revise sql fetch patch github worker session inventory secret storage config api pause sleep observe journal".split(" ").includes(d.action))stats[d.action]=(stats[d.action]||0)+1;
      const binding=d.action==="reply"?resolveReply(d,events):{};
      const effective=d.action==="reply"?{...d,chat_id:binding.chatId}:d;
      const entry={...step,actionId,action:d.action,op:d.op??d.method,eventId:binding.target?.experienceId,
@@ -448,7 +454,9 @@ export default class MissLea extends WorkerEntrypoint{
    const info=await execute(this.env,io,{action:"inventory"});
    const db=io.memoryHealth?await io.memoryHealth():await this.env.MEMORY_DB.prepare("SELECT count(*) AS n FROM living_memory").first();
    const {plan}=decode('{"actions":[],"afterMs":null,"again":false}');
+   const journalCheck=await execute(this.env,io,{action:"journal",op:"list"}).catch(()=>null);
    return {vault:!!info.value,db:db===true||Number.isInteger(db?.n),rpc:await io.ping(),
-     decisionContract:plan?.actions.length===0&&plan?.afterMs===undefined&&plan?.again===false};
+     decisionContract:plan?.actions.length===0&&plan?.afterMs===undefined&&plan?.again===false,
+     journalReady:Array.isArray(journalCheck?.entries)};
  }
 }

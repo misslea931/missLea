@@ -844,7 +844,7 @@ export default {async fetch(req,env){
    const chat=await telegram(env,"getChat",{chat_id:env.TELEGRAM_OWNER_ID});
    return json({bot:bot.result?.username?.toLowerCase()==="missleademobot",webhook:info.result?.url==="https://misslea-first-demo.misslea931.workers.dev/telegram",
      chat:chat.result?.type==="private"&&String(chat.result.id)===env.TELEGRAM_OWNER_ID,status:info.status??200,db:probe.db===true,rpc:probe.rpc===true,
-     vault:probe.vault===true,decisionContract:probe.decisionContract===true});
+     vault:probe.vault===true,decisionContract:probe.decisionContract===true,journalReady:probe.journalReady===true});
  }
  return json({},404);
 }};

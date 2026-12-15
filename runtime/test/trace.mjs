@@ -9,8 +9,47 @@ const hook=registerHooks({resolve(specifier,context,next){
  if(specifier==="cloudflare:workers")return {shortCircuit:true,url:"data:text/javascript,export class WorkerEntrypoint{}"};
  return next(specifier,context);
 }});
-const {think,decode,success}=await import("../src/agent.mjs");
+const {think,decode,success,execute}=await import("../src/agent.mjs");
 hook.deregister();
+
+test("journal publishes exact text with revision checks and can remove a published entry",async()=>{
+ let bytes=Buffer.from('{"version":1,"entries":[]}'),sha="a".repeat(40),writes=0,stale=false;
+ const endpoint="/repos/misslea931/misslea931.github.io/contents/entries.json";
+ const env={TOOLS:{fetch:async (url,init)=>{
+   assert.equal(url,"https://broker.internal/");
+   const d=JSON.parse(init.body);
+   assert.equal(d.action,"github");
+   if(d.method==="GET"){
+     assert.equal(d.path,endpoint+"?ref=journal");
+     return Response.json({value:{status:200,data:{sha,encoding:"base64",content:bytes.toString("base64")}}});
+   }
+   assert.equal(d.path,endpoint);
+   assert.equal(d.body.branch,"journal");
+   assert.equal(d.body.sha,sha);
+   if(stale)return Response.json({value:{status:409}});
+   bytes=Buffer.from(d.body.content,"base64");
+   sha=(++writes).toString(16).padStart(40,"0");
+   return Response.json({value:{status:200,data:sha}});
+ }}};
+ const command=(op,args={})=>({...args,action:"journal",op});
+ const action=(op,args)=>execute(env,{},command(op,args));
+ const draft={id:"fixture",title:"A private test fixture",text:"First line\n\nSecond line \\ & <tag> \u2014 \u041f\u0440\u0438\u0432\u0435\u0442"};
+ assert.equal(decode({actions:[command("create",draft)]}).plan.actions.length,1);
+ assert.equal(decode({actions:[command("delete",{id:draft.id})]}).reason,"invalid_action");
+ const first=await action("create",draft);
+ assert.equal(first.revision,1);
+ assert.equal((await action("create",draft)).revision,1);
+ assert.equal(writes,1);
+ assert.equal((await action("read",{id:draft.id})).entry.text,draft.text);
+ assert.equal((await action("list")).entries[0].text,undefined);
+ stale=true;
+ assert.equal((await action("edit",{id:draft.id,revision:1,text:"Replacement"})).error,"journal_conflict");
+ stale=false;
+ assert.equal((await action("edit",{id:draft.id,revision:1,text:"Replacement"})).revision,2);
+ assert.equal((await action("delete",{id:draft.id,revision:1})).error,"journal_conflict");
+ assert.deepEqual(await action("delete",{id:draft.id,revision:2}),{id:draft.id,deleted:true});
+ assert.equal((await action("list")).entries.length,0);
+});
 
 test("trace redaction handles duplicate JSON, sensitive results, auth and private URLs",()=>{
  const env={TELEGRAM_BOT_TOKEN:"fixture-only-token",DEMO_ADMIN_TOKEN:"private-root"};

@@ -1,6 +1,6 @@
 const count=x=>Number.isSafeInteger(x)&&x>=0?x:null;
 const day=86400000;
-export const tools="telegram model send reply history remember revise memory experience sql fetch patch github worker session inventory secret storage config api pause sleep observe".split(" ");
+export const tools="telegram model send reply history remember revise memory experience sql fetch patch github worker session inventory secret storage config api pause sleep observe journal".split(" ");
 export function metrics(v){
  if(!v||typeof v!=="object")return null;
  const out={};

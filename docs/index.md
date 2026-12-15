@@ -9,7 +9,7 @@
 | Access | [Digital Independence III](digital-independence.md), [interface and exceptions](delegated-access.md), [grant audit](grant-audit.md) |
 | Diagnostics | [Private runtime trace](runtime-trace.md), [decision execution](decision-integrity.md) |
 | Recovery | [Runbook](first-demo-runbook.md), [private deployment](https://github.com/misslea931/misslea-operator) |
-| Public surfaces | [Atlas](../site/README.md), [Observatory](../site/observatory/README.md) |
+| Public surfaces | [Personal Journal](journal.md), [Atlas](../site/README.md), [Observatory](../site/observatory/README.md) |
 | Memory | [Memory runtime](memory-runtime.md), [concept](memory-concept.md) and [historical roadmap](memory-cloudflare-roadmap.md) |
 
 ## Historical evidence

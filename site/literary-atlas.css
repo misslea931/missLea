@@ -1,0 +1,101 @@
+.architecture-page {
+  --text: #24211f;
+  --muted: #625e57;
+  --faint: #71695f;
+  --shadow: 0 12px 40px #2c231f24;
+  --radius: 3px;
+  font-family: var(--sans, system-ui);
+}
+.architecture-page .hero {
+  max-width: 1160px;
+  margin: 0 auto;
+  padding: clamp(42px, 6vw, 85px) 0 clamp(32px, 4vw, 52px);
+}
+.architecture-page .hero h1, .memory-page h1 {
+  color: #24211f;
+  font: 400 clamp(50px, 7vw, 92px)/1 var(--serif, Georgia);
+  letter-spacing: -.075em;
+}
+.architecture-page .subtitle {
+  max-width: 40em;
+  font: 400 clamp(17px, 1.5vw, 21px)/1.5 var(--serif, Georgia);
+}
+.architecture-links { display: flex; flex-wrap: wrap; gap: 18px; margin-top: 16px; }
+.architecture-links a { text-decoration: underline; text-underline-offset: 3px; }
+.architecture-page a, .memory-page a { color: #6b4236; }
+.architecture-page .stat, .architecture-page .notice, .architecture-page .panel,
+.architecture-page .sidebar, .architecture-page .detail, .architecture-page .roadmap,
+.architecture-page .step, .architecture-page .lane, .architecture-page .node,
+.architecture-page .searchbox, .architecture-page .toolButton, .architecture-page .dSource,
+.architecture-page .pillStatus, .architecture-page .tag, .architecture-page .connection {
+  border-color: #cec8bc;
+  border-radius: 3px;
+  background: #fcfaf5;
+  box-shadow: none;
+  color: #24211f;
+}
+.architecture-page .stat b { color: #24211f; font: 400 26px/1.1 var(--serif, Georgia); }
+.architecture-page .notice b, .architecture-page .graphTitle, .architecture-page .diagramFooter strong,
+.architecture-page .detailEmpty h3, .architecture-page .nodeName { color: #24211f; }
+.architecture-page .graphViewport {
+  background: #f0ece4;
+  background-image: radial-gradient(#cec8bc 1px, transparent 1px);
+  background-size: 19px 19px;
+  scrollbar-color: #a39788 #f0ece4;
+}
+.architecture-page .graphToolbar, .architecture-page .diagramFooter,
+.architecture-page .laneHeader, .architecture-page .dProvider { border-color: #cec8bc; }
+.architecture-page .lane { border-top-color: var(--lane); }
+.architecture-page .diagram .lane[data-lane="control"] { --lane: #82667c; }
+.architecture-page .diagram .lane[data-lane="runtime"] { --lane: #566a79; }
+.architecture-page .diagram .lane[data-lane="compute"] { --lane: #8d642f; }
+.architecture-page .diagram .lane[data-lane="storage"] { --lane: #506b57; }
+.architecture-page .subtitle, .architecture-page .stat small, .architecture-page .panelhead,
+.architecture-page .graphHint, .architecture-page .nodeSubtitle, .architecture-page .providerTag,
+.architecture-page .lane p, .architecture-page .footer, .architecture-page .subtle,
+.architecture-page .diagramFooter, .architecture-page .dDetail, .architecture-page .detailEmpty,
+.architecture-page .dProvider, .architecture-page .dProvider span, .architecture-page .legendItem,
+.architecture-page .roadmap p, .architecture-page .step p, .architecture-page .dSectionTitle,
+.architecture-page .dKicker, .architecture-page .connection span, .architecture-page .emptyNoResult,
+.architecture-page .searchbox input::placeholder { color: #625e57; }
+.architecture-page .searchbox input, .architecture-page .filter, .architecture-page .filter .count { color: #403832; }
+.architecture-page .divline, .architecture-page .filter .ficon { background: #e7e1d6; color: #493d34; }
+.architecture-page .filter:hover, .architecture-page .filter.active, .architecture-page .toolButton:hover,
+.architecture-page .toolButton.active, .architecture-page .connection:hover, .architecture-page .dSource:hover {
+  background: #e9e2d5;
+  color: #24211f;
+}
+.architecture-page .node:hover, .architecture-page .node.active { border-color: #805746; background: #f3e8dd; }
+.architecture-page .node.active { outline: 1px solid #805746; }
+.architecture-page .kicker, .architecture-page .stepNum, .architecture-page .notice .spark { color: #6b4236; }
+.architecture-page .ownerTag { color: #4b3b31; background: #e9e0d3; }
+.architecture-page .ownerTag.external { color: #5b4426; background: #efe1c9; }
+.architecture-page .ownerTag.mix { color: #574460; background: #ebe2ed; }
+.architecture-page .ownerTag.policy { color: #344b3b; background: #e2e8de; }
+.architecture-page .detailEmpty .glyph { color: #6b4236; background: #efe9dd; border-color: #cec8bc; border-radius: 3px; }
+.architecture-page .step.current { border-color: #805746; background: #f3e8dd; }
+.architecture-page .step.current::before { content: none; }
+.architecture-page .detailOpen h2, .architecture-page .roadmap h2 { font-family: var(--serif, Georgia); }
+.architecture-page :focus-visible, .memory-page :focus-visible { outline: 2px solid #6b4236; outline-offset: 3px; }
+.memory-page {
+  --text: #24211f;
+  --muted: #625e57;
+  --dim: #625e57;
+  --line: #cec8bc;
+  --surface: #fcfaf5;
+  --mint: #506b57;
+  --purple: #775f77;
+  --gold: #8d642f;
+}
+.memory-page h2, .memory-page .bigquote { font-family: var(--serif, Georgia); font-weight: 400; }
+.memory-page .lead, .memory-page .toc a, .memory-page .note { color: #544d46; }
+.memory-page .board, .memory-page .node, .memory-page .node.primary, .memory-page .mirror,
+.memory-page .slab, .memory-page .graph, .memory-page .formula, .memory-page .note {
+  background: #f3eee4;
+  color: #24211f;
+  border-color: #cec8bc;
+  border-radius: 3px;
+}
+.memory-page .card, .memory-page .step, .memory-page details { border-radius: 3px; }
+.memory-page .chip { background: #fcfaf5; color: #465847; }
+.memory-page .toc a:hover { color: #6b4236; }

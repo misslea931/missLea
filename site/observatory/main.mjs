@@ -99,7 +99,7 @@ function render(){
  const status=d.active?"Awake":d.mode==="listening"?"Waiting for event":d.mode==="active"?(d.next>d.asOf?"At rest":"Wake due"):"Paused";
  const stale=failed||(d.next!=null&&Date.now()>d.next);
  root.innerHTML=`
- <header><a class="brand" href="/">${star}miss Lea</a><nav><a href="#vital">Observatory</a><a href="/missLea/">Atlas ↗</a></nav><span class="sync">${stale?"Last reading":"Updated"} · ${time(d.asOf)} UTC</span></header>
+ ${document.querySelector(".site-header")?"":`<header><a class="brand" href="/">${star}Miss Lea</a><nav><a href="/">Journal</a><a href="/missLea/">Architecture</a></nav><span class="sync">${stale?"Last reading":"Updated"} · ${time(d.asOf)} UTC</span></header>`}
  <section class="hero"><div><div class="eyebrow"><em></em> ${stale?"Last seen · ":""}${status} <span> / </span> <span id="age"></span></div>
  <h1>Life <i>Observatory</i></h1>
  <p>A personal record of waking, thinking and remembering.</p>
