@@ -4,7 +4,7 @@ The [interpreter](../runtime/src/agent.mjs) validates the full decision before d
 
 Use an ordered `actions` array with an action discriminator on each entry, or one action with its arguments at the top level. One nonblank string under `reply`, `send` or `remember` is also recognized. The JSON parser checks raw strings for duplicate keys. A provider SDK that already converted JSON to an object may have discarded duplicates.
 
-Unknown actions, unsupported arguments, invalid control fields and conflicting clock choices reject the batch before effects. The broker and individual tools validate provider-specific details. A malformed decision terminates the current decision. Provider availability failures can use the next configured route. The trace retains the response after redaction, its validation or dispatch outcome, ordered calls and receipts.
+Unknown actions, unsupported arguments, invalid control fields and conflicting clock choices reject the batch before effects. An omitted or explicitly null `afterMs` selects the existing idle schedule. The broker and individual tools validate provider-specific details. A malformed decision terminates the current decision. Provider availability failures can use the next configured route. The trace retains the response after redaction, its validation or dispatch outcome, ordered calls and receipts.
 
 ## Context and delivery
 

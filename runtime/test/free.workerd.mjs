@@ -170,7 +170,7 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
  for(const privateText of ["Hello","XXXX","chosen","any-model",token,"fixture"])assert.ok(!JSON.stringify(v).includes(privateText));
  assert.ok((await object.transport()).delivered);assert.ok((await object.transport()).delivered);
  assert.equal(outbound.length,4);assert.equal((await status()).replies,3);
- const p=await object.probe();assert.ok(p.db && p.rpc && p.vault);
+ const p=await object.probe();assert.ok(p.db && p.rpc && p.vault && p.decisionContract);
  listen=true;
  await post(42,101);
  for(let i=0;i<60&&(await status()).mode!=="listening";i++)await new Promise(r=>setTimeout(r,50));

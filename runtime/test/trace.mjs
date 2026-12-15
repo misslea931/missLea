@@ -97,7 +97,12 @@ test("shorthand, canonical actions, identity instruction and no implicit replay"
  assert.ok(a.inputs[0].system.endsWith("Credentials stay in the broker. You may write your own tools. No particular action or schedule is expected."));
  assert.deepEqual((await play([{action:"send",text:"hello"}],[],true)).sends,["hello"]);
  assert.deepEqual(decode({remember:"idea"}).plan.actions,[{action:"remember",text:"idea"}]);
- for(const x of [{},{actions:[]},{action:"none"}])assert.equal((await play([x])).result.code,"no_action");
+ for(const x of [{},{actions:[]},{action:"none"},'{"actions":[],"afterMs":null,"again":false}']){
+   const quiet=await play([x]);
+   assert.equal(quiet.result.code,"no_action");
+   assert.equal(quiet.result.afterMs,undefined);
+   assert.deepEqual(quiet.sends,[]);
+ }
 });
 test("reject ambiguous or malformed batches before any side effects",async()=>{
  const send={action:"reply",text:"hello"};
@@ -105,7 +110,7 @@ test("reject ambiguous or malformed batches before any side effects",async()=>{
    {message:"hello"},{reply:"hi",chat_id:42},{reply:" "},{actions:[],action:"send",text:"hello"},
    {...send,chatId:42},{actions:[send,null]},{actions:[send,{reply:"hi"}]},
    {actions:[send,{action:"remember"}]},{actions:[send,{action:"bogus"}]},
-   {actions:[send,{action:"sleep",minutes:1}],afterMs:0},{...send,again:"false"}]){
+   {actions:[send,{action:"sleep",minutes:1}],afterMs:0},{...send,again:"false"},{actions:[],afterMs:"null"}]){
    const a=await play([x,{reply:"fallback"}],[1,2]);
    assert.equal(a.result.code,"unrecognized",JSON.stringify(x));
    assert.deepEqual(a.sends,[]);

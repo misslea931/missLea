@@ -198,8 +198,9 @@ export function decode(raw){
    catch{return {reason:"json"};}
  }
  if(!object(parsed))return {reason:"shape"};
- const {again,afterMs,...command}=parsed;
- if("again" in parsed&&typeof again!=="boolean"||"afterMs" in parsed&&!delay(afterMs))return {reason:"control"};
+ const {again,afterMs:requestedDelay,...command}=parsed;
+ const afterMs=requestedDelay??undefined;
+ if("again" in parsed&&typeof again!=="boolean"||afterMs!==undefined&&!delay(afterMs))return {reason:"control"};
  const keys=Object.keys(command);
  let actions=[],dispatch="empty";
  if("actions" in command){
@@ -446,6 +447,8 @@ export default class MissLea extends WorkerEntrypoint{
  async check(io){
    const info=await execute(this.env,io,{action:"inventory"});
    const db=io.memoryHealth?await io.memoryHealth():await this.env.MEMORY_DB.prepare("SELECT count(*) AS n FROM living_memory").first();
-   return {vault:!!info.value,db:db===true||Number.isInteger(db?.n),rpc:await io.ping()};
+   const {plan}=decode('{"actions":[],"afterMs":null,"again":false}');
+   return {vault:!!info.value,db:db===true||Number.isInteger(db?.n),rpc:await io.ping(),
+     decisionContract:plan?.actions.length===0&&plan?.afterMs===undefined&&plan?.again===false};
  }
 }
