@@ -11,25 +11,25 @@ export const categories=[
     "id": "control",
     "title": "IDENTITY & CONTROL",
     "subtitle": "Who is authorized to control dedicated accounts",
-    "tone": "#c6a3ff"
+    "tone": "#76576c"
   },
   {
     "id": "runtime",
     "title": "AGENT RUNTIME",
     "subtitle": "Minimal independent agent lifecycle",
-    "tone": "#79c9ff"
+    "tone": "#435c6d"
   },
   {
     "id": "compute",
     "title": "INTELLIGENCE & COMPUTE",
     "subtitle": "Models and replaceable compute resources",
-    "tone": "#eebd80"
+    "tone": "#845a26"
   },
   {
     "id": "storage",
     "title": "STORAGE & CONTINUITY",
     "subtitle": "State, storage and recovery",
-    "tone": "#78d8b0"
+    "tone": "#486853"
   }
 ];
 
@@ -38,19 +38,19 @@ export const statuses=[
     "id": "verified",
     "title": "Live verified",
     "short": "Live verified",
-    "color": "#72dab8"
+    "color": "#4a7859"
   },
   {
     "id": "code",
     "title": "Code / CI",
     "short": "Code / CI",
-    "color": "#83bdfd"
+    "color": "#546d80"
   },
   {
     "id": "lab",
     "title": "Separate evidence",
     "short": "Separate",
-    "color": "#e9bc75"
+    "color": "#a06b2e"
   }
 ];
 

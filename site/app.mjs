@@ -38,8 +38,8 @@ function updateCounts(){
  };
  dom.stats.innerHTML=`
  <div class="stat"><b>${nums.total}</b><small>Components</small></div>
- <div class="stat"><b style="color:#7bdfbf">${nums.real}</b><small>Verified in environment*</small></div>
- <div class="stat"><b style="color:#8fc5ff">${nums.code}</b><small>Code / CI</small></div>
+ <div class="stat"><b>${nums.real}</b><small>Verified in environment</small></div>
+ <div class="stat"><b>${nums.code}</b><small>Code / CI</small></div>
  <div class="stat"><b>${edges.length}</b><small>Relationships</small></div>`;
 }
 function nav(){
@@ -119,7 +119,7 @@ function renderDetail(){
     <div class="tags">${n.tags.map(t=>`<span class="tag">${escapeHtml(t)}</span>`).join("")}</div>
     <div class="dSectionTitle">Relationships <span style="color:#637d9a">(${related.length})</span></div>
     <div class="connections" id="connections">
-      ${related.length?"":'<div style="color:#94a6bd;font-size:12px">No explicit relationships</div>'}
+      ${related.length?"":'<div class="emptyNoResult">No explicit relationships</div>'}
     </div>
     ${n.source?`<a class="dSource" href="${escapeHtml(n.source)}" target="_blank" rel="noopener noreferrer">↗ Open source / evidence</a>`:""}
   </div>`;
@@ -169,7 +169,7 @@ function drawLines(){
    const path=document.createElementNS(svgNS,"path");
    path.setAttribute("d",`M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${c1x.toFixed(1)} ${y1.toFixed(1)}, ${c2x.toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`);
    path.setAttribute("fill","none");
-   path.setAttribute("stroke",isFocused?"#a1caff":"#537395");
+   path.setAttribute("stroke",isFocused?"#815341":"#8a8176");
    path.setAttribute("stroke-width",isFocused?"1.8":"1");
    path.setAttribute("opacity",isFocused?"0.76":"0.13");
    if(!isFocused)path.setAttribute("stroke-dasharray","3 5");
