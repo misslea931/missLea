@@ -15,7 +15,8 @@ export class HostFixture extends DurableObject{
  async dreamAdmission(token){
    if(token!==this.env.DEMO_ADMIN_TOKEN)throw Error("scope");
    const state=await this.ctx.storage.get("state")??{};
-   return {allowed:!state.busy,active:!!state.busy,queued:state.busy?1:0,generation:state.generation??1,nextAt:null,cloudflareCalls:0};
+   return {allowed:!state.busy&&!state.queued,active:!!state.busy,queued:state.queued||0,
+     generation:state.generation??1,nextAt:null,cloudflareCalls:0};
  }
  async dreamSources(refs,token){
    if(token!==this.env.DEMO_ADMIN_TOKEN)throw Error("scope");
@@ -28,8 +29,11 @@ export class HostFixture extends DurableObject{
  }
  async dreamMaintain(token){
    if(token!==this.env.DEMO_ADMIN_TOKEN)throw Error("scope");
+   const maintained=(await this.ctx.storage.get("maintained"))??0;
+   await this.ctx.storage.put("maintained",maintained+1);
    return {ok:true};
  }
+ passes(){return this.ctx.storage.get("maintained");}
 }
 
 export class ModelFixture extends WorkerEntrypoint{

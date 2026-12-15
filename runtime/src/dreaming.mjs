@@ -172,9 +172,11 @@ export class Dreaming extends DurableObject {
    const [policy,admission,stats,prior,pendingDelivery]=await Promise.all([memoryPolicy(db),host(this.env).dreamAdmission(this.env.DEMO_ADMIN_TOKEN),
      storage.get("wake-stats").then(x=>x??{}),storage.get("status"),storage.get("delivery-pending")]);
    const window=wakeWindow(stats,admission,start);
-   if(!window.canStart)return {next:window.checkAt,code:"foreground"};
-   const cp=await checkpoint(db);
-   if(!cp)return {next:start+hour,code:"schema_wait"};
+   // A paused or listening foreground can keep a deferred inbox for days.
+   // Bounded expiry and delivery recovery still run while no wake is imminent.
+   const canMaintain=Number.isSafeInteger(admission.generation)&&!admission.active&&
+     (admission.nextAt==null||admission.nextAt-start>=30_000);
+   if(!window.canStart&&!canMaintain)return {next:window.checkAt,code:"foreground"};
    const maintenanceDue=(prior?.maintained??0)<start-12*hour;
    if(pendingDelivery||maintenanceDue){
      const result=await host(this.env).dreamMaintain(this.env.DEMO_ADMIN_TOKEN);
@@ -188,6 +190,12 @@ export class Dreaming extends DurableObject {
      await memoryMaintenance(db,{experience,now:start});
      await storage.put("status",{...prior,maintained:start});
    }
+   if(!window.canStart){
+     const next=admission.nextAt==null&&!admission.active?start+(admission.queued?hour:12*hour):window.checkAt;
+     return {next,code:"foreground"};
+   }
+   const cp=await checkpoint(db);
+   if(!cp)return {next:start+hour,code:"schema_wait"};
    if(!policy.dreaming)return {next:start+12*hour,code:"disabled"};
    const batch=await rows(db.prepare(`SELECT sequence,id,at,kind,origin,detail,compact,source_ref FROM experience_stream
      WHERE eligible=1 AND sequence>? AND expires_at>? ORDER BY sequence LIMIT ?`).bind(cp.cursor,start,maxBatch));

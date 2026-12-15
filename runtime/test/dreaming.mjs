@@ -89,4 +89,12 @@ test("separate Workerd scheduler gates live rows, checkpoints a grounded note, a
  const foreground=await dream.tick();
  assert.equal(foreground.code,"foreground");
  assert.equal(foreground.budget.attempts,3);
+ const maintenance=dreams.get(dreams.idFromName("deferred-input"));
+ const maintained=await host.passes();
+ await host.update({generation:3,busy:false,queued:1});
+ const paused=await maintenance.tick();
+ assert.equal(paused.code,"foreground");
+ assert.equal(paused.budget,undefined);
+ assert.equal(paused.checkpoint.cursor,1);
+ assert.equal(await host.passes(),maintained+1);
 });

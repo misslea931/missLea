@@ -24,7 +24,7 @@ A separate alarm watches for an adaptive number of eligible new episodes or agei
 
 The tested model receives bounded, attributed evidence and proposes a strict list of event IDs. Zod checks the proposal shape. The runtime verifies each ID and constructs the memory text from the source with explicit attribution. Model prose never becomes a memory through this path. Only attributable durable reports, working agreements, lessons and confirmed outcomes are eligible. The synthetic model gate checks chronology, attribution, corrections, prompt injection, tentative claims and uncertain effects before private writes. The gate requires every chronology anchor, no false selections and at least 80% recall. Both the deployed Gemma and Gemini routes are evaluated. Only the approved Cloudflare route receives private dream evidence by default. Failed gates stay closed and are retried automatically.
 
-Each D1 batch advances its checkpoint with the current lease generation and purge epoch. A foreground-generation fence protects the final commit. Private records never appear in quality receipts or public metrics. Decay, expiry and capacity maintenance require no inference. Dreaming uses its own daily call cap and defers when foreground use grows.
+Each D1 batch advances its checkpoint with the current lease generation and purge epoch. A foreground-generation fence protects the final commit. Private records never appear in quality receipts or public metrics. Decay, expiry and capacity maintenance require no inference. Bounded expiry can run with deferred inbox items during prolonged inactivity. Dreaming uses its own daily call cap and defers when foreground use grows.
 
 ## Context and execution
 
