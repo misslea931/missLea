@@ -8,6 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: read
   pages: write
   id-token: write
@@ -43,6 +44,27 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: ./site
+          name: github-pages-${{ github.run_attempt }}
+      - name: Confirm the Pages artifact is visible
+        env:
+          ACTIONS_READ_TOKEN: ${{ github.token }}
+          PAGES_ARTIFACT: github-pages-${{ github.run_attempt }}
+        run: |
+          node --input-type=module <<'JS'
+          import {setTimeout as delay} from "node:timers/promises";
+          const {GITHUB_API_URL,GITHUB_REPOSITORY,GITHUB_RUN_ID,ACTIONS_READ_TOKEN,PAGES_ARTIFACT}=process.env;
+          const url=new URL(`${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts`);
+          url.searchParams.set("name",PAGES_ARTIFACT);
+          for(let attempt=0;attempt<12;attempt++){
+            const response=await fetch(url,{headers:{authorization:`Bearer ${ACTIONS_READ_TOKEN}`},
+              signal:AbortSignal.timeout(6000)});
+            if(response.ok&&(await response.json()).artifacts?.some(a=>a.name===PAGES_ARTIFACT&&!a.expired))process.exit(0);
+            await delay(2000);
+          }
+          throw Error("The current Pages artifact is not visible to GitHub Actions.");
+          JS
       - name: Deploy GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
