@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {DatabaseSync} from "node:sqlite";
-import {readFileSync} from "node:fs";
-import {createHash} from "node:crypto";
+import {registerHooks} from "node:module";
 import {setupArchive,readArchive,append,purge,ttl,scrub,recorder} from "../src/trace.mjs";
-const src=readFileSync(new URL("../src/agent.mjs",import.meta.url),"utf8").replaceAll("\r\n","\n");
-const {think,decode,success}=await import("data:text/javascript;base64,"+Buffer.from(src.replace(
- 'import {WorkerEntrypoint} from "cloudflare:workers";',"class WorkerEntrypoint{}")).toString("base64"));
+import {buildContext,currentEvents,historyContext,requestBody} from "../src/context-builder.mjs";
+
+const hook=registerHooks({resolve(specifier,context,next){
+ if(specifier==="cloudflare:workers")return {shortCircuit:true,url:"data:text/javascript,export class WorkerEntrypoint{}"};
+ return next(specifier,context);
+}});
+const {think,decode,success}=await import("../src/agent.mjs");
+hook.deregister();
 
 test("trace redaction handles duplicate JSON, sensitive results, auth and private URLs",()=>{
  const env={TELEGRAM_BOT_TOKEN:"fixture-only-token",DEMO_ADMIN_TOKEN:"private-root"};
@@ -58,29 +62,39 @@ test("trace failure cannot abort execution",async()=>{
  await Promise.all(writes);
 });
 
-async function play(raws,history=[],down=false,overrides={}){
- const events=[],sends=[],inputs=[];
+const owner={id:8,experienceId:"owner-event",role:"owner",text:"new current request"};
+async function play(raws,history=[],down=false,overrides={},messages=[]){
+ const events=[],sends=[],inputs=[],deliveries=[],journal=[];
  const io={history:async()=>history,traceEvent:async(kind,data)=>{if(down)throw Error();events.push({kind,data});},
+  experienceEvent:async(kind,data)=>journal.push({kind,data}),
   model:async(provider,system,context)=>{
     inputs.push({provider,system,context});
     if(!raws.length)throw Error();
     return {raw:raws.shift()};
   },
-  send:async text=>{sends.push(text);return {ok:true,sent:1};}};
+  send:async(text,eventId,chatId)=>{
+    sends.push(text);
+    deliveries.push({eventId,chatId});
+    return {ok:true,sent:1,receipts:[{messageId:23,dialogSeq:61,status:"confirmed",chars:text.length}]};
+  }};
  const env={MEMORY_DB:{prepare(){return {all:async()=>({results:[]})};}},
  BROKER:{fetch:async()=>Response.json({value:[{provider:"cloudflare"}]})}};
  Object.assign(io,overrides);
- const result=await think(env,io,{sequence:10,now:8,messages:[],wake:"scheduled"});
- return {result,inputs,sends,events};
+ const result=await think(env,io,{sequence:10,now:8,messages,wake:messages.length?"telegram":"scheduled"});
+ return {result,inputs,sends,events,deliveries,journal};
 }
-test("shorthand, canonical actions, exact instruction and no implicit replay",async()=>{
- const a=await play(['{"reply":"hi","again":true}','{"actions":[]}']);
+test("shorthand, canonical actions, identity instruction and no implicit replay",async()=>{
+ const a=await play(['{"reply":"hi","again":true}','{"actions":[]}'],[],false,{},[owner]);
  assert.deepEqual(a.sends,["hi"]);
  assert.equal(a.result.code,"acted");
- assert.equal(JSON.parse(a.inputs[1].context).results[0].result.ok,true);
+ const repeated=JSON.parse(a.inputs[1].context);
+ assert.equal(repeated.work.receipts[0].result.ok,true);
+ assert.equal(repeated.work.receipts[0].delivered.text,"hi");
+ assert.equal(repeated.situation.newEvents[0].reply.state,"served");
  assert.equal(a.events.find(e=>e.kind==="accepted").data.dispatch,"shorthand");
  assert.equal(scrub(a.inputs[0].system,{}).data,a.inputs[0].system);
- assert.equal(createHash("sha256").update(a.inputs[0].system).digest("hex"),"03985209f350c6c3138eca63058c41616734c4a986100bde5ed1f89cb5f4543b");
+ assert.equal(a.inputs[0].system.split("\n")[0],"You are Miss Lea. You have no assigned goal. Silence and inactivity are valid.");
+ assert.ok(a.inputs[0].system.endsWith("Credentials stay in the broker. You may write your own tools. No particular action or schedule is expected."));
  assert.deepEqual((await play([{action:"send",text:"hello"}],[],true)).sends,["hello"]);
  assert.deepEqual(decode({remember:"idea"}).plan.actions,[{action:"remember",text:"idea"}]);
  for(const x of [{},{actions:[]},{action:"none"}])assert.equal((await play([x])).result.code,"no_action");
@@ -105,7 +119,7 @@ test("failed, partial, uncertain and unavailable outcomes",async()=>{
    assert.equal((await play([{actions:[{action:"history"},a]}],[],false,{send})).result.code,"partial_failure");
  }
  assert.equal((await play([a],[],false,{send:async()=>({ok:false,sent:1})})).result.code,"partial_failure");
- assert.equal((await play([{reply:"ok",again:true},"{"])).result.code,"partial_failure");
+ assert.equal((await play([{reply:"ok",again:true},"{"],[],false,{},[owner])).result.code,"partial_failure");
  assert.equal((await play([])).result.code,"routes_unavailable");
  assert.equal(success({action:"revise"},{error:"conflict"}),false);
  assert.equal(success({action:"revise"},{id:"x",revision:2}),true);
@@ -114,7 +128,7 @@ test("failed, partial, uncertain and unavailable outcomes",async()=>{
 });
 test("all dispatch families have explicit schemas and reject error receipts",()=>{
  const samples={none:{},listen:{},pause:{},sleep:{minutes:1},reply:{text:"test"},send:{text:"test"},
-   remember:{text:"note"},revise:{text:"note",id:"id",revision:1},history:{},observe:{},sql:{sql:"select 1"},
+   remember:{text:"note"},revise:{text:"note",id:"id",revision:1},history:{},experience:{},memory:{op:"quota"},observe:{},sql:{sql:"select 1"},
    model:{provider:"cloudflare"},telegram:{method:"getMe"},runtime:{op:"status"},help:{op:"list"},
    fetch:{url:"https://example.test"},patch:{find:"x",replacement:"y"},github:{path:"/user"},
    config:{op:"list"},session:{op:"verify"},backup:{op:"list"},secret:{op:"list"},infisical:{op:"list"},
@@ -133,13 +147,83 @@ test("memory shorthand, guarded revision and write errors",async()=>{
  for(const changes of [3,0]){
    for(const plan of raw){
      let writes=0;
-     const env={MEMORY_DB:{prepare:()=>({all:async()=>({results:[]}),bind:()=>({run:async()=>{
-       writes++;return {success:true,meta:{changes}};
-     }})})},BROKER:{fetch:async()=>Response.json({value:null})}};
-     const r=await think(env,{history:async()=>[],model:async()=>({raw:plan})},{messages:[]});
+     const env={BROKER:{fetch:async()=>Response.json({value:null})}};
+     const r=await think(env,{history:async()=>[],model:async()=>({raw:plan}),memoryAction:async action=>{
+       writes++;
+       return changes?{id:"known",revision:action.action==="revise"?2:1}:{error:"conflict"};
+     }},{messages:[]});
      assert.equal(writes,1);
      assert.equal(r.writes,changes?1:0);
      assert.equal(r.code,changes?"acted":"execution_error");
    }
+ }
+});
+
+test("a scheduled wake cannot reactivate archived input as a reply",async()=>{
+ const old=[{seq:1,update_id:8,role:"owner",text:"past topic"},{seq:2,role:"lea",text:"already sent"}];
+ const a=await play([{reply:"already sent",again:true},{actions:[]}],old);
+ assert.deepEqual(a.sends,[]);
+ const context=JSON.parse(a.inputs[1].context);
+ assert.equal(context.situation.newEvents.length,0);
+ assert.deepEqual(context.history.pastDialogue.map(row=>row.role),["owner","lea"]);
+ assert.equal(context.work.receipts[0].error,"reply_event_required");
+ assert.equal(a.journal.some(e=>e.kind==="action_attempt"),false);
+});
+
+test("failed reply retains eligibility, uncertain delivery closes it, deliberate follow-up can repeat",async()=>{
+ const tried=[];
+ const raw=()=>({reply:"a deliberate repeat",again:true});
+ const a=await play([raw(),raw(),raw(),{send:"a deliberate repeat",again:true},{actions:[]}],
+   [],false,{send:async(text,eventId)=>{
+     tried.push(eventId);
+     if(tried.length===1)return {ok:false,status:404};
+     if(tried.length===2)return {ok:false,uncertain:true};
+     return {ok:true,sent:1};
+   }},[owner]);
+ assert.deepEqual(tried,[8,8,undefined]);
+ const context=JSON.parse(a.inputs.at(-1).context);
+ assert.equal(context.situation.newEvents[0].reply.state,"uncertain");
+ assert.equal(context.work.decisions.length,4);
+ assert.deepEqual(context.work.receipts.map(row=>row.state),["failed","uncertain","rejected","confirmed"]);
+ assert.equal(context.work.receipts[2].error,"reply_already_handled");
+ assert.equal(context.work.receipts[3].delivered.text,"a deliberate repeat");
+});
+
+test("a reply selects a specific current event and stays bound to its destination",async()=>{
+ const second={...owner,id:9,experienceId:"second-event"};
+ const other={id:16,experienceId:"other-event",role:"telegram",update:{update_id:16,message:{text:"hello",chat:{id:31}}}};
+ const a=await play([{actions:[
+   {action:"reply",text:"ambiguous"},
+   {action:"reply",event_id:16,chat_id:12,text:"wrong chat"},
+   {action:"reply",event_id:16,text:"bound"},
+   {action:"reply",event_id:8,text:"one"},
+   {action:"reply",text:"remaining"}]}],[],false,{},[owner,second,other]);
+ assert.deepEqual(a.sends,["bound","one","remaining"]);
+ assert.deepEqual(a.deliveries,[{eventId:16,chatId:31},{eventId:8,chatId:undefined},{eventId:9,chatId:undefined}]);
+ assert.deepEqual(a.journal.filter(e=>e.kind==="action_attempt").map(e=>e.data.causalId),
+   ["other-event","owner-event","second-event"]);
+});
+
+test("per-provider UTF-8 request caps keep roles, mandatory inputs and display explicit omissions",()=>{
+ const events=currentEvents([{...owner,text:"你好🌙".repeat(9000)},{
+   id:9,role:"telegram",update:{update_id:9,message:{text:"fresh",chat:{id:12},photo:[{file_id:"sample"}]}}}]);
+ const history=historyContext([
+   {seq:1,payload:'{"update_id":8}',role:"owner",text:"current duplicate"},
+   {seq:2,update_id:9,role:"telegram",text:"fresh duplicate"},
+   ...Array.from({length:24},(_,i)=>({seq:3+i,role:"lea",text:"\u0430\u0440\u0445\u0438\u0432".repeat(100)}))
+ ],events);
+ assert.equal(history.length,24);
+ const system="stable instruction";
+ for(const candidate of [{provider:"cloudflare"},{provider:"gemini"},{profile:"api",model:"m",contextBytes:10000}]){
+   const route=candidate.profile?"custom":candidate.provider;
+   const {encoded,inputBytes,maxRequestBytes,omitted}=buildContext({job:{sequence:20},iteration:1,events,
+     decisions:[],receipts:[],history,memories:[],system,candidate});
+   const context=JSON.parse(encoded);
+   assert.equal(inputBytes,Buffer.byteLength(JSON.stringify(requestBody(route,system,encoded,candidate.model))));
+   assert.ok(inputBytes<=maxRequestBytes);
+   assert.deepEqual(context.situation.newEvents.map(event=>event.role),["owner","telegram"]);
+   assert.equal(context.situation.newEvents[0].textTruncated,true);
+   assert.ok(omitted.history>0);
+   assert.ok(!encoded.includes("duplicate"));
  }
 });

@@ -1,0 +1,244 @@
+import {DurableObject} from "cloudflare:workers";
+import {dreamMemoryStatements,memoryMaintenance,memoryPolicy} from "./living-memory.mjs";
+import {adaptiveBatch,addWakeStats,collectEvidence,gateFixture,groundedContent,holdAge,maxBatch,maxSelections,nextUtcDay,parseSelection,policyVersion,proposalPrompt,scoreSelection,wakeWindow} from "./dream-policy.mjs";
+
+export const dreamName="memory-v1";
+export const dreamModel="@cf/google/gemma-4-26b-a4b-it";
+const minute=60_000, hour=60*minute;
+const leaseTime=100_000, providerTime=30_000, outputLimit=128;
+const maxCalls=6;
+const wakeGuardCalls=72;
+const qualityTtl=14*24*hour, retryQuality=4*hour;
+const rows=statement=>statement.all().then(result=>result.results);
+const changed=result=>result.meta.changes>0;
+
+function host(env){return env.FirstDemo.getByName("first-goal-free-v1");}
+function checkpoint(db){
+ return db.prepare("SELECT cursor,generation,batches,retained,unstored,last_commit_at FROM dreaming_checkpoint WHERE id=1").first();
+}
+
+async function begin(db,after){
+ return db.prepare(`UPDATE dreaming_checkpoint SET generation=generation+1 WHERE id=1 AND cursor=?
+   RETURNING generation,(SELECT purge_epoch FROM experience_meta WHERE id=1) purgeEpoch,
+   (SELECT material_count FROM experience_meta WHERE id=1) experience`).bind(after).first();
+}
+
+function clampUsage(value){return Number.isSafeInteger(value)&&value>=0?value:0;}
+async function ask(env,route,evidence){
+ const prompt=proposalPrompt(evidence);
+ if(!prompt)return {code:"input_budget"};
+ let timer;
+ const run=async()=>{
+   if(route==="cloudflare"){
+     const v=await env.AI.run(dreamModel,{
+       messages:[{role:"system",content:prompt.system},{role:"user",content:prompt.context}],
+       response_format:{type:"json_object"},chat_template_kwargs:{enable_thinking:false},temperature:0,max_tokens:outputLimit
+     });
+     return {code:"ok",raw:v.response??v.choices?.[0]?.message?.content,usage:clampUsage(v.usage?.total_tokens)};
+   }
+   const url="https://generativelanguage.googleapis.com/v1beta/models/"+encodeURIComponent(env.GEMINI_FREE_MODEL)+":generateContent";
+   const r=await fetch(url,{method:"POST",redirect:"manual",signal:AbortSignal.timeout(providerTime),
+     headers:{"content-type":"application/json","x-goog-api-key":env.GEMINI_FREE_KEY},body:JSON.stringify({
+       systemInstruction:{parts:[{text:prompt.system}]},contents:[{role:"user",parts:[{text:prompt.context}]}],
+       generationConfig:{responseMimeType:"application/json",maxOutputTokens:outputLimit,temperature:0,thinkingConfig:{thinkingLevel:"MINIMAL"}}
+     })});
+   if(!r.ok)return {code:r.status===429?"quota":"provider"};
+   const v=await r.json();
+   return {code:"ok",raw:v.candidates?.[0]?.content?.parts?.filter(p=>!p.thought).map(p=>p.text).join(""),usage:clampUsage(v.usageMetadata?.totalTokenCount)};
+ };
+ try{
+   return await Promise.race([run(),new Promise(resolve=>{timer=setTimeout(()=>resolve({code:"timeout"}),providerTime);})]);
+ }catch(e){return {code:e?.status===429?"quota":"provider"};}
+ finally{clearTimeout(timer);}
+}
+
+// The foreground actor calls this only under its admission fence. D1 still checks
+// the independent lease, the current checkpoint and the selected source epochs.
+export async function commitDream(db,basis,selections,now=Date.now()){
+ if(!basis||!["generation","after","through","purgeEpoch","processed","experience"].every(k=>Number.isSafeInteger(basis[k])&&basis[k]>=0)||
+    basis.through<=basis.after||basis.processed>maxBatch||!Array.isArray(selections)||selections.length>maxSelections||
+    selections.length>basis.processed)return {committed:false};
+ const ids=new Set();
+ for(const {sourceId,content} of selections){
+   if(typeof sourceId!=="string"||!sourceId||sourceId.length>154||ids.has(sourceId)||typeof content!=="string"||!content||content.length>1400)return {committed:false};
+   ids.add(sourceId);
+ }
+ const entries=[...ids];
+ const sourceGuard=entries.length?` AND (SELECT count(*) FROM experience_stream WHERE id IN (${entries.map(()=>"?").join(",")})
+   AND sequence>? AND sequence<=? AND eligible=1 AND expires_at>?)=?`:"";
+ const guard={sql:`EXISTS(SELECT 1 FROM dreaming_checkpoint WHERE id=1 AND generation=? AND cursor=?)
+   AND EXISTS(SELECT 1 FROM experience_meta WHERE id=1 AND purge_epoch=?)`+sourceGuard,
+   args:[basis.generation,basis.after,basis.purgeEpoch,...(entries.length?[...entries,basis.after,basis.through,now,entries.length]:[])]};
+ const prepared=selections.flatMap(({sourceId,content})=>dreamMemoryStatements(db,{id:"dream:"+sourceId,content,sourceIds:[sourceId],
+   experience:basis.experience,now,guard,purgeEpoch:basis.purgeEpoch}));
+ prepared.push(db.prepare(`UPDATE dreaming_checkpoint SET cursor=?,batches=batches+1,retained=retained+?,
+   unstored=unstored+?,last_commit_at=? WHERE id=1 AND (${guard.sql})`)
+   .bind(basis.through,selections.length,basis.processed-selections.length,now,...guard.args));
+ const result=await db.batch(prepared);
+ return changed(result.at(-1))?{committed:true,retained:selections.length,cursor:basis.through}:{committed:false};
+}
+
+export class Dreaming extends DurableObject {
+ async status(){
+   const storage=this.ctx.storage;
+   const [data,budget,gates,next,cp]=await Promise.all([storage.get("status"),storage.get("budget"),
+     storage.get("gates"),storage.getAlarm(),checkpoint(this.env.MEMORY_DB).catch(()=>null)]);
+   return {version:policyVersion,next,...data,checkpoint:cp,budget,gates};
+ }
+ async nudge(observation={}){
+   const now=Date.now();
+   await this.ctx.storage.transaction(async t=>{
+     const prior=await t.get("wake-stats")??{};
+     const next=addWakeStats(prior,observation);
+     if(next!==prior)await t.put("wake-stats",next);
+     if(observation.deliveryPending===true)await t.put("delivery-pending",crypto.randomUUID());
+     const due=now+20_000,previous=await t.getAlarm();
+     if(previous===null||previous>due)await t.setAlarm(due);
+   });
+   return {scheduled:true};
+ }
+ async claim(now,schedule){
+   return this.ctx.storage.transaction(async t=>{
+     const previous=await t.get("lease");
+     if(previous?.until>now){
+       if(schedule)await t.setAlarm(previous.until+1000);
+       return null;
+     }
+     const lease={id:crypto.randomUUID(),until:now+leaseTime};
+     await t.put("lease",lease);
+     if(schedule)await t.setAlarm(lease.until);
+     return lease;
+   });
+ }
+ async finish(lease,next,status){
+   await this.ctx.storage.transaction(async t=>{
+     if((await t.get("lease"))?.id!==lease.id)return;
+     await t.delete("lease");
+     if(status){
+       const prior=await t.get("status")??{};
+       await t.put("status",{...prior,...status});
+     }
+     if(next!==null){
+       const alarm=await t.getAlarm();
+       if(alarm===null||alarm===lease.until||alarm>next)await t.setAlarm(Math.max(Date.now()+1000,next));
+     }
+   });
+ }
+ async call(route,evidence){
+   const now=Date.now();
+   const day=nextUtcDay(now);
+   const storage=this.ctx.storage;
+   const budget=await storage.get("budget")??{};
+   const attempts=budget.until===day?budget.attempts:0;
+   if(attempts>=maxCalls)return {code:"local_budget"};
+   const reserved={until:day,attempts:attempts+1,tokens:budget.until===day?budget.tokens:0};
+   await storage.put("budget",reserved);
+   const result=await ask(this.env,route,evidence);
+   if(result.usage)await storage.put("budget",{...reserved,tokens:reserved.tokens+result.usage});
+   return result;
+ }
+ async check(route){
+   const storage=this.ctx.storage;
+   const model=route==="cloudflare"?dreamModel:this.env.GEMINI_FREE_MODEL;
+   if(!model||route==="gemini"&&!this.env.GEMINI_FREE_KEY)return {passed:false,code:"unconfigured"};
+   const gates=await storage.get("gates")??{};
+   const prior=gates[route], now=Date.now();
+   if(prior?.model===model&&prior.version===policyVersion&&prior.validUntil>now)return prior;
+   const returned=await this.call(route,gateFixture.rows);
+   if(returned.code==="local_budget")return {passed:false,code:returned.code,validUntil:nextUtcDay(now)};
+   const score=scoreSelection(returned.raw,gateFixture);
+   const code=returned.code==="ok"?(score.passed?"passed":score.valid?"semantic_reject":"schema_reject"):returned.code;
+   const verdict={...score,model,version:policyVersion,at:now,code,usage:returned.usage??0,
+     validUntil:now+(score.passed?qualityTtl:retryQuality)};
+   await storage.put("gates",{...gates,[route]:verdict});
+   return verdict;
+ }
+ // Explicit synthetic check, using only fixed evidence. Automatic alarms perform
+ // the same check before the first private inference or commit.
+ async evaluate(){
+   const now=Date.now(),lease=await this.claim(now,false);
+   if(!lease)return {code:"busy"};
+   try{
+     const before=await host(this.env).dreamAdmission(this.env.DEMO_ADMIN_TOKEN);
+     if(!wakeWindow({},before,now).canStart)return {code:"foreground"};
+     const cloudflare=await this.check("cloudflare");
+     const again=await host(this.env).dreamAdmission(this.env.DEMO_ADMIN_TOKEN);
+     const gemini=wakeWindow({},again,Date.now()).canStart?await this.check("gemini"):{passed:false,code:"foreground"};
+     return {cloudflare,gemini};
+   }finally{await this.finish(lease,null);}
+ }
+ async work(start){
+   const storage=this.ctx.storage,db=this.env.MEMORY_DB;
+   const [policy,admission,stats,prior,pendingDelivery]=await Promise.all([memoryPolicy(db),host(this.env).dreamAdmission(this.env.DEMO_ADMIN_TOKEN),
+     storage.get("wake-stats").then(x=>x??{}),storage.get("status"),storage.get("delivery-pending")]);
+   const window=wakeWindow(stats,admission,start);
+   if(!window.canStart)return {next:window.checkAt,code:"foreground"};
+   const cp=await checkpoint(db);
+   if(!cp)return {next:start+hour,code:"schema_wait"};
+   const maintenanceDue=(prior?.maintained??0)<start-12*hour;
+   if(pendingDelivery||maintenanceDue){
+     const result=await host(this.env).dreamMaintain(this.env.DEMO_ADMIN_TOKEN);
+     if(!result?.ok)return {next:start+5*minute,code:"delivery_pending"};
+     if(pendingDelivery)await storage.transaction(async t=>{
+       if(await t.get("delivery-pending")===pendingDelivery)await t.delete("delivery-pending");
+     });
+   }
+   if(maintenanceDue){
+     const experience=await db.prepare("SELECT material_count FROM experience_meta WHERE id=1").first("material_count");
+     await memoryMaintenance(db,{experience,now:start});
+     await storage.put("status",{...prior,maintained:start});
+   }
+   if(!policy.dreaming)return {next:start+12*hour,code:"disabled"};
+   const batch=await rows(db.prepare(`SELECT sequence,id,at,kind,origin,detail,compact,source_ref FROM experience_stream
+     WHERE eligible=1 AND sequence>? AND expires_at>? ORDER BY sequence LIMIT ?`).bind(cp.cursor,start,maxBatch));
+   if(!batch.length)return {next:start+12*hour,code:"idle",pending:0};
+   const threshold=adaptiveBatch(stats,window,prior?.lastYield),age=Math.max(0,start-batch[0].at);
+   const stat={threshold,pending:batch.length,oldestAge:age,margin:window.margin};
+   if(batch.length<threshold&&age<holdAge){
+     return {next:Math.max(start+20_000,batch[0].at+holdAge),code:"accumulating",...stat};
+   }
+   if(window.busyHour&&age<2*holdAge)return {next:start+12*minute,code:"waiting_for_quiet_hour",...stat};
+   if((admission.cloudflareCalls??0)>=wakeGuardCalls)return {next:nextUtcDay(start),code:"foreground_model_use",...stat};
+   const refs=batch.filter(x=>x.kind==="input_accepted"&&x.source_ref).map(x=>x.source_ref);
+   const owners=refs.length?await host(this.env).dreamSources(refs,this.env.DEMO_ADMIN_TOKEN):{};
+   const {rows:eligible,sources,through}=collectEvidence(batch,owners??{});
+   const lease=await begin(db,cp.cursor);
+   if(!lease)return {next:start+3*minute,code:"conflict",...stat};
+   const basis={...lease,hostGeneration:admission.generation,after:cp.cursor,through,processed:batch.filter(row=>row.sequence<=through).length};
+   let selections=[];
+   if(eligible.length){
+     const gate=await this.check("cloudflare");
+     if(!gate.passed)return {next:Math.min(gate.validUntil??start+hour,start+retryQuality),code:"quality_gate_"+gate.code,...stat};
+     const gates=await storage.get("gates");
+     if(this.env.GEMINI_FREE_MODEL&&this.env.GEMINI_FREE_KEY&&gates?.gemini?.version!==policyVersion){
+       const gap=await host(this.env).dreamAdmission(this.env.DEMO_ADMIN_TOKEN);
+       if(gap.generation!==basis.hostGeneration||!wakeWindow(stats,gap,Date.now()).canStart)return {next:Date.now()+3*minute,code:"foreground",...stat};
+       const secondary=await this.check("gemini");
+       if(secondary.code==="local_budget")return {next:nextUtcDay(start),code:"local_budget",...stat};
+       return {next:Date.now()+20_000,code:"secondary_gate_checked",...stat};
+     }
+     const ready=await host(this.env).dreamAdmission(this.env.DEMO_ADMIN_TOKEN);
+     if(ready.generation!==basis.hostGeneration||!wakeWindow(stats,ready,Date.now()).canStart)return {next:Date.now()+3*minute,code:"foreground",...stat};
+     const response=await this.call("cloudflare",eligible);
+     if(response.code!=="ok"){
+       const next=["quota","local_budget"].includes(response.code)?nextUtcDay(start):start+30*minute;
+       return {next,code:response.code,...stat};
+     }
+     const keep=parseSelection(response.raw,eligible);
+     if(!keep)return {next:start+hour,code:"proposal_rejected",...stat};
+     selections=keep.map(id=>({sourceId:sources.get(id).id,content:groundedContent(eligible.find(row=>row.id===id))}));
+   }
+   const committed=await host(this.env).dreamCommit(basis,selections,this.env.DEMO_ADMIN_TOKEN);
+   if(!committed?.committed)return {next:Date.now()+3*minute,code:"commit_deferred",...stat};
+   return {next:Date.now()+4*minute,code:"consolidated",...stat,lastYield:committed.retained,lastCommit:Date.now()};
+ }
+ async alarm(){
+   const start=Date.now(),lease=await this.claim(start,true);
+   if(!lease)return;
+   let outcome;
+   try{outcome=await this.work(start);}
+   catch(e){outcome={next:Date.now()+30*minute,code:"error",errorType:e?.name??"Error"};}
+   const {next,...status}=outcome;
+   await this.finish(lease,next,{errorType:null,...status,at:start,durationMs:Date.now()-start});
+ }
+}

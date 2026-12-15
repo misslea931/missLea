@@ -10,7 +10,7 @@
 | Diagnostics | [Private runtime trace](runtime-trace.md), [decision execution](decision-integrity.md) |
 | Recovery | [Runbook](first-demo-runbook.md), [private deployment](https://github.com/misslea931/misslea-operator) |
 | Public surfaces | [Atlas](../site/README.md), [Observatory](../site/observatory/README.md) |
-| Design | [Memory concept](memory-concept.md) and [roadmap](memory-cloudflare-roadmap.md) |
+| Memory | [Memory runtime](memory-runtime.md), [concept](memory-concept.md) and [historical roadmap](memory-cloudflare-roadmap.md) |
 
 ## Historical evidence
 

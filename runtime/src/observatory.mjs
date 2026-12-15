@@ -1,6 +1,6 @@
 const count=x=>Number.isSafeInteger(x)&&x>=0?x:null;
 const day=86400000;
-export const tools="telegram model send reply history remember revise sql fetch patch github worker session inventory secret storage config api pause sleep observe".split(" ");
+export const tools="telegram model send reply history remember revise memory experience sql fetch patch github worker session inventory secret storage config api pause sleep observe".split(" ");
 export function metrics(v){
  if(!v||typeof v!=="object")return null;
  const out={};
@@ -18,12 +18,20 @@ export async function setup(db){
 }
 export async function memory(db){
  try{
-   const [summary,history]=await db.batch([
+   const [summary,history,experience,dreaming,policy]=await db.batch([
     db.prepare("SELECT count(*) n,unixepoch(min(created_at))*1000 oldest,sum(revision-1) revisions FROM living_memory"),
-    db.prepare("SELECT day,added,revised,forgotten,self FROM obs_days ORDER BY day DESC LIMIT 366")
+    db.prepare("SELECT day,added,revised,forgotten,self FROM obs_days ORDER BY day DESC LIMIT 366"),
+    db.prepare("SELECT inserted,material_count,compacted,expired FROM experience_meta WHERE id=1"),
+    db.prepare("SELECT batches,retained,last_commit_at FROM dreaming_checkpoint WHERE id=1"),
+    db.prepare("SELECT pressure,evicted FROM living_memory_policy WHERE id=1")
    ]);
    const {n,oldest,revisions}=summary.results[0];
-   return {n:count(n),oldest:count(oldest),revisions:count(revisions),days:history.results.map(r=>[count(r.day)*day,...["added","revised","forgotten","self"].map(k=>count(r[k]))])};
+   const e=experience.results[0],d=dreaming.results[0],p=policy.results[0];
+   return {n:count(n),oldest:count(oldest),revisions:count(revisions),
+     days:history.results.map(r=>[count(r.day)*day,...["added","revised","forgotten","self"].map(k=>count(r[k]))]),
+     experience:{recorded:count(e.inserted),material:count(e.material_count),compacted:count(e.compacted),expired:count(e.expired)},
+     dreaming:{batches:count(d.batches),retained:count(d.retained),last:count(d.last_commit_at)},
+     storage:{pressure:p.pressure===1,evicted:count(p.evicted)}};
  }catch{return null;}
 }
 // Published commissioning receipts from docs/first-demo-status.md. No interpolation between records.
@@ -35,6 +43,8 @@ function project(r){
 }
 export function reading(host,state,mem,now){
  const sql=host.sql;
+ const {dropped,rejected}=sql.exec("SELECT dropped,rejected FROM experience_local WHERE id=1").one();
+ if(mem)mem={...mem,experience:{...mem.experience,dropped:count(dropped),errors:count(rejected)}};
  const social=sql.exec(`WITH messages AS (
  SELECT at,role='lea' AS sent,CASE WHEN role='lea' THEN NULL WHEN role='owner' THEN ? ELSE json_extract(payload,'$.message.from.id') END AS peer
  FROM dialog LEFT JOIN updates USING(update_id) WHERE role='lea' OR role='owner' OR json_type(payload,'$.message')='object'

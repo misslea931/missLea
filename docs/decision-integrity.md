@@ -1,10 +1,18 @@
 # Decision execution
 
-The [interpreter](../runtime/src/agent.mjs) validates the full decision before dispatch. The original system text, provider settings, storage schema, alarm policy and public projection are unchanged. Only the current response can issue commands. The executor does not read the trace or replay past decisions.
+The [interpreter](../runtime/src/agent.mjs) validates the full decision before dispatch. Miss Lea keeps her original identity and purpose. Only the current response can issue commands. The executor reads live inputs and tool receipts. Runtime Trace is a separate diagnostic record.
 
-Use an ordered actions array with an action discriminator on each entry, or one action with its arguments at the top level. One nonblank string under reply, send or remember is also recognized. These exact forms mean owner text or a new experience. Optional again and afterMs retain their meanings. An explicit destination requires a canonical action. There is no guessing from message, prose, tool names, aliases, missing recipients in other tools or multiple shorthand keys. Raw JSON strings are checked for duplicate keys. An SDK that has already converted JSON to an object may have discarded duplicates.
+Use an ordered `actions` array with an action discriminator on each entry, or one action with its arguments at the top level. One nonblank string under `reply`, `send` or `remember` is also recognized. The JSON parser checks raw strings for duplicate keys. A provider SDK that already converted JSON to an object may have discarded duplicates.
 
-Unknown actions, unsupported arguments, invalid control fields and conflicting clock choices reject the batch before effects. The broker and individual tools still validate provider-specific details. A malformed response terminates that decision instead of silently substituting another decision. Provider availability failures retain route fallback. The trace retains the original response, rejection or dispatch form, actual ordered calls and receipts. Check each receipt for a multi-step plan. No automatic replay or rollback is performed for uncertain or partially completed operations.
+Unknown actions, unsupported arguments, invalid control fields and conflicting clock choices reject the batch before effects. The broker and individual tools validate provider-specific details. A malformed decision terminates the current decision. Provider availability failures can use the next configured route. The trace retains the response after redaction, its validation or dispatch outcome, ordered calls and receipts.
+
+## Context and delivery
+
+The [Context Builder](../runtime/src/context-builder.mjs) builds the provider request at each attempt. It keeps new events and their roles, accepted decisions and current-wake receipts, earlier dialogue, and selected Living Memory recollections in distinct fields. Current inputs are excluded from earlier dialogue by update ID. Each request measures serialized UTF-8 bytes including the provider framing and system instruction. Large optional results and crowded sections carry explicit omission indicators. The experience ID and dialogue sequence are references for bounded reads. Earlier outputs and memories are evidence for continuity.
+
+`reply` binds to an eligible Telegram event in the current wake. One pending owner event suffices for shorthand. Explicit `event_id` selects among multiple inputs or addresses a current message from another chat. An explicit `chat_id` must match the selected event. The host claims the event before dispatch. A definite pre-delivery failure reopens eligibility. A confirmed, partial or uncertain outcome closes it and remains visible to later decisions. An archived event cannot authorize a reply.
+
+`send` expresses a deliberate outbound message, with an optional destination. Follow-ups, proactive messages and repeated content remain available. `again` keeps its normal meaning after any action, including a confirmed send. The next decision sees accumulated confirmed, failed, rejected, partial and uncertain results up to the context budget. It can inspect older detail through bounded reads. Telegram acknowledgements show delivery to the service. They do not establish that a recipient read a message or that unrelated remote business effects occurred.
 
 | Outcome | Meaning |
 | --- | --- |
@@ -16,4 +24,4 @@ Unknown actions, unsupported arguments, invalid control fields and conflicting c
 | routes_unavailable / wake_failed | Model routes exhausted or unexpected host boundary failure |
 | listening / self_scheduled / agent_pause | Explicit timing decisions, subject to the existing scheduling policy |
 
-HTTP acknowledgements establish transport results only. They cannot guarantee every remote business effect. The [archived implementation](https://github.com/misslea931/missLea/blob/daf4de9d15a7cb7547998982f15d1816004788b4/runtime/src/agent.mjs) accepted a lone reply field without dispatch. The closed recovery repository retains anonymized baseline measurements. Run the runtime test suite with npm test. All delivery and mutation tests use isolated fixtures.
+Run the runtime test suite with `npm test`. Delivery and mutation tests use isolated fixtures.
