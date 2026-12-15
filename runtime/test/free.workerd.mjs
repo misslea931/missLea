@@ -228,4 +228,25 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
  assert.equal((await watcher.watch()).ok,true);
  assert.equal((await status()).queuedEvents,beforeMail+1);
  assert.equal((await status()).physicalAlarm,null);
+
+ // Time-compress a retention cycle in the isolated database.
+ const now=Date.now();
+ const [expired,compacted]=experienceIds;
+ const beforeRetention=await db.prepare("SELECT material_count,compacted,expired FROM experience_meta WHERE id=1").first();
+ await db.batch([
+   db.prepare("UPDATE experience_stream SET expires_at=?,detail_until=? WHERE id=?").bind(now-1,now-1,expired.id),
+   db.prepare("UPDATE experience_stream SET detail_until=? WHERE id=?").bind(now-1,compacted.id)
+ ]);
+ assert.equal((await object.dreamMaintain("invalid")).ok,false);
+ assert.ok(await db.prepare("SELECT id FROM experience_stream WHERE id=?").bind(expired.id).first());
+ assert.equal((await object.dreamMaintain(token)).ok,true);
+ assert.equal(await db.prepare("SELECT id FROM experience_stream WHERE id=?").bind(expired.id).first(),null);
+ const afterCompaction=await db.prepare("SELECT detail,source_ref,compact FROM experience_stream WHERE id=?").bind(compacted.id).first();
+ assert.equal(afterCompaction.detail,null);
+ assert.equal(afterCompaction.source_ref,null);
+ assert.equal(typeof afterCompaction.compact,"string");
+ const afterRetention=await db.prepare("SELECT material_count,compacted,expired FROM experience_meta WHERE id=1").first();
+ assert.equal(afterRetention.material_count,beforeRetention.material_count);
+ assert.equal(afterRetention.compacted,beforeRetention.compacted+2);
+ assert.equal(afterRetention.expired,beforeRetention.expired+1);
 });
