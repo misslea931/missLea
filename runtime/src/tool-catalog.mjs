@@ -39,6 +39,7 @@ const githubPath=path=>text(path)&&path.startsWith("/")&&!/[\\#\r\n]/.test(path)
 const str=z.string(),bool=z.boolean(),number=z.number(),integer=z.int(),json=z.unknown();
 const strings=z.array(str),list=z.array(json),record=z.looseObject({});
 const identifier=z.union([integer,str]);
+const replyEventId=identifier.check(z.meta({description:"The inputId (telegram:123) or numeric id of a current eligible Telegram event."}));
 const optionalTime=z.nullable(integer);
 const allowed=(...values)=>z.enum(values);
 const sourceIdPattern=/^(telegram:[0-9]+|external:[^\s]{1,200})$/;
@@ -54,7 +55,7 @@ const anyTypes=new Set("body data value input capture fields migrations select q
 const types={
  event:{id:z.string().check(z.regex(sourceIdPattern))},work:{id:z.string().check(z.regex(workIdPattern))},
  journal:{before:str,id:z.string().check(z.regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/))},
- reply:{chat_id:identifier,event_id:identifier},send:{chat_id:identifier},
+ reply:{chat_id:identifier,event_id:replyEventId},send:{chat_id:identifier},
  memory:{query:str,scope:allowed("minimal","ordinary","deep"),type:allowed("related","supports","contradicts","derived_from")},
  telegram:{body:record}, github:{path:z.string().check(z.regex(/^\/[^\\#\r\n]*$/))},
  model:{provider:allowed("cloudflare","gemini")}

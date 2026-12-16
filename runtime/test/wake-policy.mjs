@@ -328,3 +328,25 @@ test("Workerd can recheck one exact quota-parked segment after a release",async 
  assert.deepEqual(continued.steps,[1,2]);
  assert.equal(result.wakes,paused.wakes);
 });
+
+test("Workerd can re-admit unresolved input after an exact locally rejected reply",async t=>{
+ const {host,post}=await serveWakeFixture(t,true);
+ await host.armFixture("rejected_reply");
+ assert.equal((await (await post(11)).json()).accepted,true);
+ for(let i=0;i<60&&(await host.status()).lastOutcome!=="execution_error";i++)await delay(80);
+ const before=await host.status();
+ assert.equal(before.lastOutcome,"execution_error");
+ assert.equal(before.lifecycle.pending,1);
+ assert.equal(before.replies,0);
+ const expected={sequence:before.sequence,expectedAt:before.physicalAlarm};
+ assert.equal((await host.recheckRejectedReply({...expected,sequence:expected.sequence+1})).ok,false);
+ const resumed=await host.recheckRejectedReply(expected);
+ assert.equal(resumed.ok,true);
+ assert.equal((await host.recheckRejectedReply(expected)).ok,false);
+ for(let i=0;i<100&&(await host.status()).sequence===before.sequence;i++)await delay(80);
+ const next=(await host.fixtureState())?.at(-1);
+ assert.equal(next.sequence,before.sequence+1);
+ assert.equal(next.physical.cause,"recovery");
+ assert.deepEqual(next.incoming,["telegram:11"]);
+ assert.equal((await host.status()).replies,0);
+});

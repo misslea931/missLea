@@ -460,6 +460,34 @@ test("a reply selects a specific current event and stays bound to its destinatio
    ["other-event","owner-event","second-event"]);
 });
 
+test("Gemini can bind a reply to the stable current Telegram inputId",async()=>{
+ const numbered={...owner,inputId:"telegram:8"};
+ const choose={...owner,id:9,inputId:"telegram:9",experienceId:"chosen"};
+ const thirdParty={id:16,inputId:"telegram:16",role:"telegram",update:{update_id:16,message:{text:"Hello",chat:{id:31}}}};
+ const external={id:16,inputId:"external:16",source:"external",role:"external"};
+ const reply=(event_id,text,chat_id)=>({tool:"reply",arguments:{event_id,text,...(chat_id===undefined?{}:{chat_id})}});
+ const plan={actions:[
+   reply("telegram:404","archived"),
+   reply("external:16","outside Telegram"),
+   reply("telegram:16","wrong chat",12),
+   reply("telegram:9","current selected"),
+   reply("telegram:9","already served"),
+   {tool:"event",arguments:{op:"defer",id:"telegram:16",afterMs:1000}},
+   reply("telegram:16","deferred"),
+   reply(8,"numeric compatibility")
+ ]};
+ const a=await play([plan],[],false,{settleEvent:async d=>({id:d.id,status:"deferred"})},
+   [numbered,choose,thirdParty,external],[{provider:"gemini",decisionMode:"structured"}]);
+ assert.deepEqual(a.sends,["current selected","numeric compatibility"]);
+ assert.deepEqual(a.deliveries,[{eventId:9,chatId:undefined},{eventId:8,chatId:undefined}]);
+ const branch=a.inputs[0].body.generationConfig.responseJsonSchema.properties.actions.items.anyOf
+   .find(row=>row.properties.tool.enum[0]==="reply");
+ assert.match(branch.properties.arguments.properties.event_id.description,/inputId.*numeric id/);
+ assert.deepEqual(a.events.filter(e=>e.kind==="tool_result"&&e.data.receipt.action==="reply")
+   .map(e=>e.data.receipt.result.error).filter(Boolean),
+ ["reply_event_required","reply_event_required","reply_chat_mismatch","reply_already_handled","reply_already_handled"]);
+});
+
 test("per-provider UTF-8 request caps keep roles, mandatory inputs and display explicit omissions",()=>{
  const events=currentEvents([{...owner,text:"你好🌙".repeat(9000)},{
    id:9,role:"telegram",update:{update_id:9,message:{text:"fresh",chat:{id:12},photo:[{file_id:"sample"}]}}}]);

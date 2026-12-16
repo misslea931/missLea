@@ -48,7 +48,7 @@ export function historyContext(rows,events){
 
 export function resolveReply(action,events){
  const targets=events.filter(event=>event.reply&&
-   (action.event_id!=null?same(event.id,action.event_id):
+   (action.event_id!=null?same(event.id,action.event_id)||typeof action.event_id==="string"&&action.event_id===event.inputId:
      action.chat_id!=null?same(event.reply.chatId,action.chat_id):event.reply.recipient==="owner"));
  const pending=targets.filter(event=>event.reply.state==="pending");
  if(pending.length>1)return {error:"reply_event_ambiguous"};

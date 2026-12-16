@@ -1046,6 +1046,24 @@ export class FirstDemo extends DurableObject {
      return {ok:true,sequence,segment,nextAt:s.nextAt};
    });
  }
+ async recheckRejectedReply({sequence,expectedAt}={}){
+   if(!Number.isSafeInteger(sequence)||!Number.isSafeInteger(expectedAt))return {ok:false};
+   if(await this.ctx.storage.getAlarm()!==expectedAt)return {ok:false};
+   return this.mutate((s,now)=>{
+     if(s.mode!=="active"||s.pending||s.sequence!==sequence||s.lastOutcome!=="execution_error"||
+        s.alarmCause!=="scheduled"||s.nextAt!==expectedAt||expectedAt<=now+5000||
+        s.interruptWake||expectedWakeAlarm(this.sql,s)!==expectedAt)return {ok:false};
+     // Admit a new decision on the existing input ledger, never the rejected action.
+     const [action,other]=this.sql.exec(`SELECT action,state,receipt FROM execution_actions
+       WHERE wake=? ORDER BY ordinal LIMIT 2`,sequence).toArray();
+     if(other||action?.action!=="reply"||action.state!=="rejected"||
+        JSON.parse(action.receipt??"{}").error!=="reply_event_required")return {ok:false};
+     if(!this.sql.exec(`SELECT 1 FROM execution_inputs WHERE source='telegram' AND settled_at IS NULL
+       AND lease IS NULL AND outcome='execution_error' AND next_at<=? LIMIT 1`,now).toArray().length)return {ok:false};
+     scheduleWake(s,now+5000,"recovery");
+     return {ok:true,sequence,nextAt:s.nextAt};
+   });
+ }
  async evaluateDecisionFormats(){
    if(this.isArchive())return {ready:false,reason:"scope"};
    const state=await this.ctx.storage.get(key),now=Date.now();
@@ -1156,6 +1174,11 @@ export default {async fetch(req,env){
    let expected;
    try{expected=await req.json();}catch{return json({ok:false},400);}
    return json(await stub.recheckParkedSegment(expected??{}));
+ }
+ if(path==="/core-recheck-reply"){
+   let expected;
+   try{expected=await req.json();}catch{return json({ok:false},400);}
+   return json(await stub.recheckRejectedReply(expected??{}));
  }
  if(path==="/recover-inputs"){
    let body;

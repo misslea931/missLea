@@ -61,7 +61,7 @@ export function decisionModes(route,candidate,verified,preferredMode){
 }
 
 const guidance={
- use_input_id:"Use the complete string from situation.inputId, for example telegram:123. Reply instead uses event_id.",
+ use_input_id:"Use the complete inputId from the situation, for example telegram:123. For a Telegram reply, set event_id to its inputId or numeric id.",
  github_rest_path:"Use a GitHub REST path, for example /contents/README.md. For repository metadata use api:true and /repos/misslea931/missLea.",
  invalid_working_note:'Use nonblank text up to 600 characters for workingNote. Use "" to clear it.',
  fresh_requires_read:"Supply fresh only for supported repeated reads.",

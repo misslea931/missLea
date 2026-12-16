@@ -19,6 +19,17 @@ export class SegmentFixture extends Fixture{
    if(!await io.beginSegment())throw Error("opt_in");
    if(job.sequence===1&&job.segment.index===1){
      const [message]=job.messages;
+     const mode=await this.ctx.storage.get("fixture-mode");
+     if(mode==="rejected_reply"){
+       const actions=[{action:"reply",event_id:message.inputId,text:"fixture reply"}];
+       const visible=job.messages.map(event=>event.inputId);
+       if(!await io.beginDecision(1,"gemini",actions,visible,[],{again:false})||
+          !await io.beginAction("1:1:0")||!await io.finishAction("1:1:0",JSON.stringify({
+            action:"reply",state:"rejected",error:"reply_event_required",result:{error:"reply_event_required"}
+          })))throw Error("rejected_reply");
+       await this.ctx.storage.put("fixture-segments",state);
+       return {code:"execution_error",lifecycle:true};
+     }
      const actions=[{action:"history",limit:1},{action:"send",text:"never replay this"},{action:"remember",text:"next exact action"}];
      if(!await io.beginDecision(1,"cloudflare",actions,[message.inputId],[message.inputId],
        {again:false,workingNote:original}))throw Error("accepted");
@@ -27,7 +38,6 @@ export class SegmentFixture extends Fixture{
      })))throw Error("first");
      const progress={counter:1,outcomes:[["a".repeat(64),"b".repeat(64)]]};
      if(!await io.checkpoint(JSON.stringify({completedIteration:0,progress,workingNote:original})))throw Error("checkpoint");
-     const mode=await this.ctx.storage.get("fixture-mode");
      if(mode==="watchdog"||mode==="abort"){
        if(!await io.beginAction("1:1:1"))throw Error("in_flight");
        await io.runtime({op:"set",retryMs:mode==="abort"?1000:450});
