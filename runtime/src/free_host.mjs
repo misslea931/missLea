@@ -1033,17 +1033,31 @@ export class FirstDemo extends DurableObject {
  async probe(){
    return this.env.AGENT.check(new Channel(this,null));
  }
+ async recheckParkedSegment({sequence,segment,expectedAt}={}){
+   if(!Number.isSafeInteger(sequence)||!Number.isSafeInteger(segment)||!Number.isSafeInteger(expectedAt))return {ok:false};
+   if(await this.ctx.storage.getAlarm()!==expectedAt)return {ok:false};
+   return this.mutate((s,now)=>{
+     const pending=s.pending;
+     const todayReset=(Math.floor(now/dayMs)+1)*dayMs;
+     if(s.mode!=="active"||pending?.sequence!==sequence||pending.index!==segment||
+        pending.running!==false||!pending.opted||s.alarmCause!=="continuation"||
+        s.nextAt!==expectedAt||expectedAt!==todayReset||s.interruptWake||expectedWakeAlarm(this.sql,s)!==expectedAt)return {ok:false};
+     scheduleWake(s,now+5000,"continuation");
+     return {ok:true,sequence,segment,nextAt:s.nextAt};
+   });
+ }
  async evaluateDecisionFormats(){
    if(this.isArchive())return {ready:false,reason:"scope"};
    const state=await this.ctx.storage.get(key),now=Date.now();
-   if(!state||state.pending||state.nextAt!=null&&state.nextAt-now<90_000)return {ready:false,reason:"foreground"};
+   if(!state||state.pending&&state.pending.running!==false||state.nextAt!=null&&state.nextAt-now<90_000)return {ready:false,reason:"foreground"};
    const review=await this.ctx.storage.get(formatKey);
    if(review?.source===this.env.DEMO_SOURCE_SHA&&review.ready&&review.at>now-3600000)return review;
    const probe=async route=>decisionProbe(route,(provider,body)=>infer(this.env,provider,"","",undefined,body))
      .catch(()=>({native:false,structured:false,reason:"probe_error"}));
    const cloudflare=await probe("cloudflare");
    const latest=await this.ctx.storage.get(key);
-   if(latest?.pending||latest?.nextAt!=null&&latest.nextAt-Date.now()<60_000)return {ready:false,reason:"foreground"};
+   if(latest?.pending&&latest.pending.running!==false||latest?.pending?.sequence!==state.pending?.sequence||
+      latest?.pending?.index!==state.pending?.index||latest?.nextAt!=null&&latest.nextAt-Date.now()<60_000)return {ready:false,reason:"foreground"};
    const gemini=await probe("gemini");
    const result={ready:!!(cloudflare.native||cloudflare.structured||gemini.native||gemini.structured),
      source:this.env.DEMO_SOURCE_SHA,at:now,cloudflare,gemini};
@@ -1138,6 +1152,11 @@ export default {async fetch(req,env){
  if(req.method!=="POST")return json({},405);
  if(path==="/core-evaluate")return json(await stub.evaluateDecisionFormats());
  if(path==="/core-wake-preview")return json(await stub.testLiveWakePolicy());
+ if(path==="/core-recheck-parked"){
+   let expected;
+   try{expected=await req.json();}catch{return json({ok:false},400);}
+   return json(await stub.recheckParkedSegment(expected??{}));
+ }
  if(path==="/recover-inputs"){
    let body;
    try{body=await req.json();}catch{return json({ok:false,reason:"body"},400);}

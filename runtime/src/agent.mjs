@@ -138,6 +138,9 @@ export function success(d,r){
  }
 }
 const localActions=new Set(["event","work","history","experience","memory","remember","revise","sql","observe","pause","listen","sleep","none"]);
+const executionVersion=3;
+const providerRetryDelay=15_000;
+const futureRetry=value=>Number.isSafeInteger(value)&&value>Date.now()?value:Infinity;
 function externalCost(action){
  if(localActions.has(action.action))return 0;
  if(action.action==="send"||action.action==="reply")return Math.ceil(action.text.length/4095)+1;
@@ -212,7 +215,7 @@ export async function think(env,io,job){
    return null;
  };
  let routes;
- const exhausted=new Set();
+ const exhausted=new Map();
  const readRoutes=async()=>{
    let list;
    try{const cfg=await broker(env,{action:"config",op:"get",id:"models"});if(cfg.error)throw Error();list=cfg.value;}catch(e){failures++;await mark(io,"routes_error",fault(e));}
@@ -238,7 +241,7 @@ export async function think(env,io,job){
    await mark(io,"segment_yield",{iteration,reason,resumeAt,modelAttempts:stats.modelAttempts,externalUnits:stats.externalUnits,
      withoutProgress:progress.view().withoutProgress});
    return {...finish("decision_error"),continuation:true,continuationReason:reason,resumeAt,
-     noProgress:reason==="no_progress"};
+     noProgress:reason==="no_progress"||reason==="provider_unavailable"};
  };
  if(completedPlan){
    await mark(io,"stop",{iteration,reason:"terminal_checkpoint"});
@@ -261,7 +264,8 @@ export async function think(env,io,job){
    }
    await mark(io,"iteration",{iteration,history:history.length,memories:memories.length,privateResults});
    let plan=resuming?{...resuming,actions:resuming.steps.map(step=>step.action)}:undefined;
-   let quietEligibleInputIds=resuming?.quietInputIds??[],rejection,retryAt;
+   let quietEligibleInputIds=resuming?.quietInputIds??[],rejection;
+   let budgetRetryAt=Infinity,providerRetryAt=Infinity;
    if(resuming){
      route=resuming.route??route;
      workingNote=resuming.workingNote??workingNote;
@@ -284,7 +288,11 @@ export async function think(env,io,job){
      const ref={iteration,provider:candidate?.provider,model:candidate?.model};
      if(privateResults&&candidateRoute!=="cloudflare"){await mark(io,"skip",{...ref,reason:"private"});continue;}
      const key=JSON.stringify(candidate);
-     if(exhausted.has(key)){await mark(io,"skip",{...ref,reason:"exhausted"});continue;}
+     if(exhausted.has(key)){
+       budgetRetryAt=Math.min(budgetRetryAt,exhausted.get(key));
+       await mark(io,"skip",{...ref,reason:"exhausted"});
+       continue;
+     }
      const modes=decisionModes(candidateRoute,candidate,job.decisionFormats?.[candidateRoute],preferredModes.get(key));
      for(const mode of modes){
        const request={...ref,attempt:++attempt,mode};
@@ -312,13 +320,15 @@ export async function think(env,io,job){
          custom(candidate,result);
        }catch(e){
          custom(candidate);
+         providerRetryAt=Math.min(providerRetryAt,Date.now()+providerRetryDelay);
          await mark(io,"reject",{...request,reason:"exception",...fault(e)});
          await journal(io,"decision_rejected",{...request,reason:"provider",status:"rejected"});
          continue candidates;
        }
        if([401,403,429].includes(result?.status)){
-         if(Number.isSafeInteger(result.retryAt)&&result.retryAt>Date.now())retryAt=Math.min(retryAt??Infinity,result.retryAt);
-         exhausted.add(key);
+         const retryAt=result.status===429?futureRetry(result.retryAt):Infinity;
+         budgetRetryAt=Math.min(budgetRetryAt,retryAt);
+         exhausted.set(key,retryAt);
          await mark(io,"reject",{...request,reason:"exhausted",status:result.status});
          await journal(io,"decision_rejected",{...request,reason:"quota",status:"rejected",providerStatus:result.status});
          continue candidates;
@@ -331,6 +341,10 @@ export async function think(env,io,job){
          continue;
        }
        if(failed(result)||(result?.raw==null&&result?.data==null)){
+         if(result?.status===408||result?.status>=500&&result.status<=599){
+           const retryAt=futureRetry(result.retryAt);
+           providerRetryAt=Math.min(providerRetryAt,Number.isFinite(retryAt)?retryAt:Date.now()+providerRetryDelay);
+         }
          await mark(io,"reject",{...request,reason:"empty",status:result?.status});
          await journal(io,"decision_rejected",{...request,reason:"provider",status:"rejected",providerStatus:result?.status});
          continue candidates;
@@ -369,7 +383,9 @@ export async function think(env,io,job){
      }
    }
    if(!plan){
-     if(segment&&retryAt)return yieldWork("provider_budget",retryAt);
+     // A ready route with a temporary failure can recover before another route's quota resets.
+     if(segment&&providerRetryAt<budgetRetryAt)return yieldWork("provider_unavailable",providerRetryAt);
+     if(segment&&Number.isFinite(budgetRetryAt))return yieldWork("provider_budget",budgetRetryAt);
      const reason=rejection?"decision_error":"routes_unavailable";
      await mark(io,"stop",{iteration,reason});
      return finish(reason);
@@ -494,7 +510,7 @@ export async function think(env,io,job){
  return terminal();
 }
 export default class MissLea extends WorkerEntrypoint{
- async executionVersion(){return 2;}
+ async executionVersion(){return executionVersion;}
  async checkRouting(){
    return probeWakePolicy();
  }
@@ -512,7 +528,7 @@ export default class MissLea extends WorkerEntrypoint{
    const {plan}=decode('{"actions":[],"afterMs":null,"again":false}');
    const journalCheck=await execute(this.env,io,{action:"journal",op:"list"}).catch(()=>null);
    return {vault:!!info.value,db:db===true||Number.isInteger(db?.n),rpc:await io.ping(),
-     decisionContract:plan?.actions.length===0&&plan?.afterMs===undefined&&plan?.again===false,executionVersion:2,
+     decisionContract:plan?.actions.length===0&&plan?.afterMs===undefined&&plan?.again===false,executionVersion,
      journalReady:Array.isArray(journalCheck?.entries)};
  }
 }

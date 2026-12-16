@@ -43,6 +43,7 @@ export class SegmentFixture extends Fixture{
        await this.ctx.storage.put("fixture-stale",stale);
        return {code:"acted"};
      }
+     if(mode==="quota")return {continuation:true,continuationReason:"provider_budget",resumeAt:(Math.floor(Date.now()/86400000)+1)*86400000};
      return {continuation:true,continuationReason:"external_budget",segmentUsage:{external:12}};
    }
    if(job.sequence===1){

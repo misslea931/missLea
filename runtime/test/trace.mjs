@@ -231,6 +231,40 @@ const segmentFixture=(limits={})=>({index:1,startedAt:Date.now(),limits:{models:
 const segmentChannel={beginSegment:async()=>true,segmentStatus:async()=>({interrupt:false}),checkpoint:async()=>true};
 const jsonRoute=[{provider:"cloudflare",decisionMode:"json"}];
 
+test("a transient ready route retries before another route's daily budget reset",async()=>{
+ const started=Date.now(),reset=started+3_600_000;
+ const quota={mockProviderResponse:{status:429,retryAt:reset,resource:"daily_neurons"}};
+ const unavailable={mockProviderResponse:{status:503}};
+ const routes=[...jsonRoute,{provider:"gemini",decisionMode:"json"}];
+ const checkpoint=[];
+ const a=await play([quota,unavailable],[],false,{
+   ...segmentChannel,checkpoint:async value=>{checkpoint.push(JSON.parse(value));return true;}
+ },[owner],routes,{segment:segmentFixture()});
+ assert.equal(a.result.continuationReason,"provider_unavailable");
+ assert.equal(a.result.noProgress,true);
+ assert.ok(a.result.resumeAt>=started+15_000&&a.result.resumeAt<=Date.now()+15_000);
+ assert.equal(a.events.find(event=>event.kind==="segment_yield").data.resumeAt,a.result.resumeAt);
+ assert.deepEqual(a.inputs.map(request=>request.provider),["cloudflare","gemini"]);
+ assert.deepEqual(a.sends,[]);
+ assert.equal(checkpoint.length,1);
+ const recovered=await play([quota,{actions:[]}],[],false,segmentChannel,[owner],routes,
+   {segment:segmentFixture(),resume:checkpoint[0]});
+ assert.equal(recovered.result.code,"no_action");
+ assert.equal(recovered.result.continuation,undefined);
+ assert.deepEqual(recovered.sends,[]);
+});
+
+test("the earliest actual budget reset controls an all-quota segment",async()=>{
+ const first=Date.now()+1_800_000,second=first+30_000;
+ const quota=retryAt=>({mockProviderResponse:{status:429,retryAt}});
+ const routes=[...jsonRoute,{provider:"gemini",decisionMode:"json"}];
+ const a=await play([quota(second),quota(first)],[],false,segmentChannel,[owner],routes,{segment:segmentFixture()});
+ assert.equal(a.result.continuationReason,"provider_budget");
+ assert.equal(a.result.resumeAt,first);
+ assert.equal(a.result.noProgress,false);
+ assert.deepEqual(a.sends,[]);
+});
+
 test("resource yield preserves the accepted plan cursor and prior outbound receipts",async()=>{
  const first={action:"send",text:"first"},second={action:"send",text:"second"};
  const checkpoints=[];

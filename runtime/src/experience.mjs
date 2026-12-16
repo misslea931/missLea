@@ -10,7 +10,7 @@ const statuses=new Set(["confirmed","failed","uncertain","rejected","partial","a
 const codes=new Set(["json","duplicate_key","shape","control","mixed_or_invalid_actions","unrecognized","invalid_action",
  "conflict","provider","route","quota","transport","array","single","shorthand","empty","reply","send",
  "native","structured","json","native_response","native_call","decision_schema","provider_schema","context_capacity","github_rest_path",
- "read_unavailable","model_budget","action_budget","external_budget","time_budget","wall_time","provider_budget","no_progress","reactive_input","watchdog","agent_exception"]);
+ "read_unavailable","model_budget","action_budget","external_budget","time_budget","wall_time","provider_budget","provider_unavailable","no_progress","reactive_input","watchdog","agent_exception"]);
 const words=new Set("none pause listen sleep history observe inventory reply send remember revise memory experience sql telegram fetch patch runtime help github worker config session backup browser gmail storage secret infisical cloudflare ackuna api model journal event work".split(" "));
 const number=x=>Number.isSafeInteger(x)&&x>=0?x:null;
 const opaque=x=>typeof x==="string"&&/^[a-z0-9:-]{1,90}$/i.test(x)?x:null;

@@ -20,6 +20,8 @@ A segment can yield inside an accepted plan or between decisions. It persists th
 
 Technical continuations normally begin with a short delay. Repeated segments without material progress can wait longer, with a bounded delay, while retaining unfinished work. New reactive work can bring the continuation forward under the effective wake policy. These limits apply to an invocation and to the estimated free provider allowance. Miss Lea can continue work through additional segments, deliberately refresh observations, change her intent, pause, or end a wake.
 
+Provider deferrals are route-specific. A temporarily unavailable route can be tried again under backoff while a different route waits for a known quota reset. A release can recheck a single previously parked continuation only when its sequence, segment, and unchanged reset alarm match the pinned commissioning receipt.
+
 ## Context and progress
 
 The context builder prioritizes trigger inputs, then other new inputs. It reserves compact event references before fitting event bodies. Current and pending inputs retain stable identities and explicit omissions. Recent delivery receipts and the latest result receive priority, followed by progress, earlier decision and action summaries, history, and recollections. Miss Lea can page clipped input details through `event read` and inspect retained action records through `work`.

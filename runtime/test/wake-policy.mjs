@@ -306,3 +306,25 @@ test("Workerd reclaims the accepted plan after a process abort",async t=>{
  assert.equal(trace.segments[0].code,"interrupted");
  assert.equal(trace.complete,false);
 });
+
+test("Workerd can recheck one exact quota-parked segment after a release",async t=>{
+ const {host,post}=await serveWakeFixture(t,true);
+ await host.armFixture("quota");
+ await post(51);
+ await waitForStatus(host,s=>s.execution?.segment===1&&s.physicalAlarm-Date.now()<120000);
+ for(let i=0;i<30&&!(await host.fixtureState())?.length;i++)await delay(35);
+ await host.releaseFixture();
+ const paused=await waitForStatus(host,s=>s.execution?.running===false&&s.nextCause==="continuation");
+ const target={sequence:paused.sequence,segment:1,expectedAt:paused.nextAt};
+ assert.equal((await host.recheckParkedSegment({...target,segment:2})).ok,false);
+ assert.equal((await host.status()).physicalAlarm,paused.nextAt);
+ const newTime=await host.recheckParkedSegment(target);
+ assert.equal(newTime.ok,true);
+ assert.ok(newTime.nextAt<paused.nextAt);
+ assert.equal((await host.recheckParkedSegment(target)).ok,false);
+ const result=await waitForStatus(host,s=>s.recentWakes?.some(w=>w.wake===26));
+ const [,continued]=await host.fixtureState();
+ assert.equal(continued.sequence,paused.sequence);
+ assert.deepEqual(continued.steps,[1,2]);
+ assert.equal(result.wakes,paused.wakes);
+});
