@@ -356,7 +356,7 @@ test("dispatch waits for a durable decision and receipt storage precedes diagnos
 });
 test("an input reference permits an explicit disposition while quiet settles fully presented inputs",async()=>{
  const full={...owner,inputId:"telegram:8"};
- const clipped={...owner,id:9,inputId:"telegram:9",text:"x".repeat(3000)};
+ const clipped={...owner,id:9,inputId:"telegram:9",text:"x".repeat(36_000)};
  const displayed=[];
  const result=await play([{actions:[]}],[],false,{
    beginDecision:(_iteration,_route,_actions,visible,quiet)=>{
@@ -489,12 +489,12 @@ test("Gemini can bind a reply to the stable current Telegram inputId",async()=>{
 });
 
 test("per-provider UTF-8 request caps keep roles, mandatory inputs and display explicit omissions",()=>{
- const events=currentEvents([{...owner,text:"你好🌙".repeat(9000)},{
+ const events=currentEvents([{...owner,inputId:"telegram:8",text:"你好🌙".repeat(9000)},{
    id:9,role:"telegram",update:{update_id:9,message:{text:"fresh",chat:{id:12},photo:[{file_id:"sample"}]}}}]);
  const history=historyContext([
    {seq:1,payload:'{"update_id":8}',role:"owner",text:"current duplicate"},
    {seq:2,update_id:9,role:"telegram",text:"fresh duplicate"},
-   ...Array.from({length:24},(_,i)=>({seq:3+i,role:"lea",text:"\u0430\u0440\u0445\u0438\u0432".repeat(100)}))
+   ...Array.from({length:24},(_,i)=>({seq:3+i,role:"lea",text:"\u0430\u0440\u0445\u0438\u0432".repeat(300)}))
  ],events);
  assert.equal(history.length,24);
  const system="stable instruction";
@@ -506,8 +506,45 @@ test("per-provider UTF-8 request caps keep roles, mandatory inputs and display e
    assert.equal(inputBytes,Buffer.byteLength(JSON.stringify(requestBody(route,system,encoded,candidate.model))));
    assert.ok(inputBytes<=maxRequestBytes);
    assert.deepEqual(context.situation.newEvents.map(event=>event.role),["owner","telegram"]);
-   assert.equal(context.situation.newEvents[0].textTruncated,true);
-   assert.ok(omitted.history>0);
+   assert.equal(context.situation.newEvents[0].detailsOmitted,true);
+   assert.deepEqual(context.situation.newEvents[0].read,{tool:"event",op:"read",id:"telegram:8"});
+   assert.equal(context.situation.newEvents[0].text,undefined);
+   assert.ok(omitted.history>0||context.history.pastDialogue.some(row=>row.detailsOmitted));
    assert.ok(!encoded.includes("duplicate"));
  }
+});
+
+test("the Journal audit pattern retains original tool values and exposes provider delays across a segment",()=>{
+ const text="  Подготовь запись, если захочешь.\r\n🌙  ";
+ const note="  Дочитать результат, затем решить, хочу ли писать. ".repeat(9);
+ const events=currentEvents([{...owner,inputId:"telegram:8",text,replyStatus:"confirmed",delivery:{state:"pending"}}]);
+ const original={value:{status:200,data:[".github","README.md","docs","runtime","scripts","site"].map(name=>({name,path:name}))}};
+ const receipts=[
+   {actionId:"69:2:0",iteration:2,index:0,action:"github",state:"confirmed",arguments:{path:"/contents"},
+     observation:{kind:"changed"},result:original},
+   {actionId:"69:3:0",iteration:3,index:0,action:"github",state:"confirmed",observation:{kind:"reused"},result:original},
+   {actionId:"69:4:0",iteration:4,index:0,action:"history",state:"confirmed",
+     result:[{text:"  🪶 \r\n".repeat(9000)}]}
+ ];
+ const past="  Earlier original correspondence.\n".repeat(34);
+ const memory={id:"dream:example",revision:1,text:"  Exact memory as stored.  "};
+ const job={sequence:69,segment:{index:2,previous:{reason:"external_budget",resumeAt:123}},
+   providerDelay:{gemini:{status:503,reason:"provider_unavailable"}}};
+ const {encoded,fidelity,inputBytes,maxRequestBytes}=buildContext({job,iteration:5,events,decisions:[],receipts,
+   history:[{dialogSeq:19,role:"lea",text:past}],memories:[memory],system:"fixture",
+   candidate:{provider:"gemini"},progress:{workingNote:note}});
+ const context=JSON.parse(encoded);
+ assert.ok(inputBytes<=maxRequestBytes);
+ assert.equal(context.situation.pendingEvents[0].text,text);
+ assert.equal(context.situation.pendingEvents[0].reply.state,"served");
+ assert.deepEqual(context.situation.segment.provider,job.providerDelay);
+ assert.deepEqual(context.situation.segment.previous,job.segment.previous);
+ assert.equal(context.work.progress.workingNote,note);
+ assert.deepEqual(context.work.receipts.find(r=>r.actionId==="69:2:0").result,original);
+ const large=context.work.receipts.find(r=>r.actionId==="69:4:0");
+ assert.equal(large.result,undefined);
+ assert.deepEqual(large.read,{tool:"work",op:"read",id:"69:4:0"});
+ assert.equal(context.history.pastDialogue[0].text,past);
+ assert.deepEqual(context.memory.recollections[0],memory);
+ assert.deepEqual([fidelity.wholeResults,fidelity.resultReferences,fidelity.noteCoverage],[1,1,"whole"]);
 });

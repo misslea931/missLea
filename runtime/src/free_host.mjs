@@ -6,10 +6,11 @@ import {decisionProbe} from "./decision-protocol.mjs";
 import {setupExperience,experienceEvent,flushExperience,readExperience,maintainExperience,initialRetention} from "./experience.mjs";
 import {searchMemory,memoryAction} from "./living-memory.mjs";
 import {Dreaming,commitDream} from "./dreaming.mjs";
-import {setupLifecycle,claimInputs,recoverInterrupted,recoverSegment,completeReplyInput,finishLifecycle,recoveryDelay,lifecycleCounts,
+import {setupLifecycle,claimInputs,recoverInterrupted,recoverSegment,finishLifecycle,recoveryDelay,lifecycleCounts,
  persistDecision,startAction,completeAction,settleInput,lastWork,inspectWork,recoverAuditedInputs,retireLifecycle,
  sealIntents,readSealedIntent,openIntent,readInput,readWaitingTelegram,sealCheckpoint,persistCheckpoint,resumeExecution,
- sealWorkingNote,readWorkingNote,unseenWakeInputs,previousProgress} from "./lifecycle.mjs";
+ sealWorkingNote,readWorkingNote,unseenWakeInputs,previousProgress,sealResult,openResult,readSealedResult,pageWork,
+ openIntentJson,expandWork} from "./lifecycle.mjs";
 import {claimWakeRouteRetries,discardDequeuedWakeRoutes,expectedWakeAlarm,finishWakeRouteRetry,finishWakeSchedule,
  isDirectTelegramMessage,pruneWakeIngress,queueWakeRouteRetry,resolveWakeRoute,routeAcceptedWake,saveWakeIngress,scheduleWake,
  setupWakeIngress,takeWakeTrigger,wakeIngress,wakeRouteRetryAt} from "./wake-policy.mjs";
@@ -209,11 +210,12 @@ class Channel extends RpcTarget{
  async beginAction(id){
    return this.#execute(sql=>startAction(sql,this.#sequence,id,Date.now()));
  }
- async finishAction(id,encoded){
+ async finishAction(id,encoded,exact){
    if(typeof encoded!=="string"||encoded.length>16_000)return false;
    let receipt;
    try{receipt=JSON.parse(encoded);}catch{return false;}
-   return this.#execute(sql=>completeAction(sql,this.#host.env,this.#sequence,id,receipt,Date.now()));
+   const sealed=typeof exact==="string"?await sealResult(await this.#intentKey(),id,exact):undefined;
+   return this.#execute(sql=>completeAction(sql,this.#host.env,this.#sequence,id,receipt,Date.now(),sealed));
  }
  async settleEvent(d){
    return await this.#execute(sql=>{
@@ -236,12 +238,21 @@ class Channel extends RpcTarget{
    const view=await this.#execute(sql=>{
      const result=inspectWork(sql,this.#sequence,d,Date.now());
      const sealed=d?.op==="read"&&result.item?readSealedIntent(sql,this.#sequence,d.id):null;
-     return {result,sealed};
+     const sealedResult=d?.op==="read"&&result.item?readSealedResult(sql,this.#sequence,d.id):null;
+     return {result,sealed,sealedResult};
    });
    if(!view)return {error:"expired"};
-   if(!view.sealed)return view.result;
+   if(!view.sealed&&!view.sealedResult)return view.result;
    try{
-     const intentExact=await openIntent(await this.#intentKey(),d.id,view.sealed,d.offset);
+     const key=await this.#intentKey();
+     if(view.sealedResult||!["planned","staged"].includes(view.result.item.state)){
+       const content=view.sealedResult?JSON.parse(await openResult(key,d.id,view.sealedResult)):null;
+       const original=view.sealed?JSON.parse(await openIntentJson(key,d.id,view.sealed)):undefined;
+       const page=pageWork(JSON.stringify({arguments:original,result:content?.value}),d.offset);
+       if(!await this.#host.channelActive(this.#sequence,this.#token))return {error:"expired"};
+       return page.error?page:{workExact:page,privateContext:content?.private!==false,...view.result};
+     }
+     const intentExact=await openIntent(key,d.id,view.sealed,d.offset);
      if(!await this.#host.channelActive(this.#sequence,this.#token))return {error:"expired"};
      if(intentExact.error)return intentExact;
      return {intentExact,...view.result};
@@ -340,7 +351,7 @@ export class FirstDemo extends DurableObject {
      Number.isSafeInteger(before)?before:Number.MAX_SAFE_INTEGER,Math.max(1,Math.min(100,Number.isSafeInteger(limit)?limit:40))).toArray().reverse();
  }
  contextHistory(before,limit){
-   return this.sql.exec(`SELECT seq,update_id,role,substr(text,1,1250) text,at,wake_replies.status replyStatus
+   return this.sql.exec(`SELECT seq,update_id,role,text,at,wake_replies.status replyStatus
      FROM dialog LEFT JOIN wake_replies USING(update_id) WHERE waiting=0 AND length(text)>0 AND seq<?
      AND NOT EXISTS(SELECT 1 FROM execution_inputs WHERE dialog_seq=dialog.seq AND settled_at IS NULL)
      ORDER BY seq DESC LIMIT ?`,
@@ -356,7 +367,7 @@ export class FirstDemo extends DurableObject {
    try{return (await this.env.MEMORY_DB.prepare("SELECT id FROM experience_meta WHERE id=1").first())?.id===1;}catch{return false;}
  }
  async contextMemory(query,limit,options){
-   return searchMemory(this.env.MEMORY_DB,{query,limit,...options});
+   return searchMemory(this.env.MEMORY_DB,{query,limit,...options,wholeRecords:true});
  }
  async channelActive(sequence,token){
    return liveSegment(await this.ctx.storage.get(key),sequence,token);
@@ -443,9 +454,8 @@ export class FirstDemo extends DurableObject {
  async settleReply(sequence,eventId,status,token){
    if(!await this.channelActive(sequence,token))return false;
    this.ctx.storage.transactionSync(()=>{
-     const changed=this.sql.exec("UPDATE wake_replies SET status=? WHERE update_id=? AND sequence=? AND status='dispatching'",
-       status==="failed"?"open":status,eventId,sequence).rowsWritten;
-     if(changed)completeReplyInput(this.sql,eventId,status,Date.now());
+     this.sql.exec("UPDATE wake_replies SET status=? WHERE update_id=? AND sequence=? AND status='dispatching'",
+       status==="failed"?"open":status,eventId,sequence);
    });
  }
  async recoverInputs(sequence,ids){
@@ -877,7 +887,8 @@ export class FirstDemo extends DurableObject {
      pending.reactive||=messages.length>0;
      s.pending=pending;
      s.segmentGeneration=(s.segmentGeneration??0)+1;
-     const segment={index:pending.index,startedAt:now,trigger,triggerEventIds,recovering,limits:segmentLimits};
+     const segment={index:pending.index,startedAt:now,trigger,triggerEventIds,recovering,limits:segmentLimits,
+       previous:resuming?(expired?{reason:"watchdog",interrupted:true,at:prior.segmentStartedAt}:prior.previousSegment):s.lastExecution};
      if(!resuming)this.journal("wake_started",{wake:sequence,cause:pending.cause,count:messages.length,wakeTrigger:trigger.cause,
        alarmDueAt:trigger.dueAt,coalesced:trigger.coalesced},now);
      return {token,expires,logicalStartAt:pending.startedAt,job:{sequence,now,messages,wake:pending.cause,trigger,segment,
@@ -901,7 +912,7 @@ export class FirstDemo extends DurableObject {
    const io=new Channel(this,current.sequence,note,token,watch);
    if(current.segment.index>1)watch.arm(expires);
    try{
-     if(current.segment.index>1||this.sql.exec(`SELECT 1 FROM execution_note
+     if(current.segment.index>1||current.carry.receipts.length||this.sql.exec(`SELECT 1 FROM execution_note
        UNION ALL SELECT 1 FROM execution_continuations WHERE wake<? AND checkpoint IS NOT NULL LIMIT 1`,current.sequence).toArray().length){
        const privateKey=await intentKey(this.env);
        const working=await readWorkingNote(this.sql,privateKey);
@@ -909,6 +920,16 @@ export class FirstDemo extends DurableObject {
        current.workingNotePrivate=working?.private===true;
        if(current.segment.index>1)current.resume=await resumeExecution(this.sql,privateKey,current.sequence);
        else current.previousProgress=await previousProgress(this.sql,privateKey,current.sequence);
+       await expandWork(this.sql,privateKey,current.sequence,current.carry.receipts);
+       if(current.resume?.pendingPlan)await expandWork(this.sql,privateKey,current.sequence,current.resume.pendingPlan.dispatched);
+       if(current.resume?.receipts){
+         const references=current.resume.receipts.filter(r=>r.resultDetailOmitted);
+         const rows=references.map(receipt=>({id:receipt.actionId}));
+         await expandWork(this.sql,privateKey,current.sequence,rows);
+         for(const [index,row] of rows.entries())if(row.result!==undefined){
+           Object.assign(references[index],{arguments:row.arguments,result:row.result,resultDetailOmitted:undefined});
+         }
+       }
      }
      const result=await Promise.race([this.env.AGENT.wake(current,io),watch.timeout]);
      timedOut=result===segmentTimedOut;
@@ -940,6 +961,7 @@ export class FirstDemo extends DurableObject {
        const due=s.interruptWake?Math.max(now,s.interruptWake.dueAt):Math.max(now+delay,delayUntil);
        scheduleWake(s,due,timedOut?"retry":"continuation",s.interruptWake?.coalesced??0);
        const reason=r?.continuationReason??(timedOut?"watchdog":"agent_exception");
+       p.previousSegment={reason,at:now,interrupted:!r,resumeAt:due,provider:r?.providerDelay};
        this.journal("segment_finished",{wake:current.sequence,segment:current.segment.index,
          status:r?"yielded":"interrupted",reason,
          tokens:io.stats.tokens,externalUnits:r?.segmentUsage?.external,ms},now);
@@ -968,6 +990,8 @@ export class FirstDemo extends DurableObject {
      }
      finishLifecycle(this.sql,current.sequence,code,r,now);
      s.pending=null;s.lastOutcome=code;s.outcomes[code]=(s.outcomes[code]??0)+1;
+     s.lastExecution={wake:current.sequence,outcome:code,at:now,provider:r?.providerDelay,
+       previous:pending.previousSegment};
      s.lastRoute=["cloudflare","gemini","custom"].includes(r?.route)?r.route:null;
      s.memoryWrites+=(pending.writes??0)+(Number.isSafeInteger(r?.writes)&&r.writes>0?r.writes:0);
      const entry={wake:s.wakes,at:s.lastWake,code,route:s.lastRoute};

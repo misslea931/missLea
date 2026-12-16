@@ -7,6 +7,7 @@ const intentPart=256*1024;
 const intentPage=1200;
 const intentIv=12;
 const checkpointLimit=96*1024;
+const completedDetailLifetime=3*day;
 const encoder=new TextEncoder(),decoder=new TextDecoder();
 const states=["confirmed","failed","partial","uncertain","rejected","staged"];
 const clockActions=["pause","listen","sleep"];
@@ -20,10 +21,10 @@ const routeName=route=>["cloudflare","gemini","custom"].includes(route)?route:nu
 const validInputId=id=>typeof id==="string"&&id.length<=250;
 const validOffset=offset=>Number.isSafeInteger(offset)&&offset>=0;
 
-function pageText(text,offset){
+function pageText(text,offset,limit=intentPage){
  const lowSurrogateAt=index=>/[\uDC00-\uDFFF]/u.test(text[index]??"");
  if(!validOffset(offset)||offset>text.length||lowSurrogateAt(offset))return null;
- const end=Math.min(text.length,offset+intentPage);
+ const end=Math.min(text.length,offset+limit);
  const next=lowSurrogateAt(end)?end-1:end;
  return {text:text.slice(offset,next),offset,nextOffset:next<text.length?next:null};
 }
@@ -49,6 +50,10 @@ export function setupLifecycle(sql){
    state TEXT NOT NULL, receipt TEXT, updated_at INTEGER NOT NULL, closed_at INTEGER
  )`);
  sql.exec(`CREATE TABLE IF NOT EXISTS execution_intents (
+   id TEXT NOT NULL REFERENCES execution_actions(id) ON DELETE CASCADE,
+   part INTEGER NOT NULL, sealed BLOB NOT NULL, PRIMARY KEY(id,part)
+ )`);
+ sql.exec(`CREATE TABLE IF NOT EXISTS execution_results (
    id TEXT NOT NULL REFERENCES execution_actions(id) ON DELETE CASCADE,
    part INTEGER NOT NULL, sealed BLOB NOT NULL, PRIMARY KEY(id,part)
  )`);
@@ -96,18 +101,10 @@ function telegramText(event){
  const kind=telegramMessageKinds.find(key=>event.update[key]);
  const text=kind&&event.update[kind]?.text;
  if(typeof text!=="string")return undefined;
- return kind==="message"&&event.role==="owner"?event.text??text:text;
-}
-
-export function completeReplyInput(sql,eventId,status,now){
- if(status!=="confirmed"&&status!=="uncertain")return;
- sql.exec(`UPDATE execution_inputs SET settled_at=?,outcome=?,lease=NULL,payload=NULL
-   WHERE id=? AND settled_at IS NULL`,now,"reply_"+status,inputId("telegram",eventId));
+ return text;
 }
 
 export function recoverInterrupted(sql,now){
- const holds=sqlRows(sql,"SELECT update_id FROM wake_replies WHERE status='dispatching'");
- for(const {update_id} of holds)completeReplyInput(sql,update_id,"uncertain",now);
  sql.exec("UPDATE wake_replies SET status='uncertain' WHERE status='dispatching'");
  sql.exec(`UPDATE execution_inputs SET lease=NULL,visible=0,outcome=CASE WHEN visible=-1 THEN 'deferred' ELSE 'interrupted' END
    WHERE lease IS NOT NULL AND settled_at IS NULL`);
@@ -119,8 +116,6 @@ export function recoverInterrupted(sql,now){
 // input leases and controls already staged for commit, and fence dispatches
 // without acknowledgements.
 export function recoverSegment(sql,sequence,now){
- const holds=sqlRows(sql,"SELECT update_id FROM wake_replies WHERE sequence=? AND status='dispatching'",sequence);
- for(const {update_id} of holds)completeReplyInput(sql,update_id,"uncertain",now);
  sql.exec("UPDATE wake_replies SET status='uncertain' WHERE sequence=? AND status='dispatching'",sequence);
  sql.exec(`UPDATE execution_actions SET state=CASE WHEN action IN ('pause','listen','sleep') THEN 'planned' ELSE 'uncertain' END,
    updated_at=? WHERE wake=? AND state='dispatching'`,now,sequence);
@@ -149,19 +144,16 @@ export function claimInputs(sql,sequence,now,legacy=[],resuming=false){
    if(!message)continue;
    const {update}=message;
    const chat=(update?.message??update?.business_message??update?.callback_query?.message)?.chat?.id;
+   let replyStatus;
    if(row.source==="telegram"&&Number.isSafeInteger(chat)){
      sql.exec(`INSERT INTO wake_replies VALUES(?,?,?,'open')
        ON CONFLICT(update_id) DO UPDATE SET sequence=excluded.sequence
        WHERE wake_replies.status='open'`,message.id,sequence,chat);
-     const status=first(sql,"SELECT status FROM wake_replies WHERE update_id=?",message.id)?.status;
-     if(status==="confirmed"||status==="uncertain"||status==="dispatching"){
-       completeReplyInput(sql,message.id,status==="confirmed"?"confirmed":"uncertain",now);
-       continue;
-     }
+     replyStatus=first(sql,"SELECT status FROM wake_replies WHERE update_id=?",message.id)?.status;
    }
    const leased=row.lease===sequence;
    if(!leased)sql.exec(`UPDATE execution_inputs SET lease=?,claimed_at=?,attempts=attempts+1,visible=0 WHERE id=?`,sequence,now,row.id);
-   messages.push({...message,observedAt:row.received_at,inputId:row.id,
+   messages.push({...message,observedAt:row.received_at,inputId:row.id,replyStatus,
      delivery:{state:row.recovered&&row.attempts===0?"recovered":row.attempts?"pending":"new",
        attempts:row.attempts+Number(!leased),reason:row.outcome??undefined}});
  }
@@ -194,7 +186,10 @@ export function settleInput(sql,sequence,id,op,afterMs,now){
     (afterMs!==undefined&&(op!=="defer"||!Number.isSafeInteger(afterMs)||afterMs<0||
       !Number.isSafeInteger(now+afterMs)||!Number.isFinite(new Date(now+afterMs).getTime()))))return {error:"event_arguments"};
  const row=first(sql,`SELECT id FROM execution_inputs WHERE id=? AND lease=? AND visible>0 AND settled_at IS NULL`,id,sequence);
- if(!row)return {error:"event_not_current"};
+ if(!row){
+   const settled=op==="resolve"&&first(sql,"SELECT outcome FROM execution_inputs WHERE id=? AND settled_at IS NOT NULL",id);
+   return settled?{id,status:"resolved",already:true,priorOutcome:settled.outcome}:{error:"event_not_current"};
+ }
  if(op==="resolve"){
    sql.exec(`UPDATE execution_inputs SET settled_at=?,outcome='resolved',lease=NULL,payload=NULL WHERE id=?`,now,id);
  }else{
@@ -237,7 +232,6 @@ export function finishLifecycle(sql,sequence,code,result,now){
    row.action==="sleep"&&Number.isFinite(result?.afterMs)&&JSON.parse(row.intent??"{}").minutes*60000===result.afterMs)?.id;
  for(const {id} of staged)sql.exec("UPDATE execution_actions SET state=?,updated_at=? WHERE id=?",
    id===applied?"confirmed":"superseded",now,id);
- sql.exec(`DELETE FROM execution_intents WHERE id IN (SELECT id FROM execution_actions WHERE wake=? AND state<>'planned')`,sequence);
  // Retain one sealed prior checkpoint for its sanitized progress fingerprints.
  const latest=first(sql,`SELECT wake FROM execution_continuations WHERE wake<=? AND checkpoint IS NOT NULL
    ORDER BY wake DESC LIMIT 1`,sequence)?.wake??-1;
@@ -281,26 +275,53 @@ export async function sealIntents(key,sequence,iteration,actions){
    sealJson(key,actionId(sequence,iteration,index),JSON.stringify(action))));
 }
 
-function saveSealedIntent(sql,id,blob){
+function saveSealed(sql,table,id,blob){
  for(let offset=0;offset<blob.byteLength;offset+=intentPart){
-   sql.exec("INSERT INTO execution_intents VALUES(?,?,?)",id,offset,blob.slice(offset,offset+intentPart));
+   sql.exec(`INSERT INTO ${table} VALUES(?,?,?)`,id,offset,blob.slice(offset,offset+intentPart));
  }
 }
 
-export function readSealedIntent(sql,sequence,id){
+function readSealed(sql,table,sequence,id,maxBytes){
  if(!validId(id))return null;
- const rows=sqlRows(sql,`SELECT part,sealed FROM execution_intents JOIN execution_actions USING(id)
-   WHERE id=? AND wake<=? AND closed_at IS NULL AND state IN ('planned','staged') ORDER BY part`,id,sequence);
+ if(maxBytes!==undefined&&first(sql,`SELECT sum(length(sealed)) bytes FROM ${table} WHERE id=?`,id)?.bytes>maxBytes)return null;
+ const rows=sqlRows(sql,`SELECT part,sealed FROM ${table} JOIN execution_actions USING(id)
+   WHERE id=? AND wake<=? AND closed_at IS NULL AND (state IN ('planned','staged') OR updated_at>=?) ORDER BY part`,
+   id,sequence,Date.now()-completedDetailLifetime);
  if(!rows.length)return null;
  const blob=new Uint8Array(rows.reduce((size,row)=>size+row.sealed.byteLength,0));
  for(const {part,sealed} of rows)blob.set(new Uint8Array(sealed),part);
  return blob;
 }
 
+export const readSealedIntent=(sql,sequence,id,maxBytes)=>readSealed(sql,"execution_intents",sequence,id,maxBytes);
+export const readSealedResult=(sql,sequence,id,maxBytes)=>readSealed(sql,"execution_results",sequence,id,maxBytes);
+export function sealResult(key,id,encoded){return sealJson(key,"result:"+id,encoded);}
+export function openResult(key,id,blob){return openJson(key,"result:"+id,blob);}
+export function pageWork(encoded,offset=0){
+ const page=pageText(encoded,offset,4000);
+ return page?{json:page.text,offset,nextOffset:page.nextOffset}:{error:"work_offset"};
+}
+
 export async function openIntent(key,id,blob,offset=0){
  if(!validId(id)||!validOffset(offset))return {error:"work_offset"};
- const page=pageText(await openJson(key,id,blob),offset);
+ const page=pageText(await openIntentJson(key,id,blob),offset);
  return page?{json:page.text,offset:page.offset,nextOffset:page.nextOffset}:{error:"work_offset"};
+}
+export const openIntentJson=(key,id,blob)=>openJson(key,id,blob);
+
+export async function expandWork(sql,key,sequence,rows){
+ const included=rows.slice(-3);
+ for(const row of included){
+   const intent=readSealedIntent(sql,sequence,row.id,4096);
+   const result=readSealedResult(sql,sequence,row.id,10_000);
+   const content=result?JSON.parse(await openResult(key,row.id,result)):null;
+   if(content?.private)continue;
+   if(intent){
+     row.arguments=JSON.parse(await openIntentJson(key,row.id,intent));
+     row.privateArguments=!content;
+   }
+   if(content)row.result=content.value;
+ }
 }
 
 export function persistDecision(sql,env,sequence,iteration,route,actions,visibleIds,now,quietIds=visibleIds,sealed,controls,note){
@@ -333,7 +354,7 @@ export function persistDecision(sql,env,sequence,iteration,route,actions,visible
    sql.exec(`INSERT INTO execution_actions(id,wake,iteration,position,action,intent,state,updated_at)
      VALUES(?,?,?,?,?,?,?,?)`,id,sequence,iteration,index,action.action,
      bounded(intent,env),"planned",now);
-   if(sealed)saveSealedIntent(sql,id,sealed[index]);
+   if(sealed)saveSealed(sql,"execution_intents",id,sealed[index]);
  }
  return true;
 }
@@ -342,23 +363,22 @@ export function startAction(sql,sequence,id,now){
  if(!validId(id))return false;
  const started=sql.exec(`UPDATE execution_actions SET state='dispatching',updated_at=?
    WHERE wake=? AND id=? AND state='planned'`,now,sequence,id).rowsWritten;
- if(!started)return false;
- sql.exec(`DELETE FROM execution_intents WHERE id=? AND EXISTS(SELECT 1 FROM execution_actions
-   WHERE id=? AND action NOT IN ('pause','listen','sleep'))`,id,id);
- return true;
+ return !!started;
 }
 
-export function completeAction(sql,env,sequence,id,receipt,now){
+export function completeAction(sql,env,sequence,id,receipt,now,sealed){
  if(!validId(id)||!states.includes(receipt?.state))return false;
  const {eventId,error,delivered,result}=receipt;
  const protocolStatus=result?.status??result?.value?.status;
  const state=receipt.state==="confirmed"&&clockActions.includes(receipt.action)?"staged":
    receipt.state==="failed"&&error!=="read_unavailable"&&(protocolStatus>=500||error==="broker_http")?"uncertain":receipt.state;
- const projection={state,eventId,error,delivered,
+ const projection={state,eventId,error,delivered,exactResult:sealed instanceof Uint8Array||undefined,
    result:result&&{ok:result.ok,status:result.status??result.value?.status,sent:result.sent,id:result.id,revision:result.revision,
      receipts:Array.isArray(result.receipts)?result.receipts.slice(0,8).map(r=>({messageId:r.messageId,status:r.status})):undefined}};
- return !!sql.exec(`UPDATE execution_actions SET state=?,receipt=?,updated_at=?
+ const done=sql.exec(`UPDATE execution_actions SET state=?,receipt=?,updated_at=?
    WHERE wake=? AND id=? AND state='dispatching'`,state,bounded(projection,env),now,sequence,id).rowsWritten;
+ if(done&&sealed)saveSealed(sql,"execution_results",id,sealed);
+ return !!done;
 }
 
 function actionView(row){
@@ -448,10 +468,16 @@ export function inspectWork(sql,sequence,d,now){
  if(d.op!=="close"||row.state==="dispatching"||row.wake===sequence&&row.state==="planned")return {error:"work_close"};
  sql.exec("UPDATE execution_actions SET closed_at=? WHERE id=?",now,d.id);
  sql.exec("DELETE FROM execution_intents WHERE id=?",d.id);
+ sql.exec("DELETE FROM execution_results WHERE id=?",d.id);
  return {id:d.id,status:"closed"};
 }
 
 export function retireLifecycle(sql,now){
+ for(const table of ["execution_results","execution_intents"]){
+   sql.exec(`DELETE FROM ${table} WHERE id IN (SELECT id FROM execution_actions WHERE
+     state NOT IN ('planned','staged','dispatching') AND updated_at<? AND id IN (SELECT id FROM ${table})
+     ORDER BY ordinal LIMIT 100)`,now-completedDetailLifetime);
+ }
  sql.exec(`DELETE FROM execution_continuations WHERE wake IN
    (SELECT wake FROM execution_continuations WHERE updated_at<? ORDER BY updated_at LIMIT 50)`,now-14*day);
  sql.exec(`DELETE FROM execution_decisions WHERE (wake,iteration) IN

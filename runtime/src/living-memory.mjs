@@ -107,6 +107,8 @@ export async function searchMemory(db,options={}){
  const stamp={experience:options.experience??control.material_count,now:options.now??Date.now()};
  const scope=explicitScope?options.scope:control.scope;
  const {cap,preview}=scopes[scope];
+ const content=options.wholeRecords?"m.content AS content,0 AS partial":"substr(m.content,1,?) AS content,length(m.content)>? AS partial";
+ const previewArgs=options.wholeRecords?[]:[preview,preview];
  const limit=limitOf(options.limit,cap);
  const match=terms(typeof options.query==="string"?options.query:"");
  const excluded=JSON.stringify((options.excludeSourceIds??[]).slice(0,64));
@@ -125,12 +127,12 @@ export async function searchMemory(db,options={}){
     SELECT * FROM lexical UNION ALL SELECT seq,0 FROM salient UNION ALL SELECT seq,0 FROM recent
    ) GROUP BY seq
  )
- SELECT ${columns},substr(m.content,1,?) AS content,length(m.content)>? AS partial,${provenance},c.relevance
+ SELECT ${columns},${content},${provenance},c.relevance
  FROM candidates c JOIN living_memory m USING(seq)
  WHERE NOT EXISTS (SELECT 1 FROM living_memory_sources s JOIN json_each(?) j ON j.value=s.event_id
    WHERE s.memory_id=m.id)`;
  const params=match?[match,stamp.now,stamp.now,limit*2]:[];
- params.push(stamp.now,stamp.now,limit,stamp.now,stamp.now,Math.min(4,limit),preview,preview,excluded);
+ params.push(stamp.now,stamp.now,limit,stamp.now,stamp.now,Math.min(4,limit),...previewArgs,excluded);
  const available=await rows(db,q,...params);
  const score=r=>r.relevance*3+r.accessibility+r.significance*.7+memoryStrength(r,stamp)*.35;
  available.sort((a,b)=>score(b)-score(a)||b.seq-a.seq);
@@ -138,12 +140,12 @@ export async function searchMemory(db,options={}){
  const direct=available.slice(0,limit-associationSlots).map(r=>record(r,stamp));
  if(!associationSlots||!direct.length)return direct;
 
- const edges=await rows(db,`SELECT ${columns},substr(m.content,1,?) AS content,length(m.content)>? AS partial,${provenance},e.type,e.source
+ const edges=await rows(db,`SELECT ${columns},${content},${provenance},e.type,e.source
  FROM living_memory_edges e JOIN json_each(?) j ON j.value=e.source JOIN living_memory m ON m.id=e.target
  WHERE ${states} AND NOT EXISTS (SELECT 1 FROM living_memory_sources s JOIN json_each(?) x ON x.value=s.event_id
  WHERE s.memory_id=m.id)
  ORDER BY e.weight DESC,e.confidence DESC,m.seq DESC LIMIT ?`,
- preview,preview,JSON.stringify(direct.slice(0,3).map(r=>r.id)),stamp.now,stamp.now,excluded,associationSlots*2);
+ ...previewArgs,JSON.stringify(direct.slice(0,3).map(r=>r.id)),stamp.now,stamp.now,excluded,associationSlots*2);
  const seen=new Set(direct.map(r=>r.id));
  for(const row of edges){
    if(seen.has(row.id))continue;

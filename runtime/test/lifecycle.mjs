@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
 import test from "node:test";
 import {setupLifecycle,claimInputs,persistDecision,startAction,completeAction,settleInput,finishLifecycle,recoveryDelay,
- completeReplyInput,recoverInterrupted,lastWork,inspectWork,recoverAuditedInputs,lifecycleCounts,
- sealIntents,readSealedIntent,openIntent,readInput} from "../src/lifecycle.mjs";
+ recoverInterrupted,lastWork,inspectWork,recoverAuditedInputs,lifecycleCounts,
+ sealIntents,readSealedIntent,openIntent,readInput,sealResult,readSealedResult,openResult,pageWork} from "../src/lifecycle.mjs";
 import {currentEvents,buildContext} from "../src/context-builder.mjs";
 
 const now=Date.parse("2026-12-16T10:00:00Z");
@@ -63,7 +63,7 @@ test("retains unsettled messages through rejected plans and exposes them once as
  assert.equal(recoveryDelay(sql,3,"decision_error",{}),null);
 });
 
-test("persists accepted intent and receipts, carries only unresolved replies and respects a deliberate defer",()=>{
+test("carries answered inputs independently of reply eligibility and respects a deliberate defer",()=>{
  const {sql,incoming}=fixture();
  incoming(11);incoming(12);incoming(13);
  claimInputs(sql,1,now);
@@ -74,13 +74,18 @@ test("persists accepted intent and receipts, carries only unresolved replies and
  assert.equal(startAction(sql,1,"1:1:0",now),true);
  assert.equal(startAction(sql,1,"1:1:0",now),false);
  sql.exec("UPDATE wake_replies SET status='confirmed' WHERE update_id=11");
- completeReplyInput(sql,11,"confirmed",now);
  assert.equal(completeAction(sql,{},1,"1:1:0",{state:"confirmed",eventId:11,result:{sent:1,receipts:[{messageId:7,status:"confirmed"}]}},now),true);
  assert.equal(startAction(sql,1,"1:1:1",now),true);
  assert.deepEqual(settleInput(sql,1,"telegram:13","defer",120000,now),{id:"telegram:13",status:"deferred"});
  sql.exec("UPDATE wake_replies SET status='dispatching' WHERE update_id=12");
  recoverInterrupted(sql,now+60000);
- assert.deepEqual(claimInputs(sql,2,now+60000).messages,[]);
+ const active=claimInputs(sql,2,now+60000).messages;
+ assert.deepEqual(active.map(e=>[e.inputId,e.replyStatus]),[["telegram:11","confirmed"],["telegram:12","uncertain"]]);
+ persistDecision(sql,{},2,1,"gemini",[],active.map(e=>e.inputId),now+60000);
+ assert.equal(readInput(sql,2,"telegram:11").text,"A private input 11");
+ for(const {inputId} of active)assert.equal(settleInput(sql,2,inputId,"resolve",undefined,now+60000).status,"resolved");
+ assert.deepEqual(settleInput(sql,2,"telegram:11","resolve",undefined,now+60000),
+   {id:"telegram:11",status:"resolved",already:true,priorOutcome:"resolved"});
  const next=claimInputs(sql,3,now+120000).messages;
  assert.deepEqual(next.map(e=>e.inputId),["telegram:13"]);
  assert.equal(next[0].delivery.reason,"deferred");
@@ -137,9 +142,35 @@ test("keeps exact undispatched actions private and reads the full plan in pages"
  assert.equal(JSON.stringify(inspectWork(sql,2,{op:"list"},now)).includes(journal.title),false);
  assert.equal(startAction(sql,2,"1:1:0",now),false);
  assert.equal(startAction(sql,1,"1:1:0",now),true);
- assert.equal(sql.exec("SELECT count(*) parts FROM execution_intents WHERE id='1:1:0'").toArray()[0].parts,0);
+ assert.equal(sql.exec("SELECT count(*) parts FROM execution_intents WHERE id='1:1:0'").toArray()[0].parts,1);
  assert.equal(inspectWork(sql,2,{op:"close",id:"1:1:1"},now).status,"closed");
  assert.equal(sql.exec("SELECT count(*) parts FROM execution_intents WHERE id='1:1:1'").toArray()[0].parts,0);
+});
+
+test("retains encrypted original results after segment and wake completion for paged work reads",async()=>{
+ const {sql}=fixture();
+ const key=await crypto.subtle.generateKey({name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
+ const action={action:"github",path:"/contents"};
+ const stamp=Date.now();
+ const original={value:{data:[{name:"docs",content:"  🪶 \r\nexact ".repeat(1200)}],status:200}};
+ persistDecision(sql,{},1,1,"gemini",[action],[],stamp,[],await sealIntents(key,1,1,[action]));
+ assert.equal(startAction(sql,1,"1:1:0",stamp),true);
+ assert.equal(completeAction(sql,{},1,"1:1:0",{state:"confirmed",result:{status:200}},stamp,
+   await sealResult(key,"1:1:0",JSON.stringify({value:original}))),true);
+ finishLifecycle(sql,1,"acted",{},stamp);
+ const blob=readSealedResult(sql,2,"1:1:0");
+ assert.ok(blob);
+ assert.equal(readSealedResult(sql,0,"1:1:0"),null);
+ const data=await openResult(key,"1:1:0",blob);
+ let offset=0,recovered="";
+ do{
+   const page=pageWork(data,offset);
+   recovered+=page.json;
+   offset=page.nextOffset;
+ }while(offset!==null);
+ assert.deepEqual(JSON.parse(recovered).value,original);
+ assert.equal(inspectWork(sql,2,{op:"close",id:"1:1:0"},stamp).status,"closed");
+ assert.equal(readSealedResult(sql,2,"1:1:0"),null);
 });
 
 test("wake controls stay staged until the finish transaction selects the final clock outcome",()=>{
@@ -158,7 +189,7 @@ test("wake controls stay staged until the finish transaction selects the final c
  assert.equal(lastWork(sql,4).receipts.at(-1).state,"planned");
 });
 
-test("interrupted clock controls retain exact intent until a final schedule commits",async()=>{
+test("interrupted clock controls retain exact intent and committed controls remain readable",async()=>{
  const {sql}=fixture();
  const key=await crypto.subtle.generateKey({name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
  const sleep={action:"sleep",minutes:1.75};
@@ -178,13 +209,14 @@ test("interrupted clock controls retain exact intent until a final schedule comm
  assert.ok(readSealedIntent(sql,2,"2:1:0"));
  finishLifecycle(sql,2,"self_scheduled",{afterMs:105000},now);
  assert.equal(inspectWork(sql,3,{op:"read",id:"2:1:0"},now).item.state,"confirmed");
- assert.equal(sql.exec("SELECT count(*) parts FROM execution_intents WHERE id='2:1:0'").toArray()[0].parts,0);
+ assert.deepEqual(JSON.parse((await openIntent(key,"2:1:0",readSealedIntent(sql,3,"2:1:0"))).json),sleep);
 });
 
 test("an incomplete event can be explicitly deferred but is never silently acknowledged",()=>{
  const {sql,incoming}=fixture();
  incoming(71);
- sql.exec("UPDATE dialog SET text=? WHERE update_id=71","Words ".repeat(1200));
+ sql.exec("UPDATE updates SET payload=? WHERE update_id=71",JSON.stringify({
+   update_id:71,message:{chat:{id:42},text:"Words ".repeat(7000)}}));
  const job={sequence:3,now,...claimInputs(sql,3,now)};
  const context=buildContext({job,iteration:1,events:currentEvents(job.messages),decisions:[],receipts:[],
    history:[],memories:[],system:"test",candidate:{provider:"cloudflare"}});
@@ -213,7 +245,7 @@ test("reads long current input privately in stable pages after exposure to the m
  assert.deepEqual(readInput(sql,3,"telegram:72",0,now),{error:"event_not_current"});
  assert.equal(persistDecision(sql,{},3,1,"gemini",[],messages.map(message=>message.inputId),now,[]),true);
  assert.deepEqual(readInput(sql,4,"telegram:72",0,now),{error:"event_not_current"});
- assert.deepEqual(readInput(sql,3,"telegram:72",1200,now),{error:"event_offset"});
+ assert.deepEqual(readInput(sql,3,"telegram:72",1206,now),{error:"event_offset"});
  const readAll=(id,format)=>{
    let text="",offset=0;
    do{
@@ -221,13 +253,13 @@ test("reads long current input privately in stable pages after exposure to the m
      assert.equal(page.id,id);
      assert.equal(page.format,format);
      assert.equal(page.offset,offset);
-     if(id==="telegram:72"&&offset===0)assert.equal(page.nextOffset,1199);
+     if(id==="telegram:72"&&offset===0)assert.equal(page.nextOffset,1200);
      text+=page.text;
      offset=page.nextOffset;
    }while(offset!==null);
    return text;
  };
- assert.equal(readAll("telegram:72","text"),longText);
+ assert.equal(readAll("telegram:72","text"),"/demo "+longText);
  assert.deepEqual(JSON.parse(readAll("telegram:73","json")),file);
  assert.deepEqual(JSON.parse(readAll("external:large","json")),external);
  assert.equal(settleInput(sql,3,"telegram:72","defer",60000,now).status,"deferred");

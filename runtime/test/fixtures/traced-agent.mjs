@@ -15,6 +15,16 @@ export default class FixtureAgent extends MissLea {
      if(current.eventExact?.text!=="Hello")throw Error("input_scope");
    }
    if(job.sequence===2){
+     const answered=job.messages.find(message=>message.role==="owner");
+     if(answered?.text!=="Hello"||answered.replyStatus!=="confirmed")throw Error("answered_input_carry");
+     let resultOffset=0,exact="";
+     do{
+       const {workExact}=await io.executionWork({op:"read",id:"1:1:1",offset:resultOffset});
+       exact+=workExact.json;
+       resultOffset=workExact.nextOffset;
+     }while(resultOffset!==null);
+     const stored=JSON.parse(exact);
+     if(stored.arguments?.text!=="a".repeat(4095)+"🌙"||stored.result?.sent!==2)throw Error("result_roundtrip");
      const prior=await io.readTrace(26);
      if(!prior?.complete||prior.wake!==26||await io.readTrace(27)!==null)throw Error("trace_scope");
      const id="1:1000:0";
