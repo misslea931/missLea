@@ -116,7 +116,8 @@ function render(){
  ${d.wakeRouting?`<details><summary>Wake policy</summary>${lines([["Next wake trigger",d.nextTrigger?triggerLabel({trigger:d.nextTrigger}):null],
  ["Recorded incoming events",d.wakeRouting.accepted],["Reactive admissions",d.wakeRouting.reactive],
  ["Coalesced inputs",d.wakeRouting.coalesced],["Deferred inputs",d.wakeRouting.deferred],
- ["Routing errors",d.wakeRouting.errors],["Accepted while paused",d.wakeRouting.suppressed]])}</details>`:""}
+ ["Routing errors",d.wakeRouting.errors],["Policy rechecks",d.wakeRouting.rechecks],
+ ["Recheck errors",d.wakeRouting.recheckErrors],["Accepted while paused",d.wakeRouting.suppressed]])}</details>`:""}
  ${d.lifecycle?`<details><summary>Execution continuity</summary>${lines([["Unsettled inputs",d.lifecycle.pending],
  ["Inputs deferred",d.lifecycle.deferred],["Unresolved action outcomes",d.lifecycle.uncertain]])}</details>`:""}
  <details><summary>Observation log · ${w.length} of ${d.total} wakes timed${w.length<d.total?" · hatched areas mark gaps":""}</summary>

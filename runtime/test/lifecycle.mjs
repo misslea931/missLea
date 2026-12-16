@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
 import test from "node:test";
 import {setupLifecycle,claimInputs,persistDecision,startAction,completeAction,settleInput,finishLifecycle,recoveryDelay,
- completeReplyInput,recoverInterrupted,lastWork,inspectWork,recoverAuditedInputs,lifecycleCounts} from "../src/lifecycle.mjs";
+ completeReplyInput,recoverInterrupted,lastWork,inspectWork,recoverAuditedInputs,lifecycleCounts,
+ sealIntents,readSealedIntent,openIntent,readInput} from "../src/lifecycle.mjs";
 import {currentEvents,buildContext} from "../src/context-builder.mjs";
 
 const now=Date.parse("2026-12-16T10:00:00Z");
@@ -108,6 +109,39 @@ test("legacy recovery is scoped, idempotent and preserves the original received 
  assert.deepEqual(recoverAuditedInputs(sql,55,[34967499],now),{ok:true,recovered:0});
 });
 
+test("keeps exact undispatched actions private and reads the full plan in pages",async()=>{
+ const {sql}=fixture();
+ const key=await crypto.subtle.generateKey({name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
+ const patch={action:"patch",find:"An original line",replacement:""};
+ patch.replacement="x".repeat(1199-(JSON.stringify(patch).length-2))+"🪶"+"\nA planned replacement".repeat(95);
+ const journal={action:"journal",op:"create",id:"draft",title:"Private planned title",text:"A private draft".repeat(500)};
+ const payload={action:"worker",op:"deploy",source:"A deliberately large source.\n".repeat(10000)};
+ const actions=[patch,journal,payload];
+ const sealed=await sealIntents(key,1,1,actions);
+ assert.equal(persistDecision(sql,{},1,1,"gemini",actions,[],now,[],sealed),true);
+ assert.equal(sql.exec("SELECT count(*) parts FROM execution_intents WHERE id='1:1:2'").toArray()[0].parts,2);
+ assert.equal(readSealedIntent(sql,0,"1:1:0"),null);
+ const blob=readSealedIntent(sql,2,"1:1:0");
+ assert.equal(new TextDecoder().decode(blob).includes(patch.find),false);
+ await assert.rejects(openIntent(key,"1:1:1",blob));
+ await assert.deepEqual(await openIntent(key,"1:1:0",blob,1200),{error:"work_offset"});
+ let exact="",offset=0;
+ do{
+   const page=await openIntent(key,"1:1:0",blob,offset);
+   if(offset===0)assert.equal(page.nextOffset,1199);
+   exact+=page.json;
+   offset=page.nextOffset;
+ }while(offset!==null);
+ assert.deepEqual(JSON.parse(exact),patch);
+ assert.equal(JSON.stringify(lastWork(sql,2)).includes(patch.find),false);
+ assert.equal(JSON.stringify(inspectWork(sql,2,{op:"list"},now)).includes(journal.title),false);
+ assert.equal(startAction(sql,2,"1:1:0",now),false);
+ assert.equal(startAction(sql,1,"1:1:0",now),true);
+ assert.equal(sql.exec("SELECT count(*) parts FROM execution_intents WHERE id='1:1:0'").toArray()[0].parts,0);
+ assert.equal(inspectWork(sql,2,{op:"close",id:"1:1:1"},now).status,"closed");
+ assert.equal(sql.exec("SELECT count(*) parts FROM execution_intents WHERE id='1:1:1'").toArray()[0].parts,0);
+});
+
 test("wake controls stay staged until the finish transaction selects the final clock outcome",()=>{
  const {sql}=fixture();
  const actions=[{action:"sleep",minutes:1}];
@@ -124,6 +158,29 @@ test("wake controls stay staged until the finish transaction selects the final c
  assert.equal(lastWork(sql,4).receipts.at(-1).state,"planned");
 });
 
+test("interrupted clock controls retain exact intent until a final schedule commits",async()=>{
+ const {sql}=fixture();
+ const key=await crypto.subtle.generateKey({name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
+ const sleep={action:"sleep",minutes:1.75};
+ const sealed=await sealIntents(key,1,1,[sleep]);
+ assert.equal(persistDecision(sql,{},1,1,"gemini",[sleep],[],now,[],sealed),true);
+ assert.equal(startAction(sql,1,"1:1:0",now),true);
+ assert.equal(completeAction(sql,{},1,"1:1:0",{action:"sleep",state:"staged"},now),true);
+ recoverInterrupted(sql,now+1);
+ assert.equal(inspectWork(sql,2,{op:"read",id:"1:1:0"},now).item.state,"planned");
+ assert.equal(startAction(sql,2,"1:1:0",now),false);
+ const exact=await openIntent(key,"1:1:0",readSealedIntent(sql,2,"1:1:0"));
+ assert.deepEqual(JSON.parse(exact.json),sleep);
+ const resubmitted=await sealIntents(key,2,1,[sleep]);
+ assert.equal(persistDecision(sql,{},2,1,"gemini",[sleep],[],now,[],resubmitted),true);
+ assert.equal(startAction(sql,2,"2:1:0",now),true);
+ assert.equal(completeAction(sql,{},2,"2:1:0",{action:"sleep",state:"staged"},now),true);
+ assert.ok(readSealedIntent(sql,2,"2:1:0"));
+ finishLifecycle(sql,2,"self_scheduled",{afterMs:105000},now);
+ assert.equal(inspectWork(sql,3,{op:"read",id:"2:1:0"},now).item.state,"confirmed");
+ assert.equal(sql.exec("SELECT count(*) parts FROM execution_intents WHERE id='2:1:0'").toArray()[0].parts,0);
+});
+
 test("an incomplete event can be explicitly deferred but is never silently acknowledged",()=>{
  const {sql,incoming}=fixture();
  incoming(71);
@@ -138,4 +195,41 @@ test("an incomplete event can be explicitly deferred but is never silently ackno
  finishLifecycle(sql,3,"no_action",{lifecycle:true,quietInputIds:context.visibleInputIds},now);
  assert.deepEqual(claimInputs(sql,4,now+1).messages,[]);
  assert.equal(claimInputs(sql,5,now+60000).messages[0].inputId,"telegram:71");
+});
+
+test("reads long current input privately in stable pages after exposure to the model",()=>{
+ const {sql,incoming}=fixture();
+ incoming(72);
+ incoming(73);
+ const longText="a".repeat(1199)+"🪶"+"Later paragraphs ".repeat(150);
+ sql.exec("UPDATE dialog SET text=? WHERE update_id=72",longText);
+ sql.exec("UPDATE updates SET payload=? WHERE update_id=72",JSON.stringify({update_id:72,message:{chat:{id:42}},
+   _dialogTextField:"text",_dialogTextPrefix:"/demo "}));
+ const file={update_id:73,message:{chat:{id:42},photo:[{file_id:"example"}]}};
+ sql.exec("UPDATE updates SET payload=? WHERE update_id=73",JSON.stringify(file));
+ const external={source:"external",id:"large",at:now,kind:"test",data:{text:"Long payload. ".repeat(300)}};
+ sql.exec("INSERT INTO event_inbox VALUES(?,?)",external.id,JSON.stringify(external));
+ const {messages}=claimInputs(sql,3,now);
+ assert.deepEqual(readInput(sql,3,"telegram:72",0,now),{error:"event_not_current"});
+ assert.equal(persistDecision(sql,{},3,1,"gemini",[],messages.map(message=>message.inputId),now,[]),true);
+ assert.deepEqual(readInput(sql,4,"telegram:72",0,now),{error:"event_not_current"});
+ assert.deepEqual(readInput(sql,3,"telegram:72",1200,now),{error:"event_offset"});
+ const readAll=(id,format)=>{
+   let text="",offset=0;
+   do{
+     const page=readInput(sql,3,id,offset,now);
+     assert.equal(page.id,id);
+     assert.equal(page.format,format);
+     assert.equal(page.offset,offset);
+     if(id==="telegram:72"&&offset===0)assert.equal(page.nextOffset,1199);
+     text+=page.text;
+     offset=page.nextOffset;
+   }while(offset!==null);
+   return text;
+ };
+ assert.equal(readAll("telegram:72","text"),longText);
+ assert.deepEqual(JSON.parse(readAll("telegram:73","json")),file);
+ assert.deepEqual(JSON.parse(readAll("external:large","json")),external);
+ assert.equal(settleInput(sql,3,"telegram:72","defer",60000,now).status,"deferred");
+ assert.deepEqual(readInput(sql,3,"telegram:72",0,now),{error:"event_not_current"});
 });

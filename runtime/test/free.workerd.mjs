@@ -74,7 +74,8 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
  const status=async()=>await object.status();
  const post=async(from,id=5)=>mf.dispatchFetch("https://local/telegram",{method:"POST",
    headers:{"x-telegram-bot-api-secret-token":token},
-   body:JSON.stringify({update_id:id,message:{text:"Hello",from:{id:from,is_bot:false},chat:{id:from,type:"private"}}})});
+   body:JSON.stringify({update_id:id,message:{text:"Hello",from:{id:from,is_bot:false},
+     chat:from===42?{id:from,type:"private"}:{id:-17,type:"group"}}})});
  const scheduled=(await status()).nextAt;
  const defaults=await object.runtime(null,{op:"status"});
  assert.equal(defaults.fallbackMs,7200000);

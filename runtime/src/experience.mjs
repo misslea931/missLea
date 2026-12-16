@@ -1,4 +1,4 @@
-import {wakeCauses} from "./wake-policy.mjs";
+import {wakeCauses,wakeRouteReasons} from "./wake-policy.mjs";
 
 const day=86400000;
 const priority={input_accepted:3,telegram_delivery:3,wake_finished:2,memory_revision:2,
@@ -44,7 +44,7 @@ export function experienceEvent(sql,kind,data={},now=Date.now(),pressure=false){
    if(number(data[name])!==null)detail[name]=data[name];
  }
  for(const name of ["dispatch","reason"])if(codes.has(data[name]))detail[name]=data[name];
- if(["rule","configured_default","trusted_direct","default_defer","policy_unavailable","hook_unavailable","hook_invalid","custom_hook","inactive"].includes(data.routeReason))
+ if(wakeRouteReasons.includes(data.routeReason))
    detail.routeReason=data.routeReason;
  for(const name of ["actionId","memoryId","eventId"])if(opaque(data[name]))detail[name]=data[name];
  if(typeof data.again==="boolean")detail.again=data.again;

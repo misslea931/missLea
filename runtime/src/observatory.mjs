@@ -1,4 +1,4 @@
-import {wakeCauses} from "./wake-policy.mjs";
+import {expectedWakeAlarm,wakeCauses} from "./wake-policy.mjs";
 import {lifecycleCounts} from "./lifecycle.mjs";
 
 const count=x=>Number.isSafeInteger(x)&&x>=0?x:null;
@@ -59,7 +59,7 @@ export function reading(host,state,mem,now){
  UNION ALL SELECT at,1,peer FROM obs_sent)
  SELECT at/86400000*86400000 AS date,sum(1-sent) AS incoming,sum(sent) AS outgoing,count(distinct peer) AS people,max(at)/3600000*3600000 AS last FROM messages GROUP BY date ORDER BY date DESC LIMIT 366`,Number(host.env.TELEGRAM_OWNER_ID)).toArray();
  const people=sql.exec("SELECT count(distinct peer) n FROM (SELECT CASE WHEN role='owner' THEN ? ELSE json_extract(payload,'$.message.from.id') END peer FROM dialog JOIN updates USING(update_id) UNION SELECT peer FROM obs_sent UNION SELECT ? WHERE EXISTS(SELECT 1 FROM dialog WHERE role='lea'))",Number(host.env.TELEGRAM_OWNER_ID),Number(host.env.TELEGRAM_OWNER_ID)).one().n;
- const wakeRouting=state.wakeRouting?Object.fromEntries(["accepted","reactive","deferred","coalesced","errors","suppressed"]
+ const wakeRouting=state.wakeRouting?Object.fromEntries(["accepted","reactive","deferred","coalesced","errors","suppressed","rechecks","recheckErrors"]
    .map(k=>[k,count(state.wakeRouting[k])])):null;
  const {pending,deferred,uncertain}=lifecycleCounts(sql,now);
  return {asOf:now,started:first[0].at,total:state.wakes,last:state.lastWake,next:state.nextAt,active:!!state.pending,
@@ -77,6 +77,6 @@ export function expand(sql,base,sequence){
 }
 export async function snapshot(host,state){
  const data=reading(host,state,await memory(host.env.MEMORY_DB),Date.now());
- data.clock=(await host.ctx.storage.getAlarm())===state.nextAt;
+ data.clock=(await host.ctx.storage.getAlarm())===expectedWakeAlarm(host.sql,state);
  return expand(host.sql,data,state.sequence);
 }

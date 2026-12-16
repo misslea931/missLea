@@ -1,4 +1,4 @@
-import {archive,traceName,setupArchive,purge,append,readArchive,reader,recorder,scrub} from "./trace.mjs";
+import {archive,traceName,setupArchive,purge,append,readArchive,reader,recorder,scrub,derivePrivateKey} from "./trace.mjs";
 import {enqueue,publish} from "./publish.mjs";
 import {snapshot,setup,metrics,memory,reading} from "./observatory.mjs";
 import {requestBody} from "./context-builder.mjs";
@@ -7,13 +7,17 @@ import {setupExperience,experienceEvent,flushExperience,readExperience,maintainE
 import {searchMemory,memoryAction} from "./living-memory.mjs";
 import {Dreaming,commitDream} from "./dreaming.mjs";
 import {setupLifecycle,claimInputs,recoverInterrupted,completeReplyInput,finishLifecycle,recoveryDelay,lifecycleCounts,
- persistDecision,startAction,completeAction,settleInput,lastWork,inspectWork,recoverAuditedInputs,retireLifecycle} from "./lifecycle.mjs";
-import {finishWakeSchedule,pruneWakeIngress,resolveWakeRoute,routeAcceptedWake,saveWakeIngress,scheduleWake,setupWakeIngress,takeWakeTrigger,wakeIngress} from "./wake-policy.mjs";
+ persistDecision,startAction,completeAction,settleInput,lastWork,inspectWork,recoverAuditedInputs,retireLifecycle,
+ sealIntents,readSealedIntent,openIntent,readInput,readWaitingTelegram} from "./lifecycle.mjs";
+import {claimWakeRouteRetries,discardDequeuedWakeRoutes,expectedWakeAlarm,finishWakeRouteRetry,finishWakeSchedule,
+ isDirectTelegramMessage,pruneWakeIngress,queueWakeRouteRetry,resolveWakeRoute,routeAcceptedWake,saveWakeIngress,scheduleWake,
+ setupWakeIngress,takeWakeTrigger,wakeIngress,wakeRouteRetryAt} from "./wake-policy.mjs";
 import {DurableObject,RpcTarget,WorkerEntrypoint} from "cloudflare:workers";
 export {Dreaming};
 
 const instance="first-goal-free-v1",key="demo-v1-state";
 const formatKey="core-decision-formats-v1";
+const intentKey=env=>derivePrivateKey(env.DEMO_ADMIN_TOKEN,"misslea-execution-intents-v1","ledger/aes-v1");
 const idle=7200000;
 const executionCode=r=>["no_action","acted","unrecognized","decision_error","execution_error","partial_failure","listening","self_scheduled","agent_pause","routes_unavailable"].includes(r?.code)?r.code:"wake_failed";
 const json=(v,status=200)=>Response.json(v,{status,headers:{"cache-control":"no-store"}});
@@ -139,8 +143,11 @@ class Channel extends RpcTarget{
  async memoryAction(d,options){return this.#host.channelMemory(this.#sequence,d,options);}
  async memorySql(statement,args){return this.#host.channelSql(this.#sequence,statement,args);}
  async beginDecision(iteration,route,actions,visibleIds,quietIds){
+   if(!Array.isArray(actions)||!await this.#host.channelActive(this.#sequence))return false;
+   const sealed=actions.some(action=>action?.action!=="none")?
+     await sealIntents(await intentKey(this.#host.env),this.#sequence,iteration,actions):undefined;
    return this.#host.execution(this.#sequence,sql=>persistDecision(sql,this.#host.env,this.#sequence,
-     iteration,route,actions,visibleIds,Date.now(),quietIds));
+     iteration,route,actions,visibleIds,Date.now(),quietIds,sealed));
  }
  async beginAction(id){
    return this.#host.execution(this.#sequence,sql=>startAction(sql,this.#sequence,id,Date.now()));
@@ -161,8 +168,27 @@ class Channel extends RpcTarget{
      return result;
    })||{error:"expired"};
  }
+ async readEvent(d){
+   const page=await this.#host.execution(this.#sequence,sql=>readInput(sql,this.#sequence,d?.id,d?.offset,Date.now()));
+   if(!page)return {error:"expired"};
+   if(page.error)return page;
+   const {id,...eventExact}=page;
+   return {id,eventExact};
+ }
  async executionWork(d){
-   return await this.#host.execution(this.#sequence,sql=>inspectWork(sql,this.#sequence,d,Date.now()))||{error:"expired"};
+   const view=await this.#host.execution(this.#sequence,sql=>{
+     const result=inspectWork(sql,this.#sequence,d,Date.now());
+     const sealed=d?.op==="read"&&result.item?readSealedIntent(sql,this.#sequence,d.id):null;
+     return {result,sealed};
+   });
+   if(!view)return {error:"expired"};
+   if(!view.sealed)return view.result;
+   try{
+     const intentExact=await openIntent(await intentKey(this.#host.env),d.id,view.sealed,d.offset);
+     if(!await this.#host.channelActive(this.#sequence))return {error:"expired"};
+     if(intentExact.error)return intentExact;
+     return {intentExact,...view.result};
+   }catch{return {error:"intent_unavailable"};}
  }
  async telegram(method,body,files){
    if(!await this.#host.reserve(this.#sequence,"telegram"))return {ok:false};
@@ -356,9 +382,9 @@ export class FirstDemo extends DurableObject {
    if(!matches(token,this.env.DEMO_ADMIN_TOKEN))return {allowed:false};
    const state=await this.ctx.storage.get(key),now=Date.now();
    const queued=state.queue.length+this.sql.exec("SELECT (SELECT count(*) FROM event_inbox)+(SELECT count(*) FROM dialog WHERE waiting=1) n").one().n;
-   const nextAt=state.nextAt;
+   const nextAt=expectedWakeAlarm(this.sql,state);
    const active=!!state.pending;
-   return {allowed:!active&&!queued&&["active","listening","agent_paused"].includes(state.mode)&&
+   return {allowed:!active&&(!queued||state.mode==="listening")&&["active","listening","agent_paused"].includes(state.mode)&&
       (nextAt===null||nextAt-now>=90000),nextAt,queued,active,generation:state.sequence,
      cloudflareCalls:state.daily.date===new Date(now).toISOString().slice(0,10)?state.daily.cloudflare??0:0};
  }
@@ -434,8 +460,9 @@ export class FirstDemo extends DurableObject {
      const now=Date.now(),date=new Date(now).toISOString().slice(0,10);
      if(s.daily.date!==date)s.daily={date,wakes:0,cloudflare:0,gemini:0,ingress:0};
      const result=fn(s,now);
+     const next=expectedWakeAlarm(this.sql,s);
      await t.put(key,s);
-     if(s.nextAt==null)await t.deleteAlarm();else await t.setAlarm(s.nextAt);
+     if(next===null)await t.deleteAlarm();else await t.setAlarm(next);
      return result;
    });
  }
@@ -447,8 +474,10 @@ export class FirstDemo extends DurableObject {
    const s=await this.ctx.storage.get(key),physicalAlarm=await this.ctx.storage.getAlarm();
    const {mode,nextAt,wakes,replies,replyAttempts,memoryWrites,sequence,recentWakes,lastOutcome,daily}=s;
    const lifecycle=lifecycleCounts(this.sql);
+   const routingRetryAt=wakeRouteRetryAt(this.sql,s);
+   const expectedPhysicalAlarm=expectedWakeAlarm(this.sql,s,routingRetryAt);
    return {demo:instance,sourceSha:this.env.DEMO_SOURCE_SHA,status:mode==="active"&&physicalAlarm===null?"blocked":mode,
-     mode,nextAt,physicalAlarm,wakes,replies,replyAttempts,memoryWrites,sequence,recentWakes,lastOutcome,daily,
+     mode,nextAt,physicalAlarm,expectedPhysicalAlarm,routingRetryAt,wakes,replies,replyAttempts,memoryWrites,sequence,recentWakes,lastOutcome,daily,
      lifecycle,wakeRouting:s.wakeRouting??null,nextCause:s.alarmCause??null,hasInFlight:!!s.pending,
      queuedEvents:lifecycle.pending-lifecycle.leased+s.queue.length+this.sql.exec("SELECT count(*) n FROM event_inbox").one().n+
        this.sql.exec("SELECT count(*) n FROM dialog WHERE waiting=1").one().n};
@@ -498,7 +527,9 @@ export class FirstDemo extends DurableObject {
      s.daily.ingress++;
      }
      const receipt=routeAcceptedWake(s,route,source,now);
-     try{saveWakeIngress(this.sql,e,{receivedAt,acceptedAt:now,policy:route,...receipt},now);}catch{}
+     const routingRetryAt=queueWakeRouteRetry(this.sql,s,e,route,now);
+     try{saveWakeIngress(this.sql,e,{receivedAt,acceptedAt:now,policy:route,...receipt,
+       ...(routingRetryAt===null?{}:{routingRetryAt})},now);}catch{}
      return {accepted:true};
    });
    if(result.accepted)this.ctx.waitUntil(this.kickMemory({now:Date.now()}).catch(()=>{}));
@@ -664,17 +695,30 @@ export class FirstDemo extends DurableObject {
    const period=await this.ctx.storage.get("mailPeriod");
    return {interval:period===undefined?120000:period,enabled:period!==null&&!!s?.cursor,ok:s?.ok===true,total:s?.total??0,checked:s?.since??0,alarm:await this.ctx.storage.getAlarm()};
  }
+ async #retryWakeRoutes(checks){
+   await Promise.all(checks.map(async check=>{
+     const saved=readWaitingTelegram(this.sql,check.id);
+     const restored=saved?.update&&event(saved.update,this.env.TELEGRAM_OWNER_ID);
+     const route=restored?.id===check.id&&isDirectTelegramMessage(restored)?
+       await resolveWakeRoute(()=>this.env.AGENT.onEvent({...restored,source:"telegram"})):null;
+     await this.mutate((s,now)=>finishWakeRouteRetry(this.sql,s,check,route,now));
+   }));
+ }
  async alarm(){
    if(this.isArchive())return purge(this.ctx);
    if(await this.ctx.storage.get("mailwatch"))return this.watch();
    let wake;
    const job=await this.mutate((s,now)=>{
-     if(s.mode!=="active"||!Number.isSafeInteger(s.nextAt)||s.nextAt>now)return null;
+     if(s.mode!=="active"||!Number.isSafeInteger(s.nextAt)||s.nextAt>now){
+       const routeChecks=claimWakeRouteRetries(this.sql,s,now);
+       return routeChecks.length?{routeChecks}:null;
+     }
      const trigger=takeWakeTrigger(s);
      if(s.pending){s.pending=null;s.outcomes.interrupted_no_replay=(s.outcomes.interrupted_no_replay??0)+1;}
      recoverInterrupted(this.sql,now);
      const sequence=++s.sequence;
      const {messages,freshRemaining}=claimInputs(this.sql,sequence,now,s.queue);
+     discardDequeuedWakeRoutes(this.sql);
      s.interrupt=false;
      s.interruptWake=null;
      s.wakes++;wake=s.wakes;s.daily.wakes++;s.lastWake=now;
@@ -687,6 +731,7 @@ export class FirstDemo extends DurableObject {
      return {sequence,now,messages,wake:cause,trigger,freshRemaining,carry:lastWork(this.sql,sequence)};
    });
    if(!job)return;
+   if(job.routeChecks)return this.#retryWakeRoutes(job.routeChecks);
    job.decisionFormats=await this.decisionFormatHints();
    let r;
    const note=recorder(this.ctx,this.env,wake,job.now);
@@ -722,13 +767,13 @@ export class FirstDemo extends DurableObject {
      finishWakeSchedule(s,now,r,idle,job.freshRemaining,retryDelay);
      // Commit the reading with the receipt. Network I/O starts only after rearming.
      try{enqueue(this,s,reading(this,s,mem,now));}catch{/* The permanent receipt survives a projection failure. */}
-     return {next:s.nextAt,lifecycle:lifecycleCounts(this.sql,now)};
+     return {next:s.nextAt,expected:expectedWakeAlarm(this.sql,s),lifecycle:lifecycleCounts(this.sql,now)};
    });
    note("finish",{code:completed?executionCode(r):"superseded",outcome:r,stats:io.stats,ms,stored,next:completed?.next,
      lifecycle:completed?.lifecycle},true);
    if(completed){
-     this.ctx.waitUntil(publish(this,job.sequence,completed.next));
-     this.ctx.waitUntil(this.kickMemory({wake,now:job.now,nextAt:completed.next,durationMs:ms}).catch(()=>{}));
+     this.ctx.waitUntil(publish(this,job.sequence,completed.expected));
+     this.ctx.waitUntil(this.kickMemory({wake,now:job.now,nextAt:completed.expected,durationMs:ms}).catch(()=>{}));
    }
  }
  // Authenticated migration and recovery only. Never wake the agent to publish.
@@ -741,7 +786,7 @@ export class FirstDemo extends DurableObject {
      if(prior?.wake===s.wakes)return {ok:true,total:s.wakes};
      enqueue(this,s,reading(this,s,mem,Date.now()));
    }
-   const ok=await publish(this,s.sequence,s.nextAt);
+   const ok=await publish(this,s.sequence,expectedWakeAlarm(this.sql,s));
    return {ok,total:s.wakes};
  }
  // One owner-requested technical receipt outside the agent conversation and wake history.

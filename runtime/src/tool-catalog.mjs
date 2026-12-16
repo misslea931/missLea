@@ -3,7 +3,7 @@ import {validJournalAction} from "./journal.mjs";
 
 // Decision boundary. Validate the entire batch before performing any effects.
 export const fields={
- none:"",pause:"",listen:"",sleep:"minutes",history:"before limit",observe:"",inventory:"",event:"op id afterMs",work:"op id before",journal:"op id before title text revision",
+ none:"",pause:"",listen:"",sleep:"minutes",history:"before limit",observe:"",inventory:"",event:"op id afterMs offset",work:"op id before offset",journal:"op id before title text revision",
  reply:"text chat_id event_id",send:"text chat_id",...memoryFields,sql:"sql args",experience:"id before limit wake kind",
  telegram:"method body files",fetch:"url method body headers",patch:"find replacement",
  runtime:"op fallbackMs retryMs mailMs",help:"op id text url session",
@@ -44,10 +44,12 @@ function valid(d){
     ["body","text","base64","data"].filter(k=>k in d).length>1)return false;
  switch(a){
  case "journal":return validJournalAction(d);
- case "event":return text(d.id)&&/^(telegram:[0-9]+|external:[^\s]{1,200})$/.test(d.id)&&
-   (d.op==="resolve"&&!("afterMs" in d)||d.op==="defer"&&(!("afterMs" in d)||delay(d.afterMs)));
- case "work":return d.op==="list"&&!("id" in d)&&(!("before" in d)||int(d.before)&&d.before>0)||
-   ["read","close"].includes(d.op)&&text(d.id)&&/^[0-9]+:[0-9]+:[0-9]+$/.test(d.id)&&!("before" in d);
+ case "event":return text(d.id)&&/^(telegram:[0-9]+|external:[^\s]{1,200})$/.test(d.id)&&(
+   d.op==="read"&&!("afterMs" in d)&&(!("offset" in d)||int(d.offset)&&d.offset>=0)||
+   !("offset" in d)&&(d.op==="resolve"&&!("afterMs" in d)||d.op==="defer"&&(!("afterMs" in d)||delay(d.afterMs))));
+ case "work":return d.op==="list"&&!("id" in d)&&!("offset" in d)&&(!("before" in d)||int(d.before)&&d.before>0)||
+   ["read","close"].includes(d.op)&&text(d.id)&&/^[0-9]+:[0-9]+:[0-9]+$/.test(d.id)&&!("before" in d)&&
+   (!("offset" in d)||d.op==="read"&&int(d.offset)&&d.offset>=0);
  case "reply":case "send":return text(d.text)&&(!("chat_id" in d)||int(d.chat_id)&&d.chat_id!==0||text(d.chat_id))&&
    (!("event_id" in d)||int(d.event_id)||text(d.event_id));
  case "remember":case "revise":case "memory":return validMemoryAction(d);

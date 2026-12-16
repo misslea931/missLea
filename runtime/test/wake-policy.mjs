@@ -7,8 +7,8 @@ import test from "node:test";
 import {build} from "esbuild";
 import {migrate} from "./fixtures/migrations.mjs";
 import {
- coalesceMs,evaluateWakePolicy,finishWakeSchedule,probeWakePolicy,resolveWakeRoute,routeAcceptedWake,
- saveWakeIngress,scheduleWake,setupWakeIngress,takeWakeTrigger,wakeIngress
+ claimWakeRouteRetries,coalesceMs,discardDequeuedWakeRoutes,evaluateWakePolicy,expectedWakeAlarm,finishWakeRouteRetry,finishWakeSchedule,
+ probeWakePolicy,queueWakeRouteRetry,resolveWakeRoute,routeAcceptedWake,saveWakeIngress,scheduleWake,setupWakeIngress,takeWakeTrigger,wakeIngress
 } from "../src/wake-policy.mjs";
 
 const owner={id:1,source:"telegram",role:"owner",text:"A direct message",
@@ -18,10 +18,10 @@ const hour=3600000;
 const require=createRequire(import.meta.url);
 const {Miniflare,convertV4MiniflareOptions}=createRequire(require.resolve("wrangler"))("miniflare");
 
-test("direct owner defaults, delegation and policy failures are distinguishable",async()=>{
+test("private humans, groups, explicit deferral and policy failures are distinguishable",async()=>{
  assert.equal(probeWakePolicy(),true);
  assert.deepEqual(evaluateWakePolicy(owner,null),{wake:true,reason:"trusted_direct"});
- assert.deepEqual(evaluateWakePolicy({...owner,role:"telegram"},{rules:[]}),{wake:false,reason:"default_defer"});
+ assert.deepEqual(evaluateWakePolicy({...owner,role:"telegram"},{rules:[]}),{wake:true,reason:"trusted_direct"});
  assert.deepEqual(evaluateWakePolicy({...owner,update:{message:{...owner.update.message,chat:{id:42,type:"group"}}}},null),
    {wake:false,reason:"default_defer"});
  assert.deepEqual(evaluateWakePolicy(owner,{default:false}),{wake:false,reason:"configured_default"});
@@ -29,7 +29,10 @@ test("direct owner defaults, delegation and policy failures are distinguishable"
    {source:"external",kind:"gmail",wake:true}]};
  assert.deepEqual(evaluateWakePolicy(owner,policy),{wake:false,reason:"rule",rule:0});
  assert.deepEqual(evaluateWakePolicy(external,policy),{wake:true,reason:"rule",rule:2});
- assert.deepEqual(evaluateWakePolicy(owner,{rules:false}),{wake:false,reason:"policy_unavailable"});
+ assert.deepEqual(evaluateWakePolicy({...owner,update:{message:{...owner.update.message,from:{id:42,is_bot:true}}}},null),
+   {wake:false,reason:"default_defer"});
+ assert.deepEqual(evaluateWakePolicy(owner,{rules:false}),{wake:false,reason:"policy_invalid"});
+ assert.deepEqual(evaluateWakePolicy(owner,{rules:[{sender:42,wake:"false"}]}),{wake:false,reason:"policy_invalid"});
  assert.deepEqual(await resolveWakeRoute(async()=>{throw Error();}),{wake:false,reason:"hook_unavailable"});
  assert.deepEqual(await resolveWakeRoute(async()=>({wake:"true"})),{wake:false,reason:"hook_invalid"});
  assert.deepEqual(await resolveWakeRoute(async()=>true),{wake:true,reason:"custom_hook"});
@@ -79,13 +82,18 @@ test("a wake in flight keeps its watchdog and explicit pause wins over reaction 
  assert.equal(takeWakeTrigger(state).cause,"operator");
 });
 
-test("private ingress receipts are bounded and carry no content",()=>{
+function ingressDatabase(){
  const db=new DatabaseSync(":memory:");
  const sql={exec(statement,...args){
    const stmt=db.prepare(statement);
    return statement.startsWith("SELECT")?{toArray:()=>stmt.all(...args)}:stmt.run(...args);
  }};
  setupWakeIngress(sql);
+ return {db,sql};
+}
+
+test("private ingress receipts are bounded and carry no content",()=>{
+ const {db,sql}=ingressDatabase();
  const route={receivedAt:35,acceptedAt:50,disposition:"armed",dueAt:1550,policy:{wake:true,reason:"trusted_direct"}};
  saveWakeIngress(sql,owner,route,50);
  const result=wakeIngress(sql,[external,owner],60);
@@ -97,7 +105,40 @@ test("private ingress receipts are bounded and carry no content",()=>{
  db.close();
 });
 
-test("Workerd coalesces real ingress into one native wake and honors explicit deferral",async t=>{
+test("route-only alarms back off durably and discard a check after input leaves the queue",()=>{
+ const {db,sql}=ingressDatabase();
+ sql.exec("CREATE TABLE dialog(update_id INTEGER PRIMARY KEY,waiting INTEGER)");
+ sql.exec("INSERT INTO dialog VALUES (1,1)");
+ const state={mode:"listening",nextAt:null};
+ const offline={wake:false,reason:"policy_unavailable"};
+ const invalid={wake:false,reason:"policy_invalid"};
+ assert.equal(queueWakeRouteRetry(sql,state,external,offline,0),null);
+ assert.equal(queueWakeRouteRetry(sql,state,owner,invalid,0),null);
+ assert.equal(queueWakeRouteRetry(sql,state,owner,{wake:false,reason:"configured_default"},0),null);
+ assert.equal(queueWakeRouteRetry(sql,state,{...owner,role:"telegram"},offline,0),5000);
+ assert.equal(expectedWakeAlarm(sql,state),5000);
+ saveWakeIngress(sql,owner,{receivedAt:0,policy:offline},0);
+ const [first]=claimWakeRouteRetries(sql,state,5000);
+ assert.deepEqual(first,{id:1,attempt:1,dueAt:15000});
+ assert.equal(finishWakeRouteRetry(sql,state,first,offline,5100),true);
+ assert.equal(wakeIngress(sql,[owner],5100)[0].routingRetry.retryAt,15000);
+ assert.equal(state.nextAt,null);
+ assert.equal(state.wakeRouting.recheckErrors,1);
+ const [second]=claimWakeRouteRetries(sql,state,15000);
+ assert.equal(second.dueAt,35000);
+ state.mode="agent_paused";
+ assert.equal(expectedWakeAlarm(sql,state),null);
+ assert.equal(finishWakeRouteRetry(sql,state,second,{wake:true,reason:"trusted_direct"},15100),false);
+ assert.equal(state.nextAt,null);
+ state.mode="listening";
+ sql.exec("UPDATE dialog SET waiting=0 WHERE update_id=1");
+ discardDequeuedWakeRoutes(sql);
+ assert.equal(finishWakeRouteRetry(sql,state,second,{wake:true,reason:"trusted_direct"},15100),false);
+ assert.equal(expectedWakeAlarm(sql,state),null);
+ db.close();
+});
+
+async function serveWakeFixture(t){
  const bundled=await build({entryPoints:[fileURLToPath(new URL("fixtures/wake.mjs",import.meta.url))],
    bundle:true,external:["cloudflare:workers"],format:"esm",write:false,platform:"browser"});
  const token="test-token";
@@ -112,20 +153,26 @@ test("Workerd coalesces real ingress into one native wake and honors explicit de
  const space=await mf.getDurableObjectNamespace("FirstDemo");
  const host=space.getByName("first-goal-free-v1");
  await host.seed();
- const natural=(await host.status()).physicalAlarm;
- const post=id=>mf.dispatchFetch("https://local/telegram",{method:"POST",
+ const post=(id,sender=42,text="Fixture input")=>mf.dispatchFetch("https://local/telegram",{method:"POST",
    headers:{"x-telegram-bot-api-secret-token":token},
-   body:JSON.stringify({update_id:id,message:{...owner.update.message,text:"Fixture input"}})});
+   body:JSON.stringify({update_id:id,message:{chat:{id:sender,type:"private"},from:{id:sender,is_bot:false},text}})});
+ return {host,post,token};
+}
+
+test("Workerd coalesces real ingress into one native wake and honors explicit deferral",async t=>{
+ const {host,post}=await serveWakeFixture(t);
+ const natural=(await host.status()).physicalAlarm;
  assert.equal((await (await post(1)).json()).accepted,true);
  const first=(await host.status()).physicalAlarm;
  assert.ok(first<natural);
- assert.equal((await (await post(2)).json()).accepted,true);
+ assert.equal((await (await post(2,43)).json()).accepted,true);
  assert.equal((await host.status()).physicalAlarm,first);
  for(let i=0;i<60&&!(await host.status()).recentWakes?.length;i++)await delay(80);
  const finished=await host.status();
  const job=await host.lastFixtureWake();
  assert.equal(finished.wakes,26);
  assert.deepEqual(job.ids,[1,2]);
+ assert.deepEqual(job.roles,["owner","telegram"]);
  assert.deepEqual(job.trigger,{cause:"telegram_reactive",dueAt:first,coalesced:1});
  await host.setPolicy({default:false});
  assert.equal((await (await post(3)).json()).accepted,true);
@@ -133,4 +180,51 @@ test("Workerd coalesces real ingress into one native wake and honors explicit de
  assert.equal(deferred.physicalAlarm,finished.physicalAlarm);
  assert.equal(deferred.wakeRouting.coalesced,1);
  assert.equal(deferred.wakeRouting.deferred,1);
+});
+
+async function waitForStatus(host,predicate){
+ for(let i=0;i<100;i++){
+   const state=await host.status();
+   if(predicate(state))return state;
+   await delay(110);
+ }
+ assert.fail("wake fixture did not reach expected state");
+}
+
+test("Workerd rechecks unavailable routing while listening and uses the policy in force at retry",async t=>{
+ const {host,post,token}=await serveWakeFixture(t);
+ await host.listenFixture();
+ await host.setRoutingError(true);
+ assert.equal((await (await post(11,43)).json()).accepted,true);
+ const pending=await host.status();
+ assert.equal(pending.mode,"listening");
+ assert.equal(pending.nextAt,null);
+ assert.ok(pending.routingRetryAt>Date.now());
+ assert.equal(pending.physicalAlarm,pending.routingRetryAt);
+ assert.equal(pending.expectedPhysicalAlarm,pending.physicalAlarm);
+ assert.equal((await host.observe()).clock,true);
+ assert.equal((await host.dreamAdmission(token)).allowed,false);
+ await host.setPolicy({default:false});
+ await host.setRoutingError(false);
+ const deferred=await waitForStatus(host,s=>s.wakeRouting?.rechecks===1);
+ assert.equal(deferred.mode,"listening");
+ assert.equal(deferred.physicalAlarm,null);
+ assert.equal(deferred.routingRetryAt,null);
+ assert.equal(deferred.wakes,pending.wakes);
+ assert.equal(deferred.queuedEvents,1);
+ assert.equal((await host.dreamAdmission(token)).allowed,true);
+ await host.setRoutingError(true);
+ assert.equal((await (await post(12,42,"/demo Fixture admits the retry")).json()).accepted,true);
+ await host.setPolicy({default:false,rules:[{source:"telegram",role:"owner",contains:"Fixture admits the retry",wake:true}]});
+ await host.setRoutingError(false);
+ const rechecked=await waitForStatus(host,s=>s.wakeRouting?.rechecks===2);
+ assert.equal(rechecked.routingRetryAt,null);
+ assert.equal(rechecked.nextAt,rechecked.physicalAlarm);
+ assert.equal(rechecked.expectedPhysicalAlarm,rechecked.nextAt);
+ const finished=await waitForStatus(host,s=>s.recentWakes?.some(w=>w.wake===pending.wakes+1));
+ const job=await host.lastFixtureWake();
+ assert.equal(finished.wakeRouting.accepted,2);
+ assert.equal(finished.wakes,pending.wakes+1);
+ assert.deepEqual(job.ids,[11,12]);
+ assert.equal(job.trigger.cause,"telegram_reactive");
 });

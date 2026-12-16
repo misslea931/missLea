@@ -1,35 +1,40 @@
 export const coalesceMs=1500;
 const policyTimeoutMs=2500;
 export const wakeCauses=["scheduled","telegram_reactive","external_reactive","agent_schedule","retry","operator","backlog","recovery"];
-const reasons=["rule","configured_default","trusted_direct","default_defer","policy_unavailable","hook_unavailable","hook_invalid","custom_hook","inactive"];
+export const wakeRouteReasons=["rule","configured_default","trusted_direct","default_defer","policy_unavailable","policy_invalid",
+ "hook_unavailable","hook_invalid","custom_hook","inactive"];
 const routingKeys=["accepted","reactive","deferred","coalesced","errors","suppressed"];
-const errorReasons=["policy_unavailable","hook_unavailable","hook_invalid"];
+const errorReasons=["policy_unavailable","policy_invalid","hook_unavailable","hook_invalid"];
 const retention=72*3600000;
+const retryInterval=5000,maxRetryInterval=15*60*1000,maxChecks=4;
+const policyFields=["source","role","kind","sender","chat","contains"];
 
-function isDirectOwner(e){
+export function isDirectTelegramMessage(e){
  const message=e.update?.message;
- return (e.source??"telegram")==="telegram"&&e.role==="owner"&&message?.chat?.type==="private"&&
+ return (e.source??"telegram")==="telegram"&&["owner","telegram"].includes(e.role)&&message?.chat?.type==="private"&&
    message.from?.is_bot===false&&Number.isSafeInteger(message.from.id)&&message.from.id===message.chat.id;
 }
 
 export function evaluateWakePolicy(e,policy){
  if(policy!=null&&(typeof policy!=="object"||Array.isArray(policy)||
     "rules" in policy&&!Array.isArray(policy.rules)||
-    "default" in policy&&typeof policy.default!=="boolean"))return {wake:false,reason:"policy_unavailable"};
+    "default" in policy&&typeof policy.default!=="boolean"))return {wake:false,reason:"policy_invalid"};
+ const rules=policy?.rules??[];
+ if(rules.some(rule=>!rule||typeof rule.wake!=="boolean"||Object.entries(rule).some(([key,value])=>
+   key!=="wake"&&(!policyFields.includes(key)||typeof value!=="string"&&(key==="contains"||!Number.isSafeInteger(value))))))
+   return {wake:false,reason:"policy_invalid"};
  const u=e.update??{};
  const key=Object.keys(u).find(k=>k!=="update_id");
  const body=u[key]??{};
  const fields={source:e.source??"telegram",role:e.role,kind:e.kind??key,
    sender:body.from?.id??body.sender_chat?.id??e.data?.sender,chat:body.chat?.id??body.message?.chat?.id??e.data?.chat};
- const rules=policy?.rules??[];
  for(const [index,rule] of rules.entries()){
-   if(!rule||typeof rule.wake!=="boolean")continue;
    if(Object.entries(rule).every(([k,v])=>k==="wake"||(k==="contains"?
      typeof v==="string"&&String(e.text??JSON.stringify(e.data)).includes(v):
      Object.hasOwn(fields,k)&&fields[k]!=null&&String(fields[k])===String(v))))return {wake:rule.wake,reason:"rule",rule:index};
  }
  if(typeof policy?.default==="boolean")return {wake:policy.default,reason:"configured_default"};
- if(isDirectOwner(e))return {wake:true,reason:"trusted_direct"};
+ if(isDirectTelegramMessage(e))return {wake:true,reason:"trusted_direct"};
  return {wake:false,reason:"default_defer"};
 }
 
@@ -44,7 +49,9 @@ export async function resolveWakeRoute(call){
    })]);
    if(typeof result==="boolean")return {wake:result,reason:"custom_hook"};
    if(typeof result?.wake!=="boolean")return {wake:false,reason:"hook_invalid"};
-   return {wake:result.wake,reason:reasons.includes(result.reason)?result.reason:"custom_hook",
+   const reason=wakeRouteReasons.includes(result.reason)?result.reason:"custom_hook";
+   if(result.wake&&(errorReasons.includes(reason)||reason==="inactive"))return {wake:false,reason:"hook_invalid"};
+   return {wake:result.wake,reason,
      ...(Number.isSafeInteger(result.rule)&&result.rule>=0?{rule:result.rule}:{})};
  }catch{return {wake:false,reason:"hook_unavailable"};}
  finally{clearTimeout(timer);}
@@ -86,21 +93,28 @@ function react(state,source,now){
  return {disposition:"armed",dueAt};
 }
 
-export function routeAcceptedWake(state,route,source,now){
- const counters=state.wakeRouting??=Object.fromEntries(routingKeys.map(k=>[k,0]));
- counters.accepted++;
- if(errorReasons.includes(route.reason))counters.errors++;
- if(state.mode!=="active"&&state.mode!=="listening"||route.reason==="inactive"){
-   counters.suppressed++;
-   return {disposition:"inactive",dueAt:state.nextAt};
- }
- if(!route.wake){
-   counters.deferred++;
-   return {disposition:"deferred",dueAt:state.nextAt};
- }
+function routingCounters(state){
+ return state.wakeRouting??=Object.fromEntries(routingKeys.map(k=>[k,0]));
+}
+const routesWhile=state=>state.mode==="active"||state.mode==="listening";
+const transient=route=>route.reason==="policy_unavailable"||route.reason==="hook_unavailable";
+
+function routeDecision(state,route,source,now,counters){
+ if(!routesWhile(state)||route.reason==="inactive")return {disposition:"inactive",dueAt:state.nextAt};
+ if(!route.wake)return {disposition:"deferred",dueAt:state.nextAt};
  const result=react(state,source,now);
  if(result.disposition==="coalesced")counters.coalesced++;
  if(result.disposition!=="earlier_alarm")counters.reactive++;
+ return result;
+}
+
+export function routeAcceptedWake(state,route,source,now){
+ const counters=routingCounters(state);
+ counters.accepted++;
+ if(errorReasons.includes(route.reason))counters.errors++;
+ const result=routeDecision(state,route,source,now,counters);
+ if(result.disposition==="inactive")counters.suppressed++;
+ if(result.disposition==="deferred")counters.deferred++;
  return result;
 }
 
@@ -130,6 +144,58 @@ export function finishWakeSchedule(state,now,decision,idle,freshRemaining=0,retr
 export function setupWakeIngress(sql){
  sql.exec("CREATE TABLE IF NOT EXISTS wake_ingress (event_key TEXT PRIMARY KEY, expires INTEGER NOT NULL, route TEXT NOT NULL)");
  sql.exec("CREATE INDEX IF NOT EXISTS wake_ingress_expiry ON wake_ingress(expires)");
+ sql.exec("CREATE TABLE IF NOT EXISTS wake_route_retry (update_id INTEGER PRIMARY KEY,due_at INTEGER NOT NULL,attempt INTEGER NOT NULL)");
+ sql.exec("CREATE INDEX IF NOT EXISTS wake_route_retry_due ON wake_route_retry(due_at,update_id)");
+}
+
+export function queueWakeRouteRetry(sql,state,event,route,now){
+ if(!routesWhile(state)||!transient(route)||!isDirectTelegramMessage(event))return null;
+ const dueAt=now+retryInterval;
+ sql.exec("INSERT OR IGNORE INTO wake_route_retry VALUES (?,?,0)",event.id,dueAt);
+ return dueAt;
+}
+
+export function wakeRouteRetryAt(sql,state){
+ if(!routesWhile(state))return null;
+ return sql.exec("SELECT due_at FROM wake_route_retry ORDER BY due_at,update_id LIMIT 1").toArray()[0]?.due_at??null;
+}
+
+export function expectedWakeAlarm(sql,state,retryAt=wakeRouteRetryAt(sql,state)){
+ if(state.nextAt==null)return retryAt;
+ return retryAt===null?state.nextAt:Math.min(state.nextAt,retryAt);
+}
+
+export function discardDequeuedWakeRoutes(sql){
+ sql.exec(`DELETE FROM wake_route_retry WHERE NOT EXISTS
+   (SELECT 1 FROM dialog WHERE dialog.update_id=wake_route_retry.update_id AND waiting=1)`);
+}
+
+export function claimWakeRouteRetries(sql,state,now){
+ if(!routesWhile(state))return [];
+ discardDequeuedWakeRoutes(sql);
+ const due=sql.exec(`SELECT update_id id,attempt FROM wake_route_retry WHERE due_at<=?
+   ORDER BY due_at,update_id LIMIT ?`,now,maxChecks).toArray();
+ return due.map(({id,attempt})=>{
+   const next=attempt+1;
+   const dueAt=now+Math.min(maxRetryInterval,retryInterval*2**Math.min(next,8));
+   sql.exec("UPDATE wake_route_retry SET attempt=?,due_at=? WHERE update_id=?",next,dueAt,id);
+   return {id,attempt:next,dueAt};
+ });
+}
+
+export function finishWakeRouteRetry(sql,state,check,route,now){
+ const current=sql.exec(`SELECT 1 FROM wake_route_retry JOIN dialog USING(update_id)
+   WHERE update_id=? AND attempt=? AND waiting=1`,check.id,check.attempt).toArray()[0];
+ if(!current||!routesWhile(state))return false;
+ if(!route||!transient(route))sql.exec("DELETE FROM wake_route_retry WHERE update_id=?",check.id);
+ if(!route)return false;
+ const counters=routingCounters(state);
+ counters.rechecks=(counters.rechecks??0)+1;
+ if(errorReasons.includes(route.reason))counters.recheckErrors=(counters.recheckErrors??0)+1;
+ const result=routeDecision(state,route,"telegram",now,counters);
+ const receipt={attempt:check.attempt,at:now,policy:route,...result,...(transient(route)?{retryAt:check.dueAt}:{})};
+ sql.exec("UPDATE wake_ingress SET route=json_set(route,'$.routingRetry',json(?)) WHERE event_key=?",JSON.stringify(receipt),"telegram:"+check.id);
+ return true;
 }
 
 const eventKey=e=>(e.source==="external"?"external:":"telegram:")+e.id;
@@ -154,7 +220,7 @@ export function probeWakePolicy(){
  const e={source:"telegram",role:"owner",update:{message:{chat:{id:42,type:"private"},from:{id:42,is_bot:false}}}};
  const direct=evaluateWakePolicy(e,null);
  const suppressed=evaluateWakePolicy(e,{rules:[{sender:42,wake:false}],default:true});
- const thirdParty=evaluateWakePolicy({...e,role:"telegram"},null);
+ const thirdParty=evaluateWakePolicy({...e,role:"telegram",update:{message:{...e.update.message,chat:{id:42,type:"group"}}}},null);
  const state={mode:"active",nextAt:10000};
  routeAcceptedWake(state,direct,"telegram",100);
  routeAcceptedWake(state,direct,"telegram",150);

@@ -2,14 +2,29 @@ import {scrub} from "./trace.mjs";
 
 const page=16;
 const day=86400000;
+const intentPart=256*1024;
+const intentPage=1200;
+const intentIv=12;
+const encoder=new TextEncoder(),decoder=new TextDecoder();
 const states=["confirmed","failed","partial","uncertain","rejected","staged"];
 const clockActions=["pause","listen","sleep"];
 const actionId=(wake,iteration,index)=>`${wake}:${iteration}:${index}`;
 const inputId=(source,id)=>source+":"+String(id);
+const telegramMessageKinds=["message","business_message","edited_message","edited_business_message","channel_post","edited_channel_post"];
 const sqlRows=(sql,query,...args)=>sql.exec(query,...args).toArray();
 const first=(sql,query,...args)=>sqlRows(sql,query,...args)[0];
 const validId=value=>typeof value==="string"&&/^[1-9]\d{0,14}:[1-9]\d{0,14}:\d{1,15}$/.test(value);
 const routeName=route=>["cloudflare","gemini","custom"].includes(route)?route:null;
+const validInputId=id=>typeof id==="string"&&id.length<=250;
+const validOffset=offset=>Number.isSafeInteger(offset)&&offset>=0;
+
+function pageText(text,offset){
+ const lowSurrogateAt=index=>/[\uDC00-\uDFFF]/u.test(text[index]??"");
+ if(!validOffset(offset)||offset>text.length||lowSurrogateAt(offset))return null;
+ const end=Math.min(text.length,offset+intentPage);
+ const next=lowSurrogateAt(end)?end-1:end;
+ return {text:text.slice(offset,next),offset,nextOffset:next<text.length?next:null};
+}
 
 export function setupLifecycle(sql){
  sql.exec(`CREATE TABLE IF NOT EXISTS execution_inputs (
@@ -31,6 +46,10 @@ export function setupLifecycle(sql){
    iteration INTEGER NOT NULL, position INTEGER NOT NULL, action TEXT NOT NULL, intent TEXT,
    state TEXT NOT NULL, receipt TEXT, updated_at INTEGER NOT NULL, closed_at INTEGER
  )`);
+ sql.exec(`CREATE TABLE IF NOT EXISTS execution_intents (
+   id TEXT NOT NULL REFERENCES execution_actions(id) ON DELETE CASCADE,
+   part INTEGER NOT NULL, sealed BLOB NOT NULL, PRIMARY KEY(id,part)
+ )`);
  sql.exec("CREATE INDEX IF NOT EXISTS execution_actions_wake ON execution_actions(wake,state)");
  sql.exec("CREATE INDEX IF NOT EXISTS execution_actions_dispatching ON execution_actions(id) WHERE state='dispatching'");
  sql.exec("CREATE INDEX IF NOT EXISTS execution_actions_staged ON execution_actions(wake) WHERE state='staged'");
@@ -38,7 +57,7 @@ export function setupLifecycle(sql){
 
 function accept(sql,source,id,dialogSeq,payload,receivedAt,recovered=null){
  return sql.exec(`INSERT OR IGNORE INTO execution_inputs(id,source,event_id,dialog_seq,payload,received_at,recovered)
-   VALUES(?,?,?,?,?,?,?)`,inputId(source,id),source,String(id),dialogSeq,payload,receivedAt,recovered).rowsWritten;
+   VALUES(?,?,?,?,?,?,?)`,inputId(source,id),source,String(id),dialogSeq,payload,receivedAt,recovered).rowsWritten>0;
 }
 
 function hydrate(sql,row){
@@ -60,6 +79,19 @@ function hydrate(sql,row){
  return {...message,update};
 }
 
+export function readWaitingTelegram(sql,id){
+ const row=first(sql,"SELECT seq AS dialog_seq FROM dialog WHERE update_id=? AND waiting=1",id);
+ return row?hydrate(sql,row):null;
+}
+
+function telegramText(event){
+ if(!event.update)return event.text;
+ const kind=telegramMessageKinds.find(key=>event.update[key]);
+ const text=kind&&event.update[kind]?.text;
+ if(typeof text!=="string")return undefined;
+ return kind==="message"&&event.role==="owner"?event.text??text:text;
+}
+
 export function completeReplyInput(sql,eventId,status,now){
  if(status!=="confirmed"&&status!=="uncertain")return;
  sql.exec(`UPDATE execution_inputs SET settled_at=?,outcome=?,lease=NULL,payload=NULL
@@ -72,9 +104,8 @@ export function recoverInterrupted(sql,now){
  sql.exec("UPDATE wake_replies SET status='uncertain' WHERE status='dispatching'");
  sql.exec(`UPDATE execution_inputs SET lease=NULL,visible=0,outcome=CASE WHEN visible=-1 THEN 'deferred' ELSE 'interrupted' END
    WHERE lease IS NOT NULL AND settled_at IS NULL`);
- sql.exec(`UPDATE execution_actions SET state='uncertain',updated_at=?
-   WHERE state='dispatching'`,now);
- sql.exec("UPDATE execution_actions SET state='planned',updated_at=? WHERE state='staged'",now);
+ sql.exec(`UPDATE execution_actions SET state=CASE WHEN action IN ('pause','listen','sleep') THEN 'planned' ELSE 'uncertain' END,
+   updated_at=? WHERE state IN ('dispatching','staged')`,now);
 }
 
 export function claimInputs(sql,sequence,now,legacy=[]){
@@ -131,7 +162,7 @@ export function lifecycleCounts(sql,now=Date.now()){
 }
 
 export function settleInput(sql,sequence,id,op,afterMs,now){
- if(typeof id!=="string"||id.length>250||!["resolve","defer"].includes(op)||
+ if(!validInputId(id)||!["resolve","defer"].includes(op)||
     (afterMs!==undefined&&(op!=="defer"||!Number.isSafeInteger(afterMs)||afterMs<0||
       !Number.isSafeInteger(now+afterMs)||!Number.isFinite(new Date(now+afterMs).getTime()))))return {error:"event_arguments"};
  const row=first(sql,`SELECT id FROM execution_inputs WHERE id=? AND lease=? AND visible>0 AND settled_at IS NULL`,id,sequence);
@@ -142,6 +173,21 @@ export function settleInput(sql,sequence,id,op,afterMs,now){
    sql.exec(`UPDATE execution_inputs SET next_at=?,outcome='deferred',visible=-1 WHERE id=?`,now+(afterMs??0),id);
  }
  return {id,status:op==="resolve"?"resolved":"deferred"};
+}
+
+export function readInput(sql,sequence,id,offset=0,now=Date.now()){
+ if(!validInputId(id))return {error:"event_arguments"};
+ if(!validOffset(offset))return {error:"event_offset"};
+ const row=first(sql,`SELECT * FROM execution_inputs
+   WHERE id=? AND lease=? AND visible>0 AND settled_at IS NULL AND next_at<=?`,id,sequence,now);
+ if(!row)return {error:"event_not_current"};
+ const event=hydrate(sql,row);
+ if(!event)return {error:"event_missing"};
+ const ordinary=row.source==="telegram"?telegramText(event):undefined;
+ const format=typeof ordinary==="string"?"text":"json";
+ const raw=row.source==="telegram"?event.update??event:event;
+ const input=pageText(format==="text"?ordinary:JSON.stringify(raw),offset);
+ return input?{id,format,...input}:{error:"event_offset"};
 }
 
 export function finishLifecycle(sql,sequence,code,result,now){
@@ -163,6 +209,7 @@ export function finishLifecycle(sql,sequence,code,result,now){
    row.action==="sleep"&&Number.isFinite(result?.afterMs)&&JSON.parse(row.intent??"{}").minutes*60000===result.afterMs)?.id;
  for(const {id} of staged)sql.exec("UPDATE execution_actions SET state=?,updated_at=? WHERE id=?",
    id===applied?"confirmed":"superseded",now,id);
+ sql.exec(`DELETE FROM execution_intents WHERE id IN (SELECT id FROM execution_actions WHERE wake=? AND state<>'planned')`,sequence);
 }
 
 export function recoveryDelay(sql,sequence,code,result){
@@ -181,8 +228,48 @@ function bounded(value,env){
  }catch{return null;}
 }
 
-export function persistDecision(sql,env,sequence,iteration,route,actions,visibleIds,now,quietIds=visibleIds){
+const intentParameters=(id,iv)=>({name:"AES-GCM",iv,additionalData:encoder.encode(id)});
+
+export async function sealIntents(key,sequence,iteration,actions){
+ return Promise.all(actions.map(async (action,index)=>{
+   if(action.action==="none")return null;
+   const iv=crypto.getRandomValues(new Uint8Array(intentIv));
+   const cipher=await crypto.subtle.encrypt(intentParameters(actionId(sequence,iteration,index),iv),
+     key,encoder.encode(JSON.stringify(action)));
+   const blob=new Uint8Array(intentIv+cipher.byteLength);
+   blob.set(iv);
+   blob.set(new Uint8Array(cipher),intentIv);
+   return blob;
+ }));
+}
+
+function saveSealedIntent(sql,id,blob){
+ for(let offset=0;offset<blob.byteLength;offset+=intentPart){
+   sql.exec("INSERT INTO execution_intents VALUES(?,?,?)",id,offset,blob.slice(offset,offset+intentPart));
+ }
+}
+
+export function readSealedIntent(sql,sequence,id){
+ if(!validId(id))return null;
+ const rows=sqlRows(sql,`SELECT part,sealed FROM execution_intents JOIN execution_actions USING(id)
+   WHERE id=? AND wake<=? AND closed_at IS NULL AND state IN ('planned','staged') ORDER BY part`,id,sequence);
+ if(!rows.length)return null;
+ const blob=new Uint8Array(rows.reduce((size,row)=>size+row.sealed.byteLength,0));
+ for(const {part,sealed} of rows)blob.set(new Uint8Array(sealed),part);
+ return blob;
+}
+
+export async function openIntent(key,id,blob,offset=0){
+ if(!validId(id)||!validOffset(offset))return {error:"work_offset"};
+ const clear=await crypto.subtle.decrypt(intentParameters(id,blob.subarray(0,intentIv)),key,blob.subarray(intentIv));
+ const page=pageText(decoder.decode(clear),offset);
+ return page?{json:page.text,offset:page.offset,nextOffset:page.nextOffset}:{error:"work_offset"};
+}
+
+export function persistDecision(sql,env,sequence,iteration,route,actions,visibleIds,now,quietIds=visibleIds,sealed){
  if(!Number.isSafeInteger(iteration)||iteration<1||!Array.isArray(actions)||!Array.isArray(visibleIds)||!Array.isArray(quietIds))return false;
+ if(sealed!==undefined&&(!Array.isArray(sealed)||sealed.length!==actions.length||
+   actions.some((action,index)=>action?.action!=="none"&&!(sealed[index] instanceof Uint8Array))))return false;
  const inserted=sql.exec("INSERT OR IGNORE INTO execution_decisions VALUES(?,?,?,?,?)",
    sequence,iteration,routeName(route),actions.length,now).rowsWritten;
  if(!inserted)return false;
@@ -193,21 +280,27 @@ export function persistDecision(sql,env,sequence,iteration,route,actions,visible
  }
  for(const [index,action] of actions.entries()){
    if(!action||action.action==="none")continue;
+   const id=actionId(sequence,iteration,index);
    const intent=Object.fromEntries(["action","op","method","event_id","id","text","title","minutes","afterMs",
      "query","path","provider","name","revision"]
      .filter(k=>typeof action[k]==="string"||typeof action[k]==="number")
      .map(k=>[k,typeof action[k]==="string"?action[k].slice(0,800):action[k]]));
    sql.exec(`INSERT INTO execution_actions(id,wake,iteration,position,action,intent,state,updated_at)
-     VALUES(?,?,?,?,?,?,?,?)`,actionId(sequence,iteration,index),sequence,iteration,index,action.action,
+     VALUES(?,?,?,?,?,?,?,?)`,id,sequence,iteration,index,action.action,
      bounded(intent,env),"planned",now);
+   if(sealed)saveSealedIntent(sql,id,sealed[index]);
  }
  return true;
 }
 
 export function startAction(sql,sequence,id,now){
  if(!validId(id))return false;
- return !!sql.exec(`UPDATE execution_actions SET state='dispatching',updated_at=?
+ const started=sql.exec(`UPDATE execution_actions SET state='dispatching',updated_at=?
    WHERE wake=? AND id=? AND state='planned'`,now,sequence,id).rowsWritten;
+ if(!started)return false;
+ sql.exec(`DELETE FROM execution_intents WHERE id=? AND EXISTS(SELECT 1 FROM execution_actions
+   WHERE id=? AND action NOT IN ('pause','listen','sleep'))`,id,id);
+ return true;
 }
 
 export function completeAction(sql,env,sequence,id,receipt,now){
@@ -253,6 +346,7 @@ export function inspectWork(sql,sequence,d,now){
  if(d.op==="read")return {item:actionView(row)};
  if(d.op!=="close"||row.state==="dispatching"||row.wake===sequence&&row.state==="planned")return {error:"work_close"};
  sql.exec("UPDATE execution_actions SET closed_at=? WHERE id=?",now,d.id);
+ sql.exec("DELETE FROM execution_intents WHERE id=?",d.id);
  return {id:d.id,status:"closed"};
 }
 
@@ -283,7 +377,7 @@ export function recoverAuditedInputs(sql,sequence,ids,now){
  for(const [index,id] of ids.entries()){
    const row=verified[index];
    if(row.already)continue;
-   recovered+=accept(sql,"telegram",id,row.seq,null,row.at,sequence);
+   if(accept(sql,"telegram",id,row.seq,null,row.at,sequence))recovered++;
  }
  return {ok:true,recovered};
 }

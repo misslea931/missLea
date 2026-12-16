@@ -1,4 +1,6 @@
 import MissLea from "../../src/agent.mjs";
+const pendingPatch={action:"patch",find:"original fixture marker",replacement:"replacement fixture marker".repeat(60)};
+
 export default class FixtureAgent extends MissLea {
  async wake(job,io){
    if(job.sequence===1){
@@ -8,10 +10,23 @@ export default class FixtureAgent extends MissLea {
      const rejected=await io.memorySql("DELETE FROM experience_stream",[]);
      const rows=await io.memorySql("SELECT id FROM experience_stream WHERE id=?",[owner.experienceId]);
      if(rejected.error!=="read_only_select"||rows[0]?.id!==owner.experienceId)throw Error("experience_read_only");
+     if(!await io.beginDecision(1000,"cloudflare",[pendingPatch],[owner.inputId],[]))throw Error("intent_store");
+     const current=await io.readEvent({op:"read",id:owner.inputId});
+     if(current.eventExact?.text!=="Hello")throw Error("input_scope");
    }
    if(job.sequence===2){
      const prior=await io.readTrace(26);
      if(!prior?.complete||prior.wake!==26||await io.readTrace(27)!==null)throw Error("trace_scope");
+     const id="1:1000:0";
+     if(!job.carry.receipts.some(row=>row.id===id&&row.state==="planned")||await io.beginAction(id))throw Error("intent_scope");
+     let offset,encoded="";
+     do{
+       const {intentExact}=await io.executionWork({op:"read",id,offset});
+       encoded+=intentExact.json;
+       offset=intentExact.nextOffset;
+     }while(offset!==null);
+     if(encoded!==JSON.stringify(pendingPatch))throw Error("intent_roundtrip");
+     if((await io.executionWork({op:"close",id})).status!=="closed")throw Error("intent_close");
    }
    return super.wake(job,io);
  }

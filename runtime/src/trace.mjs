@@ -3,8 +3,8 @@ const enc=new TextEncoder(), dec=new TextDecoder();
 const withheld="[redacted]";
 export const traceName="private-runtime-trace-v1", ttl=72*3600000;
 const maxBytes=8*1024*1024, chunkSize=256*1024;
-const protectedField=/^(?:authorization|proxyauthorization|credentials?|headers?|cookies?|setcookie|pass(?:word|phrase|wd)?|pin|otp|totp|[a-z]*token|[a-z]*secret|[a-z]*key|signature|session|sessionid|sessionurl|wsendpoint|signedurl|base64|mimefile|filedata|recoverycodes?|verificationcode|qr|jwt|auth|private|seed|mnemonic|recoveryphrase|webhooksecret|encryptedvalue|fileid|securitycode|pincode|clientassertion)$/i;
-const protectedTools=new Set(["fetch","secret","api","browser","gmail","storage","backup","session","infisical","config","registration","assist","journal"]);
+const protectedField=/^(?:authorization|proxyauthorization|credentials?|headers?|cookies?|setcookie|pass(?:word|phrase|wd)?|pin|otp|totp|[a-z]*token|[a-z]*secret|[a-z]*key|signature|session|sessionid|sessionurl|wsendpoint|signedurl|base64|mimefile|filedata|recoverycodes?|verificationcode|qr|jwt|auth|private|seed|mnemonic|recoveryphrase|webhooksecret|encryptedvalue|fileid|securitycode|pincode|clientassertion|eventExact|intentExact)$/i;
+const protectedTools=new Set(["fetch","secret","api","browser","gmail","storage","backup","session","infisical","config","registration","assist","journal","work"]);
 const safeReceipt=new Set(["ok","status","error","count","found","created","saved","stored","active","done","sent","success","deleted","removed","changed","uncertain","retryAfter","total"]);
 
 // Redact before crossing the archive RPC boundary. Match embedded JSON including
@@ -68,12 +68,13 @@ export async function reader(req,env){
      enc.encode("misslea-trace-v1\n"+url.pathname+"\n"+stamp));
  }catch{return false;}
 }
-async function keyFor(env){
- if(!env.DEMO_ADMIN_TOKEN)throw Error("trace_unavailable");
- const root=await crypto.subtle.importKey("raw",enc.encode(env.DEMO_ADMIN_TOKEN),"HKDF",false,["deriveKey"]);
- return crypto.subtle.deriveKey({name:"HKDF",hash:"SHA-256",salt:enc.encode(traceName),info:enc.encode("archive/aes-v1")},
+export async function derivePrivateKey(secret,domain,purpose){
+ if(!secret)throw Error("private_storage_unavailable");
+ const root=await crypto.subtle.importKey("raw",enc.encode(secret),"HKDF",false,["deriveKey"]);
+ return crypto.subtle.deriveKey({name:"HKDF",hash:"SHA-256",salt:enc.encode(domain),info:enc.encode(purpose)},
    root,{name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
 }
+const keyFor=env=>derivePrivateKey(env.DEMO_ADMIN_TOKEN,traceName,"archive/aes-v1");
 const aad=(wake,seq,expires)=>enc.encode([traceName,wake,seq,expires].join("/"));
 export function archive(env){return env.FirstDemo.getByName(traceName);}
 export function setupArchive(sql){

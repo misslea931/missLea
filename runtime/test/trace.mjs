@@ -145,6 +145,27 @@ test("shorthand, canonical actions, identity instruction and no implicit replay"
    assert.deepEqual(quiet.sends,[]);
  }
 });
+test("paged inputs and intentions are available only in the private decision context",async()=>{
+ const input={action:"event",op:"read",id:"telegram:8",offset:12};
+ const work={action:"work",op:"read",id:"9:1:0",offset:12};
+ const content="private exact page";
+ const a=await play([{actions:[input,work],again:true},{actions:[]}],[],false,{
+   readEvent:async command=>({id:command.id,eventExact:{text:content,offset:12,nextOffset:37}}),
+   executionWork:async()=>({intentExact:{json:content,offset:12,nextOffset:37},item:{id:"9:1:0"}})
+ },[{...owner,inputId:input.id}]);
+ const context=JSON.parse(a.inputs[1].context);
+ assert.deepEqual(context.work.receipts.map(row=>row.state),["confirmed","confirmed"]);
+ assert.equal(context.work.receipts[0].result.eventExact.text,content);
+ assert.equal(context.work.receipts[1].result.intentExact.json,content);
+ assert.ok(!JSON.stringify(scrub({context:a.inputs[1].context,events:a.events},{})).includes(content));
+ assert.equal(decode({...input,op:"resolve"}).reason,"invalid_action");
+ assert.equal(decode({...work,offset:-1}).reason,"invalid_action");
+ const isolated=await play([{actions:[work],again:true},{mockProviderResponse:{status:503}}],[],false,{
+   executionWork:async()=>({intentExact:{json:content},item:{id:"9:1:0"}})
+ },[],[{provider:"cloudflare",decisionMode:"json"},{provider:"gemini",decisionMode:"json"}]);
+ assert.deepEqual(isolated.inputs.map(request=>request.provider),["cloudflare","cloudflare"]);
+ assert.ok(isolated.events.some(event=>event.kind==="skip"&&event.data.reason==="private"));
+});
 test("reject ambiguous or malformed batches before any side effects",async()=>{
  const send={action:"reply",text:"hello"};
  for(const x of ['{','[]','{"reply":"first","repl\\u0079":"second"}',{"reply":"hi",remember:"idea"},
