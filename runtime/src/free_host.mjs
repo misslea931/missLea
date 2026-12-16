@@ -1293,6 +1293,7 @@ export default {async fetch(req,env){
    return json({bot:bot.result?.username?.toLowerCase()==="missleademobot",webhook:info.result?.url==="https://misslea-first-demo.misslea931.workers.dev/telegram",
      chat:chat.result?.type==="private"&&String(chat.result.id)===env.TELEGRAM_OWNER_ID,status:info.status??200,db:probe.db===true,rpc:probe.rpc===true,
      vault:probe.vault===true,decisionContract:probe.decisionContract===true,journalReady:probe.journalReady===true,
+     contextFidelity:probe.contextFidelity===true,
      executionVersion:probe.executionVersion==="segments-v1"?"segments-v1":Number.isSafeInteger(probe.executionVersion)?probe.executionVersion:null});
  }
  return json({},404);

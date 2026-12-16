@@ -45,7 +45,11 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
     d1Databases:{MEMORY_DB:id},serviceBindings:{AGENT:"agent",BROKER:broker},durableObjects:{FirstDemo:{className:"Fixture",useSQLite:true}},
     bindings:{TRACE_READER,DEMO_ADMIN_TOKEN:token,TELEGRAM_OWNER_ID:"42",TELEGRAM_WEBHOOK_SECRET:token,TELEGRAM_BOT_TOKEN:"fixture"},
     outboundService:async r=>{
-      assert.equal(new URL(r.url).hostname,"api.telegram.org");
+      const {hostname,pathname}=new URL(r.url);
+      assert.equal(hostname,"api.telegram.org");
+      if(pathname.endsWith("/getMe"))return Response.json({ok:true,result:{username:"missleademobot"}});
+      if(pathname.endsWith("/getWebhookInfo"))return Response.json({ok:true,result:{url:"https://misslea-first-demo.misslea931.workers.dev/telegram"}});
+      if(pathname.endsWith("/getChat"))return Response.json({ok:true,result:{id:42,type:"private"}});
       outbound.push((await r.json()).text);return Response.json({ok:true,result:{chat:{id:42},message_id:7}});
     }},
   {...common,name:"agent",script:agentScript,
@@ -176,6 +180,10 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
  assert.ok((await object.transport()).delivered);assert.ok((await object.transport()).delivered);
  assert.equal(outbound.length,4);assert.equal((await status()).replies,3);
  const p=await object.probe();assert.ok(p.db && p.rpc && p.vault && p.decisionContract);
+ const projected=await (await mf.dispatchFetch("https://local/probe",{
+   method:"POST",headers:{authorization:"Bearer "+token}})).json();
+ assert.equal(projected.executionVersion,5);
+ assert.equal(projected.contextFidelity,true);
  listen=true;
  await post(42,101);
  for(let i=0;i<100&&(await status()).mode!=="listening";i++)await new Promise(r=>setTimeout(r,50));
