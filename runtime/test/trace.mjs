@@ -181,7 +181,8 @@ test("reject ambiguous or malformed batches before any side effects",async()=>{
 });
 
 test("native function and structured responses normalize only the declared decision shape",async()=>{
- const native={actions:[{tool:"history",arguments:{limit:4}},{tool:"memory",arguments:{op:"search",query:"paper lantern"}}],again:true};
+ const native={actions:[{tool:"history",arguments:{limit:4}},{tool:"memory",arguments:{op:"search",query:"paper lantern"}},
+   {tool:"github",arguments:{path:"/contents/README.md"}}],again:true};
  const quiet={actions:[],again:false};
  for(const route of ["cloudflare","gemini"]){
    const requests=[];
@@ -208,7 +209,7 @@ test("native function and structured responses normalize only the declared decis
 });
 
 test("a format failure can use a structured replacement without executing its rejected batch",async()=>{
- const bad={actions:[{tool:"send",arguments:{text:"must not run"}},{tool:"reply",arguments:{}}]};
+ const bad={actions:[{tool:"send",arguments:{text:"must not run"}},{tool:"github",arguments:{path:"README.md"}}]};
  const good={actions:[{tool:"reply",arguments:{text:"accepted after format repair"}}]};
  const a=await play([{mockProviderResponse:{data:{tool_calls:[{name:"submit_decision",arguments:bad}]}}},good],
    [],false,{},[owner],[{provider:"cloudflare"}]);
@@ -216,6 +217,7 @@ test("a format failure can use a structured replacement without executing its re
  assert.equal(a.result.stats.structuredDecisions,1);
  assert.equal(a.result.stats.formatRejected,1);
  assert.equal(a.result.stats.formatRecovered,1);
+ assert.ok(a.inputs[1].system.includes("github_rest_path"));
  assert.deepEqual(a.inputs[0].body.tool_choice,{type:"function",function:{name:"submit_decision"}});
  assert.equal(a.inputs[1].body.response_format.type,"json_schema");
  assert.match(a.inputs[1].system,/rejected before execution/);

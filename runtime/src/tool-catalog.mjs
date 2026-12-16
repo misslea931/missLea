@@ -31,6 +31,7 @@ export const text=x=>typeof x==="string"&&x.trim().length>0;
 export const int=Number.isSafeInteger;
 const delay=x=>int(x)&&x>=0&&Number.isFinite(new Date(Date.now()+x).getTime());
 const only=(x,keys)=>Object.keys(x).every(k=>keys.includes(k));
+const githubPath=path=>text(path)&&path.startsWith("/")&&!/[\\#\r\n]/.test(path);
 function valid(d){
  if(!object(d)||!text(d.action)||!Object.hasOwn(fields,d.action))return false;
  const a=d.action;
@@ -83,7 +84,8 @@ function valid(d){
    (d.op!=="api"||text(d.path))&&(d.op!=="delete"||text(d.fileId))&&
    (d.service==="b2"||!["read","delete","list"].includes(d.op));
  case "api":return !!(d.profile||d.origin||d.handle)&&["body","text","base64"].filter(k=>k in d).length<=1;
- case "github":case "cloudflare":return text(d.path);
+ case "github":return githubPath(d.path);
+ case "cloudflare":return text(d.path);
  case "gmail":
    if(!d.op)return true;
    if("path" in d||"method" in d||"body" in d)return false;
@@ -136,7 +138,7 @@ export function decode(raw){
    if(keys.length!==1||!["reply","send","remember"].includes(key)||!text(command[key]))return {reason:"unrecognized"};
    actions=[{action:key,text:command[key]}];dispatch="shorthand";
  }
- if(!actions.every(valid))return {reason:"invalid_action"};
+ if(!actions.every(valid))return {reason:actions.some(d=>d?.action==="github"&&!githubPath(d.path))?"github_rest_path":"invalid_action"};
  const control=actions.filter(d=>["pause","listen","sleep"].includes(d.action));
  if(control.length+(afterMs!==undefined?1:0)>1||actions.length>1&&actions.some(d=>d.action==="none"))return {reason:"conflict"};
  return {parsed,dispatch,plan:{actions,afterMs,again}};

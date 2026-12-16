@@ -87,7 +87,7 @@ export async function decisionProbe(route,invoke){
  for(const mode of ["native","structured"]){
    const native=mode==="native";
    const context=native?
-     "Synthetic test. Submit exactly one decision. Put one history action with limit 4, then one memory action with op search and query paper lantern. Set again to true.":
+     "Synthetic test. Submit exactly one decision. First use history with limit 4. Next use memory with op search and query paper lantern. Finally use github with path /contents/README.md. Set again to true.":
      "Synthetic test. Submit a quiet decision with empty actions, again false and no timer.";
    const system="Exercise the decision format. This isolated probe never executes tools."+wireInstruction(mode);
    const body=decisionRequest(route,mode,system,context);
@@ -98,8 +98,9 @@ export async function decisionProbe(route,invoke){
    catch{result={status:503};}
    const {plan,reason}=readDecision(mode,route,result);
    const success=native?
-     plan?.actions.length===2&&plan.actions[0].action==="history"&&plan.actions[0].limit===4&&
-       plan.actions[1].action==="memory"&&plan.actions[1].op==="search"&&plan.actions[1].query==="paper lantern"&&plan.again===true:
+     plan?.actions.length===3&&plan.actions[0].action==="history"&&plan.actions[0].limit===4&&
+       plan.actions[1].action==="memory"&&plan.actions[1].op==="search"&&plan.actions[1].query==="paper lantern"&&
+       plan.actions[2].action==="github"&&plan.actions[2].path==="/contents/README.md"&&plan.again===true:
      plan?.actions.length===0&&plan.again===false&&plan.afterMs===undefined;
    results[mode]=!!success;
    results[mode+"Status"]=result?.status??(result?.raw!=null||result?.data!=null?200:undefined);

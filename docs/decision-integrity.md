@@ -6,6 +6,8 @@ Native and structured requests use ordered `actions` with `tool` and `arguments`
 
 Unknown actions, unsupported arguments, invalid control fields and conflicting clock choices reject the batch before effects. An omitted or explicitly null `afterMs` selects the existing idle schedule. The broker and individual tools validate provider-specific details. A malformed attempt can receive a bounded correction before any execution. Provider availability failures can use the next configured route. The trace retains the response after redaction, its validation or dispatch outcome, ordered calls and receipts.
 
+GitHub decisions use a REST path beginning with `/`, such as `/contents/README.md` for the default repository. A filesystem path triggers format correction. The broker still checks the resulting endpoint against its credential and repository scope.
+
 ## Context and delivery
 
 The [Context Builder](../runtime/src/context-builder.mjs) builds the provider request at each attempt. It keeps new events and their roles, accepted decisions and current-wake receipts, earlier dialogue, and selected Living Memory recollections in distinct fields. Current inputs are excluded from earlier dialogue by update ID. Each request measures serialized UTF-8 bytes including the provider framing and system instruction. Large optional results and crowded sections carry explicit omission indicators. The experience ID and dialogue sequence are references for bounded reads. Earlier outputs and memories are evidence for continuity.
