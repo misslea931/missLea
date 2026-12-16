@@ -139,14 +139,15 @@ test("route-only alarms back off durably and discard a check after input leaves 
  db.close();
 });
 
-async function serveWakeFixture(t,segments=false){
+async function serveWakeFixture(t,segments=false,outboundService){
  const bundled=await build({entryPoints:[fileURLToPath(new URL(segments?"fixtures/segments.mjs":"fixtures/wake.mjs",import.meta.url))],
    bundle:true,external:["cloudflare:workers"],format:"esm",write:false,platform:"browser"});
  const token="test-token";
  const mf=new Miniflare(convertV4MiniflareOptions({workers:[{
    name:"wake",modules:true,script:bundled.outputFiles[0].text,compatibilityDate:"2026-11-16",cf:false,
    d1Databases:{MEMORY_DB:"wake"},
-   bindings:{DEMO_ADMIN_TOKEN:token,TELEGRAM_OWNER_ID:"42",TELEGRAM_WEBHOOK_SECRET:token},
+   bindings:{DEMO_ADMIN_TOKEN:token,TELEGRAM_OWNER_ID:"42",TELEGRAM_WEBHOOK_SECRET:token,TELEGRAM_BOT_TOKEN:"fixture"},
+   ...(outboundService?{outboundService}:{}),
    durableObjects:{FirstDemo:{className:segments?"SegmentFixture":"WakeFixture",useSQLite:true}}
  }]}));
  t.after(()=>mf.dispose());
@@ -349,4 +350,28 @@ test("Workerd can re-admit unresolved input after an exact locally rejected repl
  assert.equal(next.physical.cause,"recovery");
  assert.deepEqual(next.incoming,["telegram:11"]);
  assert.equal((await host.status()).replies,0);
+});
+
+test("Workerd accepts independent replies to resolved work and fences interrupted delivery",async t=>{
+ const calls=[];
+ const {host,post,readStatus,reconnect}=await serveWakeFixture(t,true,async request=>{
+   const body=await request.json();
+   calls.push(body.text);
+   if(calls.length===2)return Response.json({}, {status:503});
+   return Response.json({ok:true,result:{message_id:calls.length,chat:{id:42}}});
+ });
+ await host.armFixture("communication");
+ assert.equal((await (await post(71)).json()).accepted,true);
+ const finished=await waitForStatus({status:()=>readStatus().catch(()=>({}))},
+   s=>s.recentWakes?.some(w=>w.wake===26));
+ assert.deepEqual(calls,["I will prepare it.","The result is ready.","The result is ready."]);
+ const rows=await reconnect().fixtureState();
+ assert.deepEqual(rows.map(row=>[row.index,row.delivery,row.incoming]),[
+   [1,"confirmed",["telegram:71"]],[2,"uncertain",[]],[3,"confirmed",[]]]);
+ assert.equal(finished.lifecycle.uncertain,1);
+ assert.equal(finished.replies,2);
+ assert.equal((await (await post(72)).json()).accepted,true);
+ const later=await waitForStatus({status:()=>readStatus().catch(()=>({}))},s=>s.recentWakes?.some(w=>w.wake===27));
+ assert.deepEqual(calls,["I will prepare it.","The result is ready.","The result is ready.","One more detail."]);
+ assert.equal(later.replies,3);
 });

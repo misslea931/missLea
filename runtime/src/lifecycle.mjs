@@ -57,6 +57,9 @@ export function setupLifecycle(sql){
    id TEXT NOT NULL REFERENCES execution_actions(id) ON DELETE CASCADE,
    part INTEGER NOT NULL, sealed BLOB NOT NULL, PRIMARY KEY(id,part)
  )`);
+ sql.exec(`CREATE TABLE IF NOT EXISTS execution_deliveries (
+   id TEXT PRIMARY KEY REFERENCES execution_actions(id) ON DELETE CASCADE
+ )`);
  sql.exec(`CREATE TABLE IF NOT EXISTS execution_continuations (
    wake INTEGER PRIMARY KEY, checkpoint BLOB, plan_iteration INTEGER, controls TEXT,
    updated_at INTEGER NOT NULL
@@ -364,6 +367,13 @@ export function startAction(sql,sequence,id,now){
  const started=sql.exec(`UPDATE execution_actions SET state='dispatching',updated_at=?
    WHERE wake=? AND id=? AND state='planned'`,now,sequence,id).rowsWritten;
  return !!started;
+}
+
+export function claimDelivery(sql,sequence,id,action){
+ if(!validId(id))return false;
+ return !!sql.exec(`INSERT OR IGNORE INTO execution_deliveries
+   SELECT id FROM execution_actions WHERE wake=? AND id=? AND action=? AND state='dispatching'`,
+   sequence,id,action).rowsWritten;
 }
 
 export function completeAction(sql,env,sequence,id,receipt,now,sealed){

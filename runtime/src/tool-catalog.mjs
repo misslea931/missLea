@@ -39,7 +39,7 @@ const githubPath=path=>text(path)&&path.startsWith("/")&&!/[\\#\r\n]/.test(path)
 const str=z.string(),bool=z.boolean(),number=z.number(),integer=z.int(),json=z.unknown();
 const strings=z.array(str),list=z.array(json),record=z.looseObject({});
 const identifier=z.union([integer,str]);
-const replyEventId=identifier.check(z.meta({description:"The inputId (telegram:123) or numeric id of a current eligible Telegram event."}));
+const replyEventId=identifier.check(z.meta({description:"The inputId (telegram:123) or numeric id of a known Telegram input."}));
 const optionalTime=z.nullable(integer);
 const allowed=(...values)=>z.enum(values);
 const sourceIdPattern=/^(telegram:[0-9]+|external:[^\s]{1,200})$/;

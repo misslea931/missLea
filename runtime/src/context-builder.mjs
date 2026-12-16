@@ -1,3 +1,5 @@
+import {isProtectedTraceTool} from "./trace.mjs";
+
 const encoder=new TextEncoder();
 const bytes=value=>encoder.encode(value).byteLength;
 const size=value=>bytes(JSON.stringify(JSON.stringify(value)))-2;
@@ -41,7 +43,8 @@ export function historyContext(rows,events){
      try{eventId=JSON.parse(row.payload)?.update_id;}catch{}
    }
    if(current.has(String(eventId)))return [];
-   return [{dialogSeq:row.seq,eventId,role:row.role,observedAt:row.at,replyStatus:row.replyStatus,text:row.text}];
+   return [{dialogSeq:row.seq,eventId,inputId:eventId!=null?"telegram:"+eventId:undefined,
+     role:row.role,observedAt:row.at,replyStatus:row.replyStatus,text:row.text}];
  });
 }
 
@@ -49,11 +52,16 @@ export function resolveReply(action,events){
  const targets=events.filter(event=>event.reply&&
    (action.event_id!=null?same(event.id,action.event_id)||typeof action.event_id==="string"&&action.event_id===event.inputId:
      action.chat_id!=null?same(event.reply.chatId,action.chat_id):event.reply.recipient==="owner"));
- const pending=targets.filter(event=>event.reply.state==="pending");
- if(pending.length>1)return {error:"reply_event_ambiguous"};
- const target=pending[0];
- if(!target)return {error:targets.length?"reply_already_handled":"reply_event_required"};
- if(action.chat_id!=null&&!same(action.chat_id,target.reply.chatId))return {error:"reply_chat_mismatch"};
+ const candidates=action.event_id!=null?targets:targets.filter(event=>event.reply.state==="pending");
+ const options=candidates.length?candidates:targets;
+ if(options.length>1)return {error:"reply_event_ambiguous"};
+ const id=typeof action.event_id==="string"&&/^(?:telegram:)?\d+$/.test(action.event_id)?
+   Number(action.event_id.replace(/^telegram:/,"")):action.event_id;
+ // Historical reply targets are verified against the original Telegram event by the host.
+ const target=options[0]??(Number.isSafeInteger(id)?{id}:undefined);
+ if(!target)return {error:"reply_event_required"};
+ if(action.chat_id!=null&&target.reply?.chatId!=null&&!same(action.chat_id,target.reply.chatId))return {error:"reply_chat_mismatch"};
+ if(!target.reply)return {target,chatId:action.chat_id};
  return {target,chatId:target.reply.recipient==="owner"?undefined:target.reply.chatId};
 }
 
@@ -177,7 +185,69 @@ function priorChoices({intent,receipt,arguments:args,result,privateArguments,...
      resultDetailOmitted:result===undefined||undefined},reference];
 }
 
-export function buildContext({job,iteration,events,decisions,receipts,history,memories,system,candidate,serializeRequest,reduction=1,progress}){
+export function shareContent(selection){
+ const context=structuredClone(selection);
+ const repeated=new Map();
+ const argumentsById=new Map();
+ let textReferences=0,argumentReferences=0;
+ function textSlot(row,key="text",protectedText=false){
+   const value=row?.[key];
+   if(typeof value!=="string"||!value)return;
+   const slots=repeated.get(value)??[];
+   slots.push({row,key,protectedText});
+   repeated.set(value,slots);
+ }
+ function actionSlots(row,id){
+   const protectedText=isProtectedTraceTool(row.action);
+   if(row.argumentsFrom)argumentReferences++;
+   const action=row.arguments;
+   if(action){
+     const original=JSON.stringify(action);
+     if(id&&argumentsById.get(id)===original&&size({argumentsFrom:id})<size({arguments:action})){
+       delete row.arguments;
+       row.argumentsFrom=id;
+       argumentReferences++;
+     }else{
+       if(id)argumentsById.set(id,original);
+       textSlot(action,"text",protectedText);
+       textSlot(action,"title",protectedText);
+       textSlot(action.body,"text",protectedText);
+       textSlot(action.body,"caption",protectedText);
+     }
+   }
+   textSlot(row.attempted,"text",protectedText);
+   textSlot(row.delivered,"text",protectedText);
+   if(row.action==="history"&&Array.isArray(row.result))for(const item of row.result)textSlot(item);
+ }
+ for(const decision of context.work.decisions)for(const action of decision.actions)actionSlots(action,action.actionId);
+ for(const receipt of context.work.receipts)actionSlots(receipt,receipt.actionId);
+ for(const action of context.work.previous.actions)actionSlots(action,action.id);
+ for(const event of [...context.situation.newEvents,...context.situation.pendingEvents])textSlot(event);
+ for(const turn of context.history.pastDialogue)textSlot(turn);
+ const content={};
+ const privateContent={};
+ let next=0;
+ for(const [text,slots] of repeated){
+   if(slots.length<2)continue;
+   const id="t"+(next+1);
+   const before=slots.reduce((total,{key})=>total+size({[key]:text}),0);
+   const after=slots.reduce((total,{key})=>total+size({[key+"Ref"]:id}),size({[id]:text})+24);
+   if(after>=before)continue;
+   next++;
+   const originals=slots.some(slot=>slot.protectedText)?privateContent:content;
+   originals[id]=text;
+   for(const {row,key} of slots){
+     delete row[key];
+     row[key+"Ref"]=id;
+     textReferences++;
+   }
+ }
+ if(Object.keys(content).length)context.content=content;
+ if(Object.keys(privateContent).length)context.privateContent=privateContent;
+ return {context,textReferences,argumentReferences};
+}
+
+function selectContext({job,iteration,events,decisions,receipts,history,memories,system,candidate,serializeRequest,reduction=1,progress},extra=0){
  const route=candidate.profile||candidate.origin||candidate.handle?"custom":candidate.provider;
  // Input caps reserve completion space even for an unfamiliar custom model.
  // Measure the actual JSON body in UTF-8 bytes, including escaped context,
@@ -197,7 +267,7 @@ export function buildContext({job,iteration,events,decisions,receipts,history,me
    history:{pastDialogue:[],omitted:history.length},
    memory:{recollections:[],omitted:memories.length}};
  const frame=bytes(JSON.stringify(serialize(JSON.stringify(context))));
- let room=Math.max(0,ceiling-frame);
+ let room=Math.max(0,ceiling-frame+extra);
  const referenceBytes=events.reduce((sum,event)=>sum+size(inputReference(event))+1,0);
  room-=fitProgress(progress,context.work,room);
  const normalSituation=Math.floor(room*(events.length?(receipts.length?0.46:0.67):0));
@@ -222,7 +292,11 @@ export function buildContext({job,iteration,events,decisions,receipts,history,me
  const workItems=latest(receipts).filter(receipt=>!essentials.includes(receipt)&&!repeats.has(receipt.observation?.kind));
  room-=append(workItems,context.work.receipts,workItems.length?Math.floor(room*0.5):0,choices);
  room-=append(latest(decisions,8),context.work.decisions,Math.min(room,1800),decision=>
-   [decision,{...decision,actions:decision.actions.map(({actionId,action,op})=>({actionId,action,op,detailsOmitted:true}))}]);
+   [decision,{...decision,actions:decision.actions.map(({actionId,action,op,arguments:args,argumentsFrom})=>{
+     const receipt=context.work.receipts.find(row=>row.actionId===actionId&&row.arguments!==undefined);
+     return receipt&&args&&JSON.stringify(receipt.arguments)===JSON.stringify(args)?
+       {actionId,action,op,argumentsFrom:actionId}:{actionId,action,op,argumentsFrom,detailsOmitted:true};
+   })}]);
  context.work.receipts.sort((a,b)=>a.iteration-b.iteration||a.index-b.index);
  context.work.decisions.reverse();
  const carryBudget=Math.floor(room*0.48);
@@ -234,7 +308,8 @@ export function buildContext({job,iteration,events,decisions,receipts,history,me
  context.work.previous.more||=previous.receipts.length>context.work.previous.actions.length;
  room=Math.floor(room*reduction);
  room-=append(latest(history),context.history.pastDialogue,Math.floor(room*(memories.length?0.66:1)),x=>
-   [x,{dialogSeq:x.dialogSeq,role:x.role,detailsOmitted:true,read:{tool:"history",before:x.dialogSeq+1,limit:1}}]);
+   [x,{dialogSeq:x.dialogSeq,inputId:x.inputId,role:x.role,observedAt:x.observedAt,replyStatus:x.replyStatus,
+     detailsOmitted:true,read:{tool:"history",before:x.dialogSeq+1,limit:1}}]);
  append(memories,context.memory.recollections,room,x=>[
    ...(!x.partial?[x]:[]),{id:x.id,revision:x.revision,detailsOmitted:true,read:{tool:"memory",op:"read",id:x.id}}]);
  context.history.pastDialogue.reverse();
@@ -249,7 +324,6 @@ export function buildContext({job,iteration,events,decisions,receipts,history,me
  context.work.omittedReceipts=omitted.receipts;
  context.history.omitted=omitted.history;
  context.memory.omitted=omitted.memories;
- const encoded=JSON.stringify(context);
  const fidelity={
    inputReferences:included.filter(e=>e.detailsOmitted).length,
    resultReferences:context.work.receipts.filter(r=>r.resultDetailOmitted).length,
@@ -261,25 +335,45 @@ export function buildContext({job,iteration,events,decisions,receipts,history,me
  };
  const visibleInputIds=included.filter(e=>e.inputId).map(e=>e.inputId);
  const quietEligibleInputIds=included.filter(e=>e.inputId&&!e.detailsOmitted&&!e.textTruncated).map(e=>e.inputId);
- return {encoded,inputBytes:bytes(JSON.stringify(serialize(encoded))),maxRequestBytes:ceiling,omitted,fidelity,
+ return {context,serialize,maxRequestBytes:ceiling,omitted,fidelity,
    visibleInputIds,quietEligibleInputIds};
+}
+
+export function buildContext(input){
+ const encode=selection=>{
+   const {context,serialize,...coverage}=selection;
+   const shared=shareContent(context);
+   const encoded=JSON.stringify(shared.context);
+   const inputBytes=bytes(JSON.stringify(serialize(encoded)));
+   const duplicateBytes=Math.max(0,bytes(JSON.stringify(serialize(JSON.stringify(context))))-inputBytes);
+   return {encoded,inputBytes,...coverage,fidelity:{...coverage.fidelity,
+     textReferences:shared.textReferences,argumentReferences:shared.argumentReferences,duplicateBytes,reinvestedBytes:0}};
+ };
+ const baseline=encode(selectContext(input));
+ if(!baseline.fidelity.duplicateBytes)return baseline;
+ const expanded=encode(selectContext(input,baseline.fidelity.duplicateBytes));
+ if(expanded.inputBytes>expanded.maxRequestBytes||expanded.inputBytes<baseline.inputBytes)return baseline;
+ expanded.fidelity.reinvestedBytes=expanded.inputBytes-baseline.inputBytes;
+ return expanded;
 }
 
 export function checkContextFidelity(){
  const note="Keep this wording, punctuation and  \nspacing.";
  const text="  An answered input 🌙\nwith work still open.  ";
  const body={entries:[{name:"docs",path:"docs"},{name:"site",path:"site"}]};
+ const repeated="The original wording is preserved across these independent records. ".repeat(4);
  const events=currentEvents([{id:7,inputId:"telegram:7",role:"owner",text,replyStatus:"confirmed",
    delivery:{state:"pending"}}]);
  const latest={actionId:"2:1:0",iteration:1,index:0,action:"github",state:"confirmed",result:body};
  const large={...latest,actionId:"2:1:1",index:1,result:{data:"long text ".repeat(6000)}};
  const {encoded,inputBytes,maxRequestBytes}=buildContext({job:{sequence:2},iteration:2,events,
-   decisions:[],receipts:[latest,large],history:[],memories:[],system:"fidelity canary",
+   decisions:[],receipts:[latest,large],history:[{dialogSeq:1,text:repeated},{dialogSeq:2,text:repeated}],memories:[],system:"fidelity canary",
    candidate:{provider:"gemini"},progress:{workingNote:note}});
  const context=JSON.parse(encoded);
  const [input]=context.situation.pendingEvents;
  const [complete,reference]=context.work.receipts;
  return inputBytes<=maxRequestBytes&&input?.text===text&&input.reply?.state==="served"&&
    context.work.progress?.workingNote===note&&JSON.stringify(complete?.result)===JSON.stringify(body)&&
+   context.history.pastDialogue.every(row=>context.content?.[row.textRef]===repeated)&&context.history.pastDialogue.length===2&&
    reference?.read?.id===large.actionId&&reference.result===undefined;
 }

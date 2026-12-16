@@ -426,7 +426,7 @@ test("a scheduled wake cannot reactivate archived input as a reply",async()=>{
  assert.equal(a.journal.some(e=>e.kind==="action_attempt"),false);
 });
 
-test("failed reply retains eligibility, uncertain delivery closes it, deliberate follow-up can repeat",async()=>{
+test("a separately chosen reply remains possible after an uncertain delivery",async()=>{
  const tried=[];
  const raw=()=>({reply:"a deliberate repeat",again:true});
  const a=await play([raw(),raw(),raw(),{send:"a deliberate repeat",again:true},{actions:[]}],
@@ -436,13 +436,13 @@ test("failed reply retains eligibility, uncertain delivery closes it, deliberate
      if(tried.length===2)return {ok:false,uncertain:true};
      return {ok:true,sent:1};
    }},[owner]);
- assert.deepEqual(tried,[8,8,undefined]);
+ assert.deepEqual(tried,[8,8,8,undefined]);
  const context=JSON.parse(a.inputs.at(-1).context);
- assert.equal(context.situation.newEvents[0].reply.state,"uncertain");
+ assert.equal(context.situation.newEvents[0].reply.state,"served");
  assert.equal(context.work.decisions.length,4);
- assert.deepEqual(context.work.receipts.map(row=>row.state),["failed","uncertain","rejected","confirmed"]);
- assert.equal(context.work.receipts[2].error,"reply_already_handled");
- assert.equal(context.work.receipts[3].delivered.text,"a deliberate repeat");
+ assert.deepEqual(context.work.receipts.map(row=>row.state),["failed","uncertain","confirmed","confirmed"]);
+ const delivered=context.work.receipts[3].delivered;
+ assert.equal(delivered.text??context.content[delivered.textRef],"a deliberate repeat");
 });
 
 test("a reply selects a specific current event and stays bound to its destination",async()=>{
@@ -476,16 +476,22 @@ test("Gemini can bind a reply to the stable current Telegram inputId",async()=>{
    reply("telegram:16","deferred"),
    reply(8,"numeric compatibility")
  ]};
- const a=await play([plan],[],false,{settleEvent:async d=>({id:d.id,status:"deferred"})},
+ const sent=[];
+ const a=await play([plan],[],false,{settleEvent:async d=>({id:d.id,status:"deferred"}),
+   send:async(text,eventId,chatId)=>{
+     if(eventId===404)return {ok:false,error:"reply_event_required"};
+     sent.push([text,eventId,chatId]);
+     return {ok:true,sent:1};
+   }},
    [numbered,choose,thirdParty,external],[{provider:"gemini",decisionMode:"structured"}]);
- assert.deepEqual(a.sends,["current selected","numeric compatibility"]);
- assert.deepEqual(a.deliveries,[{eventId:9,chatId:undefined},{eventId:8,chatId:undefined}]);
+ assert.deepEqual(sent,[["current selected",9,undefined],["already served",9,undefined],
+   ["deferred",16,31],["numeric compatibility",8,undefined]]);
  const branch=a.inputs[0].body.generationConfig.responseJsonSchema.properties.actions.items.anyOf
    .find(row=>row.properties.tool.enum[0]==="reply");
  assert.match(branch.properties.arguments.properties.event_id.description,/inputId.*numeric id/);
  assert.deepEqual(a.events.filter(e=>e.kind==="tool_result"&&e.data.receipt.action==="reply")
    .map(e=>e.data.receipt.result.error).filter(Boolean),
- ["reply_event_required","reply_event_required","reply_chat_mismatch","reply_already_handled","reply_already_handled"]);
+ ["reply_event_required","reply_event_required","reply_chat_mismatch"]);
 });
 
 test("per-provider UTF-8 request caps keep roles, mandatory inputs and display explicit omissions",()=>{
@@ -547,4 +553,39 @@ test("the Journal audit pattern retains original tool values and exposes provide
  assert.equal(context.history.pastDialogue[0].text,past);
  assert.deepEqual(context.memory.recollections[0],memory);
  assert.deepEqual([fidelity.wholeResults,fidelity.resultReferences,fidelity.noteCoverage],[1,1,"whole"]);
+});
+
+test("calibration shares exact text while retaining action and dialogue identities",()=>{
+ const text="  Заметка 🌙\n".repeat(42);
+ const action={action:"reply",event_id:"telegram:8",text};
+ const actionId="73:1:0";
+ const input={job:{sequence:73},iteration:2,events:[],
+   decisions:[{iteration:1,actions:[{action:"reply",actionId,arguments:action}]}],
+   receipts:[{iteration:1,index:0,action:"reply",actionId,arguments:action,state:"confirmed",
+     attempted:{text},delivered:{text},result:{ok:true,sent:1}}],
+   history:[{dialogSeq:19,role:"lea",text},{dialogSeq:20,role:"lea",text}],memories:[],system:"test",
+   candidate:{provider:"gemini"}};
+ const {encoded,fidelity,inputBytes,maxRequestBytes}=buildContext(input);
+ const c=JSON.parse(encoded);
+ const a=c.work.decisions[0].actions[0];
+ const r=c.work.receipts[0];
+ assert.ok(inputBytes<=maxRequestBytes);
+ assert.ok(fidelity.duplicateBytes>1000);
+ assert.equal(fidelity.argumentReferences,1);
+ assert.equal(r.argumentsFrom,actionId);
+ assert.equal(c.content[a.arguments.textRef],text);
+ assert.equal(r.delivered.textRef,a.arguments.textRef);
+ assert.deepEqual(c.history.pastDialogue.map(row=>[row.dialogSeq,c.content[row.textRef]]),[[19,text],[20,text]]);
+ assert.equal(Object.values(c.content).filter(value=>value===text).length,1);
+ const tight=buildContext({...input,candidate:{provider:"gemini",contextBytes:10000},
+   history:Array.from({length:24},(_,index)=>({dialogSeq:index+1,role:"lea",text:index+"Distinct correspondence ".repeat(24)}))});
+ assert.ok(tight.fidelity.reinvestedBytes>0);
+ assert.ok(tight.inputBytes<=tight.maxRequestBytes);
+ const protectedText="Unpublished synthetic prose. ".repeat(20);
+ const journal={action:"journal",op:"create",text:protectedText};
+ const protectedContext=JSON.parse(buildContext({...input,history:[],decisions:[
+   {iteration:1,actions:[{action:"journal",actionId,arguments:journal},{action:"journal",actionId:"73:1:1",arguments:journal}]}
+ ],receipts:[]}).encoded);
+ assert.ok(Object.values(protectedContext.privateContent).includes(protectedText));
+ assert.equal(JSON.stringify(scrub(protectedContext,{})).includes(protectedText),false);
 });

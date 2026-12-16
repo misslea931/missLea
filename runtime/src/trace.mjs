@@ -6,6 +6,7 @@ const maxBytes=8*1024*1024, segmentMaxBytes=1024*1024, readMaxBytes=16*1024*1024
 const segmentStride=1000000;
 const protectedField=/^(?:authorization|proxyauthorization|credentials?|headers?|cookies?|setcookie|pass(?:word|phrase|wd)?|pin|otp|totp|[a-z]*token|[a-z]*secret|[a-z]*key|signature|session|sessionid|sessionurl|wsendpoint|signedurl|base64|mimefile|filedata|recoverycodes?|verificationcode|qr|jwt|auth|private|seed|mnemonic|recoveryphrase|webhooksecret|encryptedvalue|fileid|securitycode|pincode|clientassertion|eventExact|intentExact|workExact|workingNote)$/i;
 const protectedTools=new Set(["fetch","secret","api","browser","gmail","storage","backup","session","infisical","config","registration","assist","journal","work"]);
+export const isProtectedTraceTool=tool=>protectedTools.has(tool);
 const safeReceipt=new Set(["ok","status","error","count","found","created","saved","stored","active","done","sent","success","deleted","removed","changed","uncertain","retryAfter","total"]);
 
 // Redact before crossing the archive RPC boundary. Match embedded JSON including
@@ -18,7 +19,7 @@ export function scrub(input,env){
  function walk(v,depth=0,name=""){
    if(depth>40)return mask();
    if(v==null||typeof v==="boolean")return v;
-   if(protectedField.test(name.replace(/[^a-z]/gi,""))&&name!=="tokens")return mask();
+   if(name==="privateContent"||protectedField.test(name.replace(/[^a-z]/gi,""))&&name!=="tokens")return mask();
    if(typeof v==="number")return v;
    if(typeof v==="bigint")return String(v);
    if(typeof v==="string"){

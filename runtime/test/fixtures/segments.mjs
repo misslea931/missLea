@@ -17,9 +17,47 @@ export class SegmentFixture extends Fixture{
      incoming:job.messages.map(event=>event.inputId),triggerIds:job.segment.triggerEventIds};
    state.push(row);
    if(!await io.beginSegment())throw Error("opt_in");
+   const mode=await this.ctx.storage.get("fixture-mode");
+   if(mode==="communication"){
+     const id=71;
+     if(job.sequence===2){
+       const action={action:"reply",event_id:"telegram:"+id,text:"One more detail."};
+       if(!await io.beginDecision(1,"gemini",[action],row.incoming,[],{again:false})||
+          !await io.beginAction("2:1:0"))throw Error("new_wake_admission");
+       const result=await io.send(action.text,id,42,"2:1:0");
+       if(!result.ok||!await io.finishAction("2:1:0",JSON.stringify({
+         action:"reply",state:"confirmed",result
+       })))throw Error("new_wake_delivery");
+       return {code:"acted",lifecycle:true};
+     }
+     const text=job.segment.index===1?"I will prepare it.":"The result is ready.";
+     const action={action:"reply",event_id:"telegram:"+id,text};
+     const round=job.segment.index;
+     if(round===3){
+       if(await io.beginAction("1:2:0"))throw Error("replayed_uncertain_action");
+       if((await io.send(text,id,42,"1:2:0")).error!=="delivery_already_claimed")throw Error("unfenced_recovery");
+     }
+     if(!await io.beginDecision(round,"gemini",[action],row.incoming,[],{again:round<3})||
+        !await io.beginAction("1:"+round+":0"))throw Error("communication_admission");
+     if(round===2&&(await io.send(text,id,43,"1:2:0")).error!=="reply_chat_mismatch")throw Error("reply_authority");
+     const result=await io.send(text,id,42,"1:"+round+":0");
+     if((await io.send(text,id,42,"1:"+round+":0")).error!=="delivery_already_claimed")throw Error("duplicate_dispatch");
+     row.delivery=result.uncertain?"uncertain":result.ok?"confirmed":"failed";
+     await this.ctx.storage.put("fixture-segments",state);
+     if(round===2){
+       await io.runtime({op:"set",retryMs:1000});
+       await this.ctx.storage.sync();
+       this.ctx.abort("fixture-lost-ack");
+     }
+     if(!await io.finishAction("1:"+round+":0",JSON.stringify({action:"reply",state:row.delivery,result})))throw Error("delivery_receipt");
+     if(round===1){
+       if((await io.settleEvent({op:"resolve",id:"telegram:"+id})).status!=="resolved")throw Error("work_resolution");
+       return {continuation:true,continuationReason:"external_budget"};
+     }
+     return {code:"acted",lifecycle:true};
+   }
    if(job.sequence===1&&job.segment.index===1){
      const [message]=job.messages;
-     const mode=await this.ctx.storage.get("fixture-mode");
      if(mode==="rejected_reply"){
        const actions=[{action:"reply",event_id:message.inputId,text:"fixture reply"}];
        const visible=job.messages.map(event=>event.inputId);

@@ -10,7 +10,7 @@ import {setupLifecycle,claimInputs,recoverInterrupted,recoverSegment,finishLifec
  persistDecision,startAction,completeAction,settleInput,lastWork,inspectWork,recoverAuditedInputs,retireLifecycle,
  sealIntents,readSealedIntent,openIntent,readInput,readWaitingTelegram,sealCheckpoint,persistCheckpoint,resumeExecution,
  sealWorkingNote,readWorkingNote,unseenWakeInputs,previousProgress,sealResult,openResult,readSealedResult,pageWork,
- openIntentJson,expandWork} from "./lifecycle.mjs";
+ openIntentJson,expandWork,claimDelivery} from "./lifecycle.mjs";
 import {claimWakeRouteRetries,discardDequeuedWakeRoutes,expectedWakeAlarm,finishWakeRouteRetry,finishWakeSchedule,
  isDirectTelegramMessage,pruneWakeIngress,queueWakeRouteRetry,resolveWakeRoute,routeAcceptedWake,saveWakeIngress,scheduleWake,
  setupWakeIngress,takeWakeTrigger,wakeIngress,wakeRouteRetryAt} from "./wake-policy.mjs";
@@ -290,14 +290,19 @@ class Channel extends RpcTarget{
    delete r.usage;
    return r;
  }
- async send(text,eventId,chatId){
+ async send(text,eventId,chatId,actionId){
    if(typeof text!=="string"||!text)return {ok:false};
-   const claim=eventId==null?null:await this.#host.claimReply(this.#sequence,eventId,chatId,this.#token);
-   if(eventId!=null&&!claim?.ok)return {ok:false,error:claim?.error??"reply_not_current"};
+   const claim=actionId!=null?await this.#host.claimCommunication(this.#sequence,actionId,eventId,chatId,this.#token):
+     eventId==null?null:await this.#host.claimReply(this.#sequence,eventId,chatId,this.#token);
+   if((actionId!=null||eventId!=null)&&!claim?.ok)return {ok:false,error:claim?.error??"reply_not_current"};
    const env=this.#host.env,target=claim?.chatId??chatId??env.TELEGRAM_OWNER_ID;
    const receipts=[];
    const done=async(value)=>{
-     if(claim)await this.#host.settleReply(this.#sequence,eventId,receipts.length>0?"confirmed":value.uncertain?"uncertain":"failed",this.#token);
+     if(eventId!=null&&claim){
+       const status=receipts.length>0?"confirmed":value.uncertain?"uncertain":"failed";
+       if(actionId==null)await this.#host.settleReply(this.#sequence,eventId,status,this.#token);
+       else await this.#host.recordReplyStatus(this.#sequence,eventId,target,status,this.#token);
+     }
      return {...value,sent:receipts.length,receipts};
    };
    for(const part of chunks(text)){
@@ -305,7 +310,7 @@ class Channel extends RpcTarget{
      try{
        const r=await telegram(env,"sendMessage",{chat_id:target,text:part,link_preview_options:{is_disabled:true}});
        const messageId=r.result?.message_id;
-       this.#note("send_part",{part:receipts.length+1,ok:r.ok,status:r.status,messageId,eventId});
+       this.#note("send_part",{actionId,part:receipts.length+1,ok:r.ok,status:r.status,messageId,eventId});
        if(!r.ok)return done({ok:false,status:r.status,uncertain:r.status>=500||r.error==="redacted"});
        if(!Number.isSafeInteger(messageId))return done({ok:false,uncertain:true});
        const receipt={messageId,chars:part.length,status:"confirmed"};
@@ -450,6 +455,32 @@ export class FirstDemo extends DurableObject {
      this.sql.exec("UPDATE wake_replies SET status='dispatching' WHERE update_id=?",eventId);
      return {ok:true,chatId:claim.chat_id};
    });
+ }
+ async claimCommunication(sequence,id,eventId,chatId,token){
+   if(!await this.channelActive(sequence,token))return {error:"expired"};
+   return this.ctx.storage.transactionSync(()=>{
+     let peer=chatId;
+     if(eventId!=null){
+       if(!Number.isSafeInteger(eventId))return {error:"reply_event_required"};
+       const row=this.sql.exec(`SELECT role,payload,chat_id FROM dialog LEFT JOIN updates USING(update_id)
+         LEFT JOIN wake_replies ON wake_replies.update_id=dialog.update_id
+         WHERE dialog.update_id=? AND role IN ('owner','telegram')`,eventId).toArray()[0];
+       if(!row)return {error:"reply_event_required"};
+       const update=JSON.parse(row.payload??"null");
+       const message=update?.message??update?.business_message??update?.callback_query?.message;
+       peer=message?.chat?.id??row.chat_id;
+       if(!Number.isSafeInteger(peer))return {error:"reply_event_unavailable"};
+       if(chatId!=null&&String(chatId)!==String(peer))return {error:"reply_chat_mismatch"};
+     }
+     if(!claimDelivery(this.sql,sequence,id,eventId==null?"send":"reply"))return {error:"delivery_already_claimed"};
+     return {ok:true,chatId:peer};
+   });
+ }
+ async recordReplyStatus(sequence,eventId,chatId,status,token){
+   if(status==="failed"||!await this.channelActive(sequence,token))return;
+   this.sql.exec(`INSERT INTO wake_replies VALUES(?,?,?,?)
+     ON CONFLICT(update_id) DO UPDATE SET status=CASE WHEN wake_replies.status='confirmed' THEN 'confirmed' ELSE excluded.status END`,
+     eventId,sequence,chatId,status);
  }
  async settleReply(sequence,eventId,status,token){
    if(!await this.channelActive(sequence,token))return false;
