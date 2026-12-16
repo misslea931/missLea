@@ -1,13 +1,15 @@
+import * as z from "zod/mini";
 import {memoryFields,validMemoryAction} from "./living-memory.mjs";
 import {validJournalAction} from "./journal.mjs";
+import {isContinuityRead} from "./progress.mjs";
 
 // Decision boundary. Validate the entire batch before performing any effects.
 export const fields={
- none:"",pause:"",listen:"",sleep:"minutes",history:"before limit",observe:"",inventory:"",event:"op id afterMs offset",work:"op id before offset",journal:"op id before title text revision",
- reply:"text chat_id event_id",send:"text chat_id",...memoryFields,sql:"sql args",experience:"id before limit wake kind",
+ none:"",pause:"",listen:"",sleep:"minutes",history:"before limit",observe:"",inventory:"",event:"op id afterMs offset",work:"op id before offset",journal:"op id before title text revision fresh",
+ reply:"text chat_id event_id",send:"text chat_id",...memoryFields,memory:memoryFields.memory+" fresh",sql:"sql args",experience:"id before limit wake kind",
  telegram:"method body files",fetch:"url method body headers",patch:"find replacement",
  runtime:"op fallbackMs retryMs mailMs",help:"op id text url session",
- github:"path api method body accept format select asUser renew upload contentType text base64",worker:"op name path method body format select text base64 source version public modules bindings flags date migrations query contentType upload",
+ github:"path api method body accept format select asUser renew upload contentType text base64 fresh",worker:"op name path method body format select text base64 source version public modules bindings flags date migrations query contentType upload",
  config:"op id value",session:"op",backup:"op id keys archive fileId",
  browser:"op id tab url keepAlive selector text handle totp key",
  gmail:"op path method body to subject text threadId files mimeFile message attachment part file format origin kind index handle cursor since",
@@ -18,6 +20,8 @@ export const fields={
  model:"provider model input profile system context origin path method headers handle header prefix format select contentType"
 };
 const operations={
+ event:"read resolve defer",work:"list read close",journal:"list read create edit delete",
+ memory:"search read inspect remember revise redact pin unpin link unlink policy quota export",
  runtime:"status set",help:"request list status cancel",config:"list get set delete",session:"open verify rotate revoke",
  worker:"account list source active versions compatible deploy restore remove visibility api",
  browser:"list open go read tabs newTab click fill press save restore handoff status close forgetProfile githubIdentity",
@@ -30,30 +34,78 @@ export const object=x=>x!==null&&typeof x==="object"&&!Array.isArray(x);
 export const text=x=>typeof x==="string"&&x.trim().length>0;
 export const int=Number.isSafeInteger;
 const delay=x=>int(x)&&x>=0&&Number.isFinite(new Date(Date.now()+x).getTime());
-const only=(x,keys)=>Object.keys(x).every(k=>keys.includes(k));
 const githubPath=path=>text(path)&&path.startsWith("/")&&!/[\\#\r\n]/.test(path);
+
+const str=z.string(),bool=z.boolean(),number=z.number(),integer=z.int(),json=z.unknown();
+const strings=z.array(str),list=z.array(json),record=z.looseObject({});
+const identifier=z.union([integer,str]);
+const optionalTime=z.nullable(integer);
+const allowed=(...values)=>z.enum(values);
+const sourceIdPattern=/^(telegram:[0-9]+|external:[^\s]{1,200})$/;
+const workIdPattern=/^[0-9]+:[0-9]+:[0-9]+$/;
+const globals=Object.fromEntries([
+ [bool,"api asUser renew replace form totp public upload fresh dreaming"],
+ [integer,"afterMs offset revision before limit wake keepAlive tab index since afterTombstone afterEventTombstone"],
+ [number,"minutes strength confidence significance accessibility stability weight halfDays halfEvents"],
+ [optionalTime,"fallbackMs retryMs mailMs observedAt validFrom validUntil"],
+ [strings,"keys sourceIds"],[list,"args files modules bindings flags"],[record,"headers"]
+].flatMap(([schema,names])=>names.split(" ").map(name=>[name,schema])));
+const anyTypes=new Set("body data value input capture fields migrations select query message attachment part base64 cursor account".split(" "));
+const types={
+ event:{id:z.string().check(z.regex(sourceIdPattern))},work:{id:z.string().check(z.regex(workIdPattern))},
+ journal:{before:str,id:z.string().check(z.regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/))},
+ reply:{chat_id:identifier,event_id:identifier},send:{chat_id:identifier},
+ memory:{query:str,scope:allowed("minimal","ordinary","deep"),type:allowed("related","supports","contradicts","derived_from")},
+ telegram:{body:record}, github:{path:z.string().check(z.regex(/^\/[^\\#\r\n]*$/))},
+ model:{provider:allowed("cloudflare","gemini")}
+};
+const mandatory={
+ sleep:"minutes",event:"op id",work:"op",journal:"op",reply:"text",send:"text",remember:"text",revise:"id revision",memory:"op",
+ sql:"sql",telegram:"method",fetch:"url",patch:"find replacement",runtime:"op",help:"op",github:"path",worker:"op",
+ config:"op",session:"op",backup:"op",browser:"op",storage:"op service",secret:"op",infisical:"op",cloudflare:"path",ackuna:"op"
+};
+function fieldType(tool,key){
+ if(key==="op"&&operations[tool])return allowed(...operations[tool].split(" "));
+ return types[tool]?.[key]??globals[key]??(anyTypes.has(key)?json:str);
+}
+const argumentFields=Object.fromEntries(Object.entries(fields).map(([tool,keys])=>[tool,
+ Object.fromEntries(keys.split(" ").filter(Boolean).map(key=>{
+   const type=fieldType(tool,key);
+   return [key,mandatory[tool]?.split(" ").includes(key)?type:z.optional(type)];
+ }))]));
+export const argumentSchemas=Object.fromEntries(Object.entries(argumentFields).map(([tool,shape])=>[tool,z.strictObject(shape)]));
+export const workingNoteSchema=z.string().check(z.maxLength(600),z.refine(value=>value===""||text(value)));
+const repairAliases=new Set("repo repository eventId chatId source_id".split(" "));
+const issue=(path,code)=>({path,code});
+const at=(path,key)=>path?path+"."+key:key;
+function typeIssue(error,path,args){
+ const problem=error.issues[0];
+ if(problem.code==="unrecognized_keys"){
+   const key=problem.keys.find(k=>repairAliases.has(k));
+   return issue(key?at(path,key):path,"unknown_field");
+ }
+ const key=problem.path[0];
+ return issue(key?at(path,key):path,key&&!Object.hasOwn(args,key)?"required":problem.code==="invalid_value"?"invalid_value":"invalid_type");
+}
+
 function valid(d){
- if(!object(d)||!text(d.action)||!Object.hasOwn(fields,d.action))return false;
  const a=d.action;
- if(!only(d,["action",...fields[a].split(" ").filter(Boolean)]))return false;
  if(Object.hasOwn(operations,a)&&!(a==="gmail"&&d.op===undefined&&text(d.path))&&
     !operations[a].split(" ").includes(d.op))return false;
- for(const k of ["api","asUser","renew","replace","form","totp","public","upload"])if(k in d&&typeof d[k]!=="boolean")return false;
  for(const k of ["method","path","id","name","url","handle","profile","origin"])if(k in d&&!text(d[k]))return false;
- if("headers" in d&&!object(d.headers)||"files" in d&&!Array.isArray(d.files))return false;
  if(["github","cloudflare","storage","worker","api"].includes(a)&&
     ["body","text","base64","data"].filter(k=>k in d).length>1)return false;
  switch(a){
- case "journal":return validJournalAction(d);
- case "event":return text(d.id)&&/^(telegram:[0-9]+|external:[^\s]{1,200})$/.test(d.id)&&(
+ case "journal":{const {fresh,...args}=d;return validJournalAction(args);}
+ case "event":return text(d.id)&&sourceIdPattern.test(d.id)&&(
    d.op==="read"&&!("afterMs" in d)&&(!("offset" in d)||int(d.offset)&&d.offset>=0)||
    !("offset" in d)&&(d.op==="resolve"&&!("afterMs" in d)||d.op==="defer"&&(!("afterMs" in d)||delay(d.afterMs))));
  case "work":return d.op==="list"&&!("id" in d)&&!("offset" in d)&&(!("before" in d)||int(d.before)&&d.before>0)||
-   ["read","close"].includes(d.op)&&text(d.id)&&/^[0-9]+:[0-9]+:[0-9]+$/.test(d.id)&&!("before" in d)&&
+   ["read","close"].includes(d.op)&&text(d.id)&&workIdPattern.test(d.id)&&!("before" in d)&&
    (!("offset" in d)||d.op==="read"&&int(d.offset)&&d.offset>=0);
  case "reply":case "send":return text(d.text)&&(!("chat_id" in d)||int(d.chat_id)&&d.chat_id!==0||text(d.chat_id))&&
    (!("event_id" in d)||int(d.event_id)||text(d.event_id));
- case "remember":case "revise":case "memory":return validMemoryAction(d);
+ case "remember":case "revise":case "memory":{const {fresh,...args}=d;return validMemoryAction(args);}
  case "history":return ["limit","before"].every(k=>!(k in d)||int(d[k]));
  case "experience":return ["limit","before","wake"].every(k=>!(k in d)||int(d[k])&&d[k]>0)&&
    (!("kind" in d)||text(d.kind));
@@ -97,6 +149,27 @@ function valid(d){
  default:return true;
  }
 }
+function actionIssue(d,path,toolPath){
+ if(!object(d))return issue(path,"invalid_action_shape");
+ const {action,...args}=d;
+ if(typeof action!=="string"||!Object.hasOwn(argumentSchemas,action))return issue(toolPath,"unknown_tool");
+ if(action==="github"&&!githubPath(args.path))return issue(at(path,"path"),"github_rest_path");
+ if(action==="event"&&typeof args.id!=="undefined"&&!(typeof args.id==="string"&&sourceIdPattern.test(args.id)))
+   return issue(at(path,"id"),"use_input_id");
+ const checked=argumentSchemas[action].safeParse(args);
+ if(!checked.success)return typeIssue(checked.error,path,args);
+ if(Object.hasOwn(args,"fresh")&&!isContinuityRead(d))return issue(at(path,"fresh"),"fresh_requires_read");
+ if(valid(d))return null;
+ if(action==="event"){
+   const key=Object.hasOwn(args,"offset")?"offset":Object.hasOwn(args,"afterMs")?"afterMs":"op";
+   return issue(at(path,key),"event_arguments");
+ }
+ if(action==="work"){
+   const key=Object.hasOwn(args,"offset")?"offset":Object.hasOwn(args,"before")?"before":"id";
+   return issue(at(path,key),"work_arguments");
+ }
+ return issue(path,"tool_arguments");
+}
 // JSON.parse alone discards earlier keys. Scan valid JSON tokens before dispatch.
 function duplicates(raw){
  const stack=[];
@@ -119,13 +192,16 @@ export function readJson(raw){
  }
  return {parsed:raw};
 }
-export function decode(raw){
+export function decode(raw,{wire=false}={}){
  const {parsed,reason}=readJson(raw);
  if(reason)return {reason};
  if(!object(parsed))return {reason:"shape"};
- const {again,afterMs:requestedDelay,...command}=parsed;
+ const {again,afterMs:requestedDelay,workingNote,...command}=parsed;
  const afterMs=requestedDelay??undefined;
- if("again" in parsed&&typeof again!=="boolean"||afterMs!==undefined&&!delay(afterMs))return {reason:"control"};
+ if("again" in parsed&&typeof again!=="boolean")return {reason:"control",issue:issue("again","invalid_type")};
+ if(afterMs!==undefined&&!delay(afterMs))return {reason:"control",issue:issue("afterMs","invalid_delay")};
+ if("workingNote" in parsed&&!workingNoteSchema.safeParse(workingNote).success)
+   return {reason:"control",issue:issue("workingNote","invalid_working_note")};
  const keys=Object.keys(command);
  let actions=[],dispatch="empty";
  if("actions" in command){
@@ -138,8 +214,12 @@ export function decode(raw){
    if(keys.length!==1||!["reply","send","remember"].includes(key)||!text(command[key]))return {reason:"unrecognized"};
    actions=[{action:key,text:command[key]}];dispatch="shorthand";
  }
- if(!actions.every(valid))return {reason:actions.some(d=>d?.action==="github"&&!githubPath(d.path))?"github_rest_path":"invalid_action"};
+ for(const [index,entry] of actions.entries()){
+   const entryPath=dispatch==="array"?`actions[${index}]`:"";
+   const problem=actionIssue(entry,wire?at(entryPath,"arguments"):entryPath,at(entryPath,wire?"tool":"action"));
+   if(problem)return {reason:problem.code==="github_rest_path"?"github_rest_path":"invalid_action",issue:problem};
+ }
  const control=actions.filter(d=>["pause","listen","sleep"].includes(d.action));
  if(control.length+(afterMs!==undefined?1:0)>1||actions.length>1&&actions.some(d=>d.action==="none"))return {reason:"conflict"};
- return {parsed,dispatch,plan:{actions,afterMs,again}};
+ return {parsed,dispatch,plan:{actions,afterMs,again,...(workingNote===undefined?{}:{workingNote})}};
 }

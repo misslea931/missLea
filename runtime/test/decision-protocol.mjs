@@ -1,0 +1,98 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {decisionModes,decisionProbe,decisionRequest,readDecision,wireInstruction} from "../src/decision-protocol.mjs";
+import {decode,fields} from "../src/tool-catalog.mjs";
+
+const mixed={actions:[
+ {tool:"history",arguments:{limit:4}},
+ {tool:"event",arguments:{op:"read",id:"telegram:123"}},
+ {tool:"memory",arguments:{op:"search",query:"paper lantern"}},
+ {tool:"github",arguments:{path:"/contents/README.md"}},
+ {tool:"journal",arguments:{op:"list"}}
+],again:true,workingNote:"Read current sources before choosing what to do next."};
+const reply=(route,plan)=>route==="gemini"?
+ {data:{candidates:[{content:{parts:[{functionCall:{name:"submit_decision",args:plan}}]}}]}}:
+ {data:{tool_calls:[{name:"submit_decision",arguments:JSON.stringify(plan)}]}};
+const schema=(route,mode,body)=>route==="gemini"?
+ mode==="native"?body.tools[0].functionDeclarations[0].parametersJsonSchema:body.generationConfig.responseJsonSchema:
+ mode==="native"?body.tools[0].function.parameters:body.response_format.json_schema.schema;
+
+test("native and Structured Outputs share ordered typed tool contracts",()=>{
+ for(const route of ["cloudflare","gemini"])for(const mode of ["native","structured"]){
+   const body=decisionRequest(route,mode,"system","situation");
+   const types=schema(route,mode,body).properties.actions.items.anyOf;
+   const supported=types.flatMap(x=>x.properties.tool.enum);
+   assert.deepEqual([...supported].sort(),Object.keys(fields).sort());
+   const event=types.find(x=>x.properties.tool.enum[0]==="event").properties.arguments;
+   assert.equal(event.properties.id.type,"string");
+   assert.deepEqual(event.properties.op.enum,["read","resolve","defer"]);
+   assert.deepEqual(event.required,["op","id"]);
+   assert.equal(event.additionalProperties,false);
+   const github=types.find(x=>x.properties.tool.enum[0]==="github").properties.arguments;
+   assert.equal(github.properties.fresh.type,"boolean");
+   assert.equal(github.properties.repo,undefined);
+   assert.ok(Buffer.byteLength(JSON.stringify(body))<6000);
+   const result=readDecision(mode,route,mode==="native"?reply(route,mixed):{raw:JSON.stringify(mixed)});
+   assert.deepEqual(result.plan.actions.map(x=>x.action),mixed.actions.map(x=>x.tool));
+   assert.equal(result.plan.workingNote,mixed.workingNote);
+   assert.equal(result.plan.again,true);
+ }
+});
+
+test("audit decision mistakes identify the precise argument and reject the whole batch",()=>{
+ const good={tool:"send",arguments:{text:"Never dispatch a sibling of an invalid action."}};
+ const examples=[
+   [{tool:"event",arguments:{op:"read",id:123}},"id","use_input_id"],
+   [{tool:"event",arguments:{op:"read",id:"123"}},"id","use_input_id"],
+   [{tool:"event",arguments:{id:"telegram:123"}},"op","required"],
+   [{tool:"github",arguments:{path:"/",repo:"source"}},"repo","unknown_field"],
+   [{tool:"github",arguments:{path:"/",repository:"source"}},"repository","unknown_field"],
+   [{tool:"github",arguments:{path:"README.md"}},"path","github_rest_path"]
+ ];
+ for(const mode of ["native","structured","json"])for(const [bad,key,code] of examples){
+   const raw={actions:[good,bad],again:true};
+   const got=readDecision(mode,"cloudflare",mode==="native"?reply("cloudflare",raw):{raw:JSON.stringify(raw)});
+   const path="actions[1].arguments."+key;
+   assert.equal(got.plan,undefined);
+   assert.deepEqual(got.issue,{path,code});
+   assert.ok(wireInstruction(mode,got).includes(path));
+ }
+ assert.equal(decode({actions:[],workingNote:" "}).issue.path,"workingNote");
+ assert.equal(decode({actions:[],workingNote:"x".repeat(601)}).issue.path,"workingNote");
+ assert.equal(decode({actions:[],workingNote:"I might revisit this."}).plan.workingNote,"I might revisit this.");
+ assert.equal(decode({actions:[],workingNote:""}).plan.workingNote,"");
+ assert.equal(readDecision("native","gemini",reply("gemini",{actions:[],workingNote:"\n"})).issue.code,"invalid_working_note");
+ assert.equal(readDecision("native","gemini",reply("gemini",{actions:[],workingNote:""})).plan.workingNote,"");
+});
+
+test("read refresh stays in scope and a proven working format leads the next decision",()=>{
+ for(const action of [
+   {action:"github",path:"/contents/README.md",fresh:true},
+   {action:"memory",op:"search",fresh:true},
+   {action:"journal",op:"list",fresh:true}
+ ])assert.equal(decode(action).plan.actions[0].fresh,true);
+ assert.equal(decode({action:"github",path:"/contents/README.md",method:"PUT",fresh:true}).issue.code,"fresh_requires_read");
+ assert.equal(decode({action:"journal",op:"create",id:"private-draft",title:"Draft",text:"A draft",fresh:true}).issue.code,"fresh_requires_read");
+ assert.deepEqual(decisionModes("cloudflare",{},undefined,"json"),["json","native","structured"]);
+ assert.deepEqual(decisionModes("gemini",{}, {structured:true},"native"),["native","structured","json"]);
+ assert.deepEqual(decisionModes("gemini",{}, {native:false},"native"),["structured","json"]);
+ assert.deepEqual(decisionModes("cloudflare",{decisionMode:"structured"},undefined,"json"),["structured","json"]);
+});
+
+test("capability probe validates actionable order and retries an unsupported schema projection",async()=>{
+ for(const route of ["cloudflare","gemini"]){
+   const calls=[];
+   const checked=await decisionProbe(route,async(_route,body)=>{
+     const mode=body.tools?"native":"structured";
+     const projected=schema(route,mode,body).properties.actions.items;
+     calls.push([mode,!!projected.anyOf]);
+     if(calls.length===1)return {status:422};
+     return mode==="native"?reply(route,mixed):{raw:JSON.stringify(mixed)};
+   });
+   assert.deepEqual(calls,[["native",true],["native",false],["structured",true]]);
+   assert.equal(checked.native,true);
+   assert.equal(checked.nativeProfile,"compact");
+   assert.equal(checked.structured,true);
+   assert.equal(checked.structuredProfile,"typed");
+ }
+});

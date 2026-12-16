@@ -11,7 +11,7 @@ const sum=a=>a.length?a.reduce((s,n)=>s+n,0):null;
 const value=n=>n==null?"—":typeof n==="number"?n.toLocaleString("en-US"):n;
 const triggerLabel=w=>({scheduled:"Scheduled",telegram_reactive:"Telegram reaction",external_reactive:"Service reaction",
  agent_schedule:"Agent timer",retry:"Recovery alarm",recovery:"Decision recovery",operator:"Operator",
- backlog:"Input backlog"})[w.trigger]??(w.reactive?"With input":"Scheduled");
+ backlog:"Input backlog",continuation:"Execution continuation"})[w.trigger]??(w.reactive?"With input":"Scheduled");
 const outcomeLabel=w=>({no_action:"No action",acted:"Acted",unrecognized:"Decision rejected",decision_error:"Decision error",
  execution_error:"Execution error",partial_failure:"Partial failure",listening:"Listening",self_scheduled:"Rescheduled",
  agent_pause:"Agent paused",routes_unavailable:"Model routes unavailable",wake_failed:"Wake failed"})[w.outcome]??"—";
@@ -90,17 +90,17 @@ function render(){
  const successful=k=>routes.filter(r=>r.route===k).length;
  const models=[["Gemma 4 · Cloudflare","gemma"],["Gemini 3.5 Flash-Lite · Google","gemini"],["Other · Cloudflare","otherCF"],["Other · Google","otherGoogle"]].map(([n,k])=>[n,sum(t.map(r=>r.calls[k]))]);
  models.push(["Custom route",total("customCalls")]);
- const tools="telegram model send reply history remember revise sql fetch patch github worker session inventory secret storage config api pause sleep observe".split(" ").map(k=>[k,total(k)]).filter(x=>x[1]);
+ const tools="telegram model send reply history remember revise memory experience sql fetch patch github worker session inventory secret storage config api pause sleep observe journal".split(" ").map(k=>[k,total(k)]).filter(x=>x[1]);
  const usage=sum(t.map(r=>r.reported+(r.actions?.customUsage||0)));
  const breakdown=t.map(r=>{
    const n=Object.values(r.calls).reduce((a,b)=>a+b,0)+(r.actions?.customCalls||0);
    const usage=r.reported+(r.actions?.customUsage||0);
    const used=r.actions?tools.filter(([k])=>r.actions[k]).map(([k])=>k+" × "+r.actions[k]).join(", ")||"None":"—";
-   return '<tr><td>'+r.wake+'</td><td>'+triggerLabel(r)+'</td><td>'+outcomeLabel(r)+'</td><td>'+n+'</td><td>'+(usage?value(r.tokens+(r.actions?.customTokens||0)):"—")+'</td><td>'+used+'</td></tr>';
+   return '<tr><td>'+r.wake+'</td><td>'+triggerLabel(r)+'</td><td>'+outcomeLabel(r)+'</td><td>'+value(r.segments)+'</td><td>'+n+'</td><td>'+(usage?value(r.tokens+(r.actions?.customTokens||0)):"—")+'</td><td>'+used+'</td></tr>';
  }).reverse().join("");
  const changes=k=>m?m.days.reduce((n,r)=>n+r[k],0):null;
  const timed=t.filter(r=>r.ms!=null);
- const rest=w.flatMap((r,i)=>i&&r.wake===w[i-1].wake+1&&w[i-1].ms!=null?[r.at-w[i-1].at-w[i-1].ms]:[]);
+ const rest=w.flatMap((r,i)=>i&&r.wake===w[i-1].wake+1&&w[i-1].ms!=null?[r.at-w[i-1].at-(w[i-1].wallMs??w[i-1].ms)]:[]);
  const mean=arr=>arr.length?span(Math.round(sum(arr)/arr.length)):"—";
  const status=d.active?"Awake":d.mode==="listening"?"Waiting for event":d.mode==="active"?(d.next>d.asOf?"At rest":"Wake due"):"Paused";
  const stale=failed||(d.next!=null&&Date.now()>d.next);
@@ -119,10 +119,14 @@ function render(){
  ["Routing errors",d.wakeRouting.errors],["Policy rechecks",d.wakeRouting.rechecks],
  ["Recheck errors",d.wakeRouting.recheckErrors],["Accepted while paused",d.wakeRouting.suppressed]])}</details>`:""}
  ${d.lifecycle?`<details><summary>Execution continuity</summary>${lines([["Unsettled inputs",d.lifecycle.pending],
- ["Inputs deferred",d.lifecycle.deferred],["Unresolved action outcomes",d.lifecycle.uncertain]])}</details>`:""}
+ ["Inputs deferred",d.lifecycle.deferred],["Unresolved action outcomes",d.lifecycle.uncertain],
+ ["Execution segments",sum(t.map(r=>r.segments).filter(Number.isSafeInteger))],
+ ["Interrupted segments",sum(t.map(r=>r.interruptions).filter(Number.isSafeInteger))],
+ ["Continuation yields",sum(t.map(r=>r.yields).filter(Number.isSafeInteger))],
+ ["Resource yields",sum(t.map(r=>r.budgetYields).filter(Number.isSafeInteger))]])}</details>`:""}
  <details><summary>Observation log · ${w.length} of ${d.total} wakes timed${w.length<d.total?" · hatched areas mark gaps":""}</summary>
  ${lines([["First wake · UTC",when(d.started)+" "+new Date(d.started).getUTCFullYear()],["Average interval at rest",mean(rest)],["At reading · host / alarm / memory","Online / "+(d.clock==null?"Unknown":d.clock?"Matched":"Mismatch")+" / "+(m?"Online":"Unavailable")],["Memory checks passed at wake",t.length?t.filter(r=>r.stored!=null).length+" / "+t.length:null]])}
- <div class="scroll"><table><thead><tr><th>Wake</th><th>Start · UTC</th><th>Active</th><th>Rest after</th><th>Memories</th></tr></thead><tbody>${w.map((r,i)=>'<tr><td>'+r.wake+'</td><td>'+when(r.at)+'</td><td>'+span(r.ms)+'</td><td>'+span(r.ms!=null&&w[i+1]?.wake===r.wake+1?w[i+1].at-r.at-r.ms:null)+'</td><td>'+value(r.stored)+'</td></tr>').reverse().join("")}</tbody></table></div></details></section>
+ <div class="scroll"><table><thead><tr><th>Wake</th><th>Start · UTC</th><th>Active</th><th>Rest after</th><th>Memories</th></tr></thead><tbody>${w.map((r,i)=>'<tr><td>'+r.wake+'</td><td>'+when(r.at)+'</td><td>'+span(r.ms)+'</td><td>'+span(r.ms!=null&&w[i+1]?.wake===r.wake+1?w[i+1].at-r.at-(r.wallMs??r.ms):null)+'</td><td>'+value(r.stored)+'</td></tr>').reverse().join("")}</tbody></table></div></details></section>
  <div class="columns"><section>${label("02","Cognitive Activity")}
  <p>Decision routes · ${routes.length} known wakes</p>
  ${bars([["Cloudflare",successful("cloudflare")],["Google",successful("gemini")],["Custom",successful("custom")]])}
@@ -131,11 +135,16 @@ function render(){
  ${a.some(r=>r.actions.nativeDecisions!=null)?lines([["Native decisions",total("nativeDecisions")],
  ["Structured decisions",total("structuredDecisions")],["Compatible JSON decisions",total("jsonDecisions")],
  ["Format rejections / recovered",total("formatRejected")+" / "+total("formatRecovered")]]):""}
- ${bars(tools)}<p>Token usage returned for ${usage??0} calls. Custom names stay private.</p>${t.length?'<div class="scroll"><table><thead><tr><th>Wake</th><th>Trigger</th><th>Outcome</th><th>Calls</th><th>Tokens</th><th>Tools</th></tr></thead><tbody>'+breakdown+'</tbody></table></div>':""}</details></section>
+ ${lines([["Reused reads",total("reusedReads")],["Repeated results",total("repeatedReads")],
+ ["Unavailable reads",total("unavailableReads")],["Estimated outbound units",total("externalUnits")]])}
+ ${bars(tools)}<p>Token usage returned for ${usage??0} calls. Custom names stay private.</p>${t.length?'<div class="scroll"><table><thead><tr><th>Wake</th><th>Trigger</th><th>Outcome</th><th>Segments</th><th>Calls</th><th>Tokens</th><th>Tools</th></tr></thead><tbody>'+breakdown+'</tbody></table></div>':""}</details></section>
  <section>${label("03","Living Memory")}<div class="large">${value(m?.n)} <i>memories</i></div>
  ${lines([["Added / revised / forgotten",m?[1,2,3].map(changes).join(" / "):null],["Oldest memory",m?.oldest?span(d.asOf-m.oldest):null],["Recall events",total("recalls")],["Self-model edits",changes(4)],
  ["Dream batches / recollections",m?.dreaming?[m.dreaming.batches,m.dreaming.retained].map(value).join(" / "):null],
  ["Latest consolidation · UTC",m?.dreaming?.last?stamp(m.dreaming.last):null]])}
+ ${m?.dreaming?.cycles!=null?`<details><summary>Dreaming cycles</summary>${lines([["Recorded cycles",m.dreaming.cycles],
+ ["Interrupted cycles",m.dreaming.interruptions],["Model calls / reported tokens",value(m.dreaming.calls)+" / "+value(m.dreaming.tokens)],
+ ["Latest cycle · UTC",m.dreaming.lastCycle?stamp(m.dreaming.lastCycle):null]])}</details>`:""}
  ${m?.experience?`<details><summary>Stream of Experience</summary>${lines([["Recorded / material",value(m.experience.recorded)+" / "+value(m.experience.material)],["Compacted / expired",value(m.experience.compacted)+" / "+value(m.experience.expired)],["Dropped / capture errors",value(m.experience.dropped)+" / "+value(m.experience.errors)],["Storage pressure",m.storage?.pressure?"Elevated":"Normal"]])}</details>`:""}
  <details><summary>Memory history</summary><p>Self-model counts changes to beliefs, goals and values. Recall counts calls with selected recollections and explicit reads.</p>${m?.days.map(([dt,...counts])=>lines([[stamp(dt)+" · added / revised / forgotten / self",counts.join(" / ")]] )).join("")||"No dated changes recorded."}</details></section>
  <section>${label("04","Evolution")}

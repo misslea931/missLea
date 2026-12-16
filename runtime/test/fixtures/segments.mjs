@@ -1,0 +1,74 @@
+import worker,{Fixture} from "./free.mjs";
+import {evaluateWakePolicy} from "../../src/wake-policy.mjs";
+
+const original="private fixture working note";
+
+export class SegmentFixture extends Fixture{
+ constructor(ctx,env){
+   super(ctx,{...env,AGENT:{onEvent:async event=>evaluateWakePolicy(event,null),
+     wake:(job,io)=>this.runFixture(job,io)}});
+ }
+ async armFixture(mode){await this.ctx.storage.put("fixture-mode",mode);}
+ async fixtureState(){return this.ctx.storage.get("fixture-segments");}
+ releaseFixture(){this.releaseFirst?.();}
+ async runFixture(job,io){
+   const state=(await this.fixtureState())??[];
+   const row={sequence:job.sequence,index:job.segment.index,physical:job.segment.trigger,
+     incoming:job.messages.map(event=>event.inputId),triggerIds:job.segment.triggerEventIds};
+   state.push(row);
+   if(!await io.beginSegment())throw Error("opt_in");
+   if(job.sequence===1&&job.segment.index===1){
+     const [message]=job.messages;
+     const actions=[{action:"history",limit:1},{action:"send",text:"never replay this"},{action:"remember",text:"next exact action"}];
+     if(!await io.beginDecision(1,"cloudflare",actions,[message.inputId],[message.inputId],
+       {again:false,workingNote:original}))throw Error("accepted");
+     if(!await io.beginAction("1:1:0")||!await io.finishAction("1:1:0",JSON.stringify({
+       action:"history",state:"confirmed",result:{ok:true}
+     })))throw Error("first");
+     const progress={counter:1,outcomes:[["a".repeat(64),"b".repeat(64)]]};
+     if(!await io.checkpoint(JSON.stringify({completedIteration:0,progress,workingNote:original})))throw Error("checkpoint");
+     const mode=await this.ctx.storage.get("fixture-mode");
+     if(mode==="watchdog"||mode==="abort"){
+       if(!await io.beginAction("1:1:1"))throw Error("in_flight");
+       await io.runtime({op:"set",retryMs:mode==="abort"?1000:450});
+     }
+     await this.ctx.storage.put("fixture-segments",state);
+     await new Promise(resolve=>{this.releaseFirst=resolve;});
+     if(mode==="abort"){
+       await this.ctx.storage.sync();
+       this.ctx.abort("fixture-abort");
+     }
+     if(mode==="watchdog"){
+       const stale=await io.finishAction("1:1:1",JSON.stringify({action:"send",state:"confirmed"}));
+       await this.ctx.storage.put("fixture-stale",stale);
+       return {code:"acted"};
+     }
+     return {continuation:true,continuationReason:"external_budget",segmentUsage:{external:12}};
+   }
+   if(job.sequence===1){
+     const plan=job.resume.pendingPlan;
+     row.progress=job.resume.progress.counter;
+     row.hasNote=job.workingNote===original;
+     row.states=plan.dispatched.map(action=>action.state);
+     row.steps=plan.steps.map(step=>step.index);
+     for(const {index,action} of plan.steps){
+       if(!await io.beginAction("1:1:"+index)||!await io.finishAction("1:1:"+index,JSON.stringify({
+         action:action.action,state:"confirmed",result:{ok:true}
+       })))throw Error("resume");
+     }
+   }else{
+     row.hasNote=job.workingNote===original;
+     row.priorFingerprints=job.previousProgress?.outcomes?.length;
+     row.hasPrivateCheckpointField=Object.hasOwn(job.previousProgress??{},"counter");
+     const visible=job.messages.map(message=>message.inputId);
+     if(!await io.beginDecision(1,"cloudflare",[],visible,visible,{again:false}))throw Error("next");
+   }
+   await this.ctx.storage.put("fixture-segments",state);
+   await io.traceEvent("stop",{reason:"fixture"});
+   if(job.sequence===1)this.releaseFirst?.();
+   return {code:job.sequence===1?"acted":"no_action",lifecycle:true,quietInputIds:job.sequence===1?[]:row.incoming};
+ }
+ fixtureStale(){return this.ctx.storage.get("fixture-stale");}
+}
+
+export default worker;

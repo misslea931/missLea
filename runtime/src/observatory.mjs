@@ -10,7 +10,8 @@ export function metrics(v){
  if(!v||typeof v!=="object")return null;
  const out={};
  for(const k of [...tools,"recalls","changes","programs","connected","disconnected","resources","customCalls","customUsage","customTokens",
-   "nativeDecisions","structuredDecisions","jsonDecisions","formatRejected","formatRecovered"])out[k]=count(v[k]);
+   "nativeDecisions","structuredDecisions","jsonDecisions","formatRejected","formatRecovered",
+   "modelAttempts","actionAttempts","externalUnits","reusedReads","repeatedReads","unavailableReads"])out[k]=count(v[k]);
  return out;
 }
 // No memory text or row identifiers are copied. Track actual SQL mutations, including direct writes.
@@ -22,21 +23,23 @@ export async function setup(db){
  }
  await db.batch(statements.map(s=>db.prepare(s)));
 }
-export async function memory(db){
+export async function memory(db,dreamer){
  try{
-   const [summary,history,experience,dreaming,policy]=await db.batch([
+   const [[summary,history,experience,dreaming,policy],cycles]=await Promise.all([db.batch([
     db.prepare("SELECT count(*) n,unixepoch(min(created_at))*1000 oldest,sum(revision-1) revisions FROM living_memory"),
     db.prepare("SELECT day,added,revised,forgotten,self FROM obs_days ORDER BY day DESC LIMIT 366"),
     db.prepare("SELECT inserted,material_count,compacted,expired FROM experience_meta WHERE id=1"),
     db.prepare("SELECT batches,retained,last_commit_at FROM dreaming_checkpoint WHERE id=1"),
     db.prepare("SELECT pressure,evicted FROM living_memory_policy WHERE id=1")
-   ]);
+   ]),Promise.resolve().then(()=>dreamer?.cycleSummary()).catch(()=>null)]);
    const {n,oldest,revisions}=summary.results[0];
    const e=experience.results[0],d=dreaming.results[0],p=policy.results[0];
    return {n:count(n),oldest:count(oldest),revisions:count(revisions),
      days:history.results.map(r=>[count(r.day)*day,...["added","revised","forgotten","self"].map(k=>count(r[k]))]),
      experience:{recorded:count(e.inserted),material:count(e.material_count),compacted:count(e.compacted),expired:count(e.expired)},
-     dreaming:{batches:count(d.batches),retained:count(d.retained),last:count(d.last_commit_at)},
+     dreaming:{batches:count(d.batches),retained:count(d.retained),last:count(d.last_commit_at),
+       ...(cycles?{cycles:count(cycles.cycles),calls:count(cycles.calls),tokens:count(cycles.tokens),
+         interruptions:count(cycles.interruptions),lastCycle:count(cycles.last?.endedAt)}:{})},
      storage:{pressure:p.pressure===1,evicted:count(p.evicted)}};
  }catch{return null;}
 }
@@ -44,8 +47,11 @@ export async function memory(db){
 const first=["10:28:24","10:28:45","10:29:05","10:34:18","10:46:53"].map((t,i)=>({wake:i+1,at:Date.parse("2026-12-12T"+t+"Z")}));
 // Keep only the public projection in the outbox. Wake receipts already live in SQLite.
 function project(r){
- const {wake,at,route,ms,reactive,calls,tokens,reported,actions,initiated,stored,trigger,alarmLagMs,coalesced,code}=r;
+ const {wake,at,route,ms,reactive,calls,tokens,reported,actions,initiated,stored,trigger,alarmLagMs,coalesced,code,
+   segments,interruptions,yields,budgetYields,wallMs}=r;
  return {wake,at,route:["gemini","cloudflare","custom"].includes(route)?route:null,ms,reactive,calls,tokens,reported,actions,initiated,stored,
+   ...(Number.isSafeInteger(segments)?{segments:count(segments),interruptions:count(interruptions),yields:count(yields),
+     budgetYields:count(budgetYields),wallMs:count(wallMs)}:{}),
    ...(wakeCauses.includes(trigger)?{trigger,alarmLagMs:count(alarmLagMs),coalesced:count(coalesced)}:{}),
    ...(outcomes.includes(code)?{outcome:code}:{})};
 }
@@ -76,7 +82,7 @@ export function expand(sql,base,sequence){
  return {...base,wakes:[...wakes.values()].sort((a,b)=>a.wake-b.wake)};
 }
 export async function snapshot(host,state){
- const data=reading(host,state,await memory(host.env.MEMORY_DB),Date.now());
+ const data=reading(host,state,await memory(host.env.MEMORY_DB,host.dreamStub?.()),Date.now());
  data.clock=(await host.ctx.storage.getAlarm())===expectedWakeAlarm(host.sql,state);
  return expand(host.sql,data,state.sequence);
 }

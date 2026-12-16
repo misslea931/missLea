@@ -75,6 +75,8 @@ test("separate Workerd scheduler gates live rows, checkpoints a grounded note, a
  assert.equal(report.code,"consolidated",JSON.stringify(report));
  assert.equal(report.gates.cloudflare.passed,true);
  assert.equal(report.budget.attempts,2);
+ assert.deepEqual(report.cycleLog.recent.map(({code,calls,retained})=>({code,calls,retained})),
+   [{code:"consolidated",calls:2,retained:1}]);
  assert.equal(report.checkpoint.cursor,1);
  assert.equal(report.checkpoint.retained,1);
  assert.equal((await db.prepare("SELECT content FROM living_memory WHERE id='dream:source-one'").first()).content,
@@ -89,6 +91,10 @@ test("separate Workerd scheduler gates live rows, checkpoints a grounded note, a
  const foreground=await dream.tick();
  assert.equal(foreground.code,"foreground");
  assert.equal(foreground.budget.attempts,3);
+ assert.equal(foreground.cycleLog.total,3);
+ assert.equal(foreground.cycleLog.calls,3);
+ assert.deepEqual(foreground.cycleLog.recent.map(row=>row.code),["foreground","commit_deferred","consolidated"]);
+ assert.ok(!JSON.stringify(foreground.cycleLog).includes("plain text updates"));
  const maintenance=dreams.get(dreams.idFromName("deferred-input"));
  const maintained=await host.passes();
  await host.update({generation:3,busy:false,queued:1});

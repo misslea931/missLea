@@ -1,33 +1,84 @@
 import * as z from "zod/mini";
-import {decode,fields,readJson} from "./tool-catalog.mjs";
+import {argumentSchemas,decode,fields,readJson,workingNoteSchema} from "./tool-catalog.mjs";
 import {requestBody} from "./context-builder.mjs";
 
 const submit="submit_decision";
 const description="Submit one decision containing ordered tools. Use an empty actions array for a quiet decision.";
 const known={cloudflare:"@cf/google/gemma-4-26b-a4b-it",gemini:"gemini-3.5-flash-lite"};
-const wire=z.strictObject({
- actions:z.array(z.strictObject({tool:z.enum(Object.keys(fields)),arguments:z.looseObject({})})),
+const controls={
  again:z.optional(z.boolean()),
- afterMs:z.optional(z.nullable(z.int()))
+ afterMs:z.optional(z.nullable(z.int())),
+ workingNote:z.optional(workingNoteSchema)
+};
+const envelope=z.strictObject({
+ actions:z.array(z.strictObject({tool:z.enum(Object.keys(fields)),arguments:z.looseObject({})})),
+ ...controls
 });
-const {$schema,...schema}=z.toJSONSchema(wire,{target:"draft-2020-12"});
+const documentedTools=["event","reply","github","memory","journal","history","work"];
+const sharedKeys=new Set("op id path event_id chat_id text method limit before offset afterMs fresh revision query api".split(" "));
+const withoutMachineBounds=(name,value)=>
+ ["minimum","maximum"].includes(name)&&Math.abs(value)===Number.MAX_SAFE_INTEGER?undefined:value;
+function schemaOf(value){
+ const {$schema,...schema}=z.toJSONSchema(value,{target:"draft-2020-12"});
+ return JSON.parse(JSON.stringify(schema,withoutMachineBounds));
+}
+const schemas=Object.fromEntries(Object.entries(argumentSchemas).map(([tool,args])=>[tool,
+ schemaOf(z.strictObject({tool:z.enum([tool]),arguments:args}))]));
+function sharedArguments(tools){
+ const grouped={};
+ for(const tool of tools)for(const [key,shape] of Object.entries(schemas[tool].properties.arguments.properties)){
+   if(!sharedKeys.has(key)||!shape.type)continue;
+   const type={type:shape.type};
+   (grouped[key]??={})[shape.type]=type;
+ }
+ return Object.fromEntries(Object.entries(grouped).map(([key,types])=>{
+   const variants=Object.values(types);
+   return [key,variants.length>1?{anyOf:variants}:variants[0]];
+ }));
+}
+function approximate(tools){
+ const schema=schemaOf(z.strictObject({tool:z.enum(tools),arguments:z.looseObject({})}));
+ schema.properties.arguments.properties=sharedArguments(tools);
+ return schema;
+}
+function projection(profile){
+ const schema=schemaOf(envelope),all=Object.keys(fields);
+ schema.properties.actions.items=profile==="compact"?approximate(all):
+   {anyOf:[...documentedTools.map(tool=>schemas[tool]),approximate(all.filter(tool=>!documentedTools.includes(tool)))]};
+ return schema;
+}
+const profiles={typed:projection("typed"),compact:projection("compact")};
 
-export function decisionModes(route,candidate,verified){
+export function decisionModes(route,candidate,verified,preferredMode){
  if(candidate.decisionMode==="native")return ["native","structured","json"];
  if(candidate.decisionMode==="structured")return ["structured","json"];
  if(candidate.decisionMode==="json"||!known[route]||candidate.model&&candidate.model!==known[route])return ["json","json"];
  const modes=["native","structured"].filter(mode=>verified?.[mode]!==false);
- return [...modes,"json",...(modes.length?[]:["json"])];
+ modes.sort((a,b)=>Number(verified?.[b]===true)-Number(verified?.[a]===true));
+ const available=[...modes,"json",...(modes.length?[]:["json"])];
+ const index=available.indexOf(preferredMode);
+ return index>0?[available[index],...available.slice(0,index),...available.slice(index+1)]:available;
 }
 
-export function wireInstruction(mode,reason){
+const guidance={
+ use_input_id:"Use the complete string from situation.inputId, for example telegram:123. Reply instead uses event_id.",
+ github_rest_path:"Use a GitHub REST path, for example /contents/README.md. For repository metadata use api:true and /repos/misslea931/missLea.",
+ invalid_working_note:'Use nonblank text up to 600 characters for workingNote. Use "" to clear it.',
+ fresh_requires_read:"Supply fresh only for supported repeated reads.",
+ unknown_field:"Use only the declared fields. GitHub selects a repository through its REST path with api:true.",
+ required:"Supply this required argument using the tool contract."
+};
+export function wireInstruction(mode,failure){
  const output=mode==="native"?"Call submit_decision exactly once.":"Return the decision as a single JSON object.";
- const repair=reason?" The preceding decision attempt was rejected before execution ("+reason+"). Generate an entirely valid replacement decision from the same data.":"";
- return "\n"+output+' Use {"actions":[{"tool":"history","arguments":{"limit":5}}],"again":true} for an ordered decision. For silence submit {"actions":[]}. Keys under arguments are the named tool arguments. Keep all actions in the same decision.'+repair;
+ const {reason,issue}=typeof failure==="string"?{reason:failure}:failure??{};
+ const detail=issue?" "+issue.path+" ("+issue.code+"). "+(guidance[issue.code]??"Check the declared type and operation."):"";
+ const repair=reason?" The preceding decision attempt was rejected before execution ("+reason+")."+detail+" Submit a complete replacement decision.":"";
+ return "\n"+output+' Use {"actions":[{"tool":"history","arguments":{"limit":5}}],"again":true} for an ordered decision. For silence submit {"actions":[]}. Optional workingNote records your current intent or progress. Use "" to clear it. Keys under arguments are the named tool arguments.'+repair;
 }
 
-export function decisionRequest(route,mode,system,context,model){
+export function decisionRequest(route,mode,system,context,model,profile="typed"){
  const body=requestBody(route,system,context,model);
+ const schema=profile==="compact"?profiles.compact:profiles.typed;
  if(route==="gemini"){
    if(mode==="native"){
      delete body.generationConfig.responseMimeType;
@@ -70,39 +121,51 @@ function structuredArguments(result){
 export function readDecision(mode,route,result){
  const {parsed,reason}=mode==="native"?nativeArguments(route,result):structuredArguments(result);
  if(reason)return {reason};
- const shaped=wire.safeParse(parsed);
+ const shaped=envelope.safeParse(parsed);
  if(!shaped.success){
    // Keep the already defined flat actions and single-text aliases on the JSON
    // compatibility path. The schema modes require the declared envelope.
-   return mode==="json"?decode(parsed):{reason:"decision_schema"};
+   if(mode==="json")return decode(parsed);
+   const problem=shaped.error.issues[0];
+   const path=problem.path.reduce((prefix,part)=>typeof part==="number"?`${prefix}[${part}]`:prefix?prefix+"."+part:String(part),"");
+   const code=path==="workingNote"?"invalid_working_note":problem.code==="unrecognized_keys"?"unknown_field":
+     path.endsWith(".tool")&&problem.code==="invalid_value"?"unknown_tool":"invalid_type";
+   return {reason:"decision_schema",issue:{path:path||"decision",code}};
  }
- if(shaped.data.actions.some(row=>Object.hasOwn(row.arguments,"action")))return {reason:"decision_schema"};
+ const shadow=shaped.data.actions.findIndex(row=>Object.hasOwn(row.arguments,"action"));
+ if(shadow>=0)return {reason:"decision_schema",issue:{path:`actions[${shadow}].arguments.action`,code:"unknown_field"}};
  const {actions,...controls}=shaped.data;
- const checked=decode({...controls,actions:actions.map(({tool,arguments:args})=>({...args,action:tool}))});
+ const checked=decode({...controls,actions:actions.map(({tool,arguments:args})=>({...args,action:tool}))},{wire:true});
  return checked.plan?{...checked,dispatch:mode}:checked;
 }
 
 export async function decisionProbe(route,invoke){
  const results={};
+ const context="Synthetic test, with no tool execution. In order: history with limit 4; event read using inputId telegram:123; memory search for paper lantern; github with path /contents/README.md; journal list. Set again to true.";
  for(const mode of ["native","structured"]){
-   const native=mode==="native";
-   const context=native?
-     "Synthetic test. Submit exactly one decision. First use history with limit 4. Next use memory with op search and query paper lantern. Finally use github with path /contents/README.md. Set again to true.":
-     "Synthetic test. Submit a quiet decision with empty actions, again false and no timer.";
    const system="Exercise the decision format. This isolated probe never executes tools."+wireInstruction(mode);
-   const body=decisionRequest(route,mode,system,context);
-   if(route==="gemini")body.generationConfig.maxOutputTokens=512;
-   else body.max_tokens=native?2000:256;
-   let result;
-   try{result=await invoke(route,body);}
-   catch{result={status:503};}
+   const run=async profile=>{
+     const body=decisionRequest(route,mode,system,context,undefined,profile);
+     if(route==="gemini")body.generationConfig.maxOutputTokens=600;
+     else body.max_tokens=600;
+     try{return await invoke(route,body);}
+     catch{return {status:503};}
+   };
+   let profile="typed",result=await run(profile);
+   if([400,415,422].includes(result?.status)){
+     profile="compact";
+     result=await run(profile);
+   }
    const {plan,reason}=readDecision(mode,route,result);
-   const success=native?
-     plan?.actions.length===3&&plan.actions[0].action==="history"&&plan.actions[0].limit===4&&
-       plan.actions[1].action==="memory"&&plan.actions[1].op==="search"&&plan.actions[1].query==="paper lantern"&&
-       plan.actions[2].action==="github"&&plan.actions[2].path==="/contents/README.md"&&plan.again===true:
-     plan?.actions.length===0&&plan.again===false&&plan.afterMs===undefined;
+   const expected=[
+     {action:"history",limit:4},{action:"event",op:"read",id:"telegram:123"},
+     {action:"memory",op:"search",query:"paper lantern"},{action:"github",path:"/contents/README.md"},
+     {action:"journal",op:"list"}
+   ];
+   const success=plan?.actions.length===expected.length&&plan.again===true&&plan.afterMs===undefined&&
+     expected.every((item,i)=>Object.entries(item).every(([key,value])=>plan.actions[i][key]===value));
    results[mode]=!!success;
+   results[mode+"Profile"]=profile;
    results[mode+"Status"]=result?.status??(result?.raw!=null||result?.data!=null?200:undefined);
    results[mode+"Result"]=success?"verified":reason??"probe_mismatch";
  }

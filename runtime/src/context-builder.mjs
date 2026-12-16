@@ -144,10 +144,69 @@ function eventHeader({data,attachment,sender,text,...reference}){
  return {...reference,detailsOmitted:true};
 }
 
+function inputReference(event){
+ const {id,inputId,source,role,kind,delivery,reply}=event;
+ return {id,inputId,source,role,kind,
+   delivery:delivery&&{state:delivery.state,disposition:delivery.disposition},
+   reply:reply&&{recipient:reply.recipient,state:reply.state},detailsOmitted:true};
+}
+
+function selectInputs(events,segment,budget){
+ const triggers=new Set((segment?.triggerEventIds??[]).map(String));
+ const ranked=events.map((event,index)=>{
+   const priority=triggers.has(String(event.inputId))||triggers.has(String(event.id))?3:
+     event.delivery?.state==="new"?2:event.role==="owner"?1:0;
+   return {event,index,priority,reference:inputReference(event)};
+ }).sort((a,b)=>b.priority-a.priority||(a.priority>=2?b.index-a.index:a.index-b.index));
+ let used=0;
+ const included=[];
+ for(const {event,index,reference} of ranked){
+   const base=size(reference)+1;
+   if(used+base>budget)continue;
+   included.push({event,index,entry:reference,base});
+   used+=base;
+ }
+ // Reserve every selected ID before spending space on any single body.
+ // Spend the remaining space in priority order, beginning with the trigger.
+ for(const selected of included){
+   const {event,base}=selected;
+   const clipped={...eventHeader(event),...short(event.text,700)};
+   for(const candidate of maxItem(event,clipped,4200)){
+     const extra=size(candidate)+1-base;
+     if(used+extra>budget)continue;
+     selected.entry=candidate;
+     used+=extra;
+     break;
+   }
+ }
+ return {entries:included.sort((a,b)=>a.index-b.index).map(row=>row.entry),used};
+}
+
+function receiptReference(receipt){
+ const {actionId,iteration,index,action,operation,eventId,state,error}=receipt;
+ return {actionId,iteration,index,action,operation,eventId,state,error,resultDetailOmitted:true};
+}
+
+function fitProgress(progress,work,budget){
+ if(!progress)return 0;
+ const {withoutProgress,observations,repeatedReads,reusedReads,unavailableReads,recentReads,workingNote}=progress;
+ const counters={withoutProgress,observations,repeatedReads,reusedReads,unavailableReads};
+ const note=short(workingNote,720).text;
+ const details={...counters,workingNote:note,recentReads:recentReads?.slice(-4)};
+ const candidates=[details,{...counters,workingNote:note},
+   {...counters,workingNote:short(note,280).text},
+   {withoutProgress,workingNote:short(note,160).text},counters];
+ for(const value of candidates){
+   const used=size({progress:value})+1;
+   if(used<=budget){work.progress=value;return used;}
+ }
+ return 0;
+}
+
 const latest=(array,limit=24)=>array.slice(-limit).reverse();
 const maxItem=(candidate,fallback,limit)=>size(candidate)<=limit?[candidate,fallback]:[fallback];
 
-export function buildContext({job,iteration,events,decisions,receipts,history,memories,system,candidate,serializeRequest,reduction=1}){
+export function buildContext({job,iteration,events,decisions,receipts,history,memories,system,candidate,serializeRequest,reduction=1,progress}){
  const route=candidate.profile||candidate.origin||candidate.handle?"custom":candidate.provider;
  // Input caps reserve completion space even for an unfamiliar custom model.
  // Measure the actual JSON body in UTF-8 bytes, including escaped context,
@@ -158,34 +217,34 @@ export function buildContext({job,iteration,events,decisions,receipts,history,me
  const ceiling=maximum-768;
  const serialize=serializeRequest??(encoded=>requestBody(route,system,encoded,candidate.model));
  const previous=job.carry??{decisions:[],receipts:[]};
+ const segment=job.segment&&{index:job.segment.index,trigger:job.segment.trigger,recovering:job.segment.recovering};
  const context={
-   situation:{wake:job.wake,trigger:job.trigger,sequence:job.sequence,now:job.now,newEvents:[],pendingEvents:[],omitted:events.length},
+   situation:{wake:job.wake,trigger:job.trigger,sequence:job.sequence,now:job.now,segment,newEvents:[],pendingEvents:[],omitted:events.length},
    work:{iteration,decisions:[],omittedDecisions:decisions.length,receipts:[],omittedReceipts:receipts.length,
      previous:{decisions:[],actions:[],more:!!previous.more}},
    history:{pastDialogue:[],omitted:history.length},
    memory:{recollections:[],omitted:memories.length}};
  const frame=bytes(JSON.stringify(serialize(JSON.stringify(context))));
  let room=Math.max(0,ceiling-frame);
- const situationBudget=Math.floor(room*(events.length?(receipts.length?0.62:0.78):0));
- const orderedEvents=events.map((value,index)=>({value,index})).sort((a,b)=>
-   Number(b.value.role==="owner")-Number(a.value.role==="owner")||a.index-b.index);
- const included=[];
- room-=append(orderedEvents,included,situationBudget,({value,index})=>{
-   const clipped={...eventHeader(value),...short(value.text,700),index};
-   const full={...value,index};
-   return [...maxItem(full,clipped,4200),{...eventHeader(value),index}];
- });
- included.sort((a,b)=>a.index-b.index);
+ const referenceBytes=events.reduce((sum,event)=>sum+size(inputReference(event))+1,0);
+ const normalSituation=Math.floor(room*(events.length?(receipts.length?0.62:0.78):0));
+ const situationBudget=Math.max(normalSituation,Math.min(referenceBytes,Math.max(0,room-384)));
+ const {entries:included,used:inputBytes}=selectInputs(events,job.segment,situationBudget);
+ room-=inputBytes;
  for(const entry of included){
-   delete entry.index;
    const field=!entry.delivery||entry.delivery.state==="new"?"newEvents":"pendingEvents";
    context.situation[field].push(entry);
  }
  const newestReceipt=receipts.at(-1);
  const recentDelivery=receipts.findLast(receipt=>receipt.delivered);
- const workItems=[...new Set([newestReceipt,recentDelivery,...latest(receipts)].filter(Boolean))];
- room-=append(workItems,context.work.receipts,receipts.length?Math.floor(room*0.78):0,receipt=>
-   maxItem(receipt,compactReceipt(receipt),5000));
+ const essentials=[...new Set([recentDelivery,newestReceipt].filter(Boolean))];
+ room-=append(essentials,context.work.receipts,Math.floor(room*0.54),receipt=>
+   [...maxItem(receipt,compactReceipt(receipt),4600),receiptReference(receipt)]);
+ room-=fitProgress(progress,context.work,Math.min(1900,Math.floor(room*0.68)));
+ const repeats=new Set(["reused","unchanged"]);
+ const workItems=latest(receipts).filter(receipt=>!essentials.includes(receipt)&&!repeats.has(receipt.observation?.kind));
+ room-=append(workItems,context.work.receipts,workItems.length?Math.floor(room*0.65):0,receipt=>
+   [...maxItem(receipt,compactReceipt(receipt),4600),receiptReference(receipt)]);
  room-=append(latest(decisions,8),context.work.decisions,Math.min(room,1800),decision=>
    [decision,{...decision,actions:[],omittedActions:decision.actions.length+decision.omittedActions}]);
  context.work.receipts.sort((a,b)=>a.iteration-b.iteration||a.index-b.index);

@@ -16,7 +16,7 @@ export const categories=[
   {
     "id": "runtime",
     "title": "AGENT RUNTIME",
-    "subtitle": "Minimal independent agent lifecycle",
+    "subtitle": "Durable agent lifecycle on free resources",
     "tone": "#435c6d"
   },
   {
@@ -193,7 +193,7 @@ export const nodes=[
     "owner": "external",
     "status": "verified",
     "subtitle": "Same first Demo instance",
-    "detail": "The original Durable Object retains the clock, identity, dialogue and lifecycle ledger. A private RPC channel carries model requests and scoped action receipts.",
+    "detail": "The original Durable Object retains the clock, identity and dialogue. A logical wake can continue across resource-bounded segments. Each segment has a private RPC channel and a distinct execution token.",
     "tags": [
       "RPC",
       "Cloudflare"
@@ -236,7 +236,7 @@ export const nodes=[
     "owner": "external",
     "status": "verified",
     "subtitle": "One continuous history",
-    "detail": "The host tracks received input, active claims, validated intentions, dispatch and receipts. Technical failures can carry unresolved work to a later wake.",
+    "detail": "The host tracks input, validated intentions, dispatch and receipts. Checkpoints retain work and pending actions through interruptions. Confirmed and uncertain external effects stay visible for review.",
     "tags": [
       "SQLite",
       "Events"
@@ -251,7 +251,7 @@ export const nodes=[
     "owner": "internal",
     "status": "verified",
     "subtitle": "Tools and provider connections",
-    "detail": "A shared catalog validates model decisions and supplies tool names to the provider format. Miss Lea can extend her tool code, Worker deployments and broker profiles.",
+    "detail": "A shared catalog validates typed tool arguments and supplies standard provider schemas. Miss Lea can extend her tool code, Worker deployments and broker profiles.",
     "tags": [
       "HTTPS",
       "Code",
@@ -281,8 +281,8 @@ export const nodes=[
     "provider": "Provider quotas",
     "owner": "internal",
     "status": "verified",
-    "subtitle": "No paid fallback",
-    "detail": "Daily counters record usage. Platform execution limits and provider capacity govern available work.",
+    "subtitle": "Segment and provider budgets",
+    "detail": "Execution checkpoints before reaching segment budgets. Verified reads can be reused briefly, and known free provider limits govern the next available work segment.",
     "tags": [
       "Free plans",
       "Capacity"

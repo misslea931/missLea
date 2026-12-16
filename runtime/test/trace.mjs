@@ -103,7 +103,7 @@ test("trace failure cannot abort execution",async()=>{
 });
 
 const owner={id:8,experienceId:"owner-event",role:"owner",text:"new current request"};
-async function play(raws,history=[],down=false,overrides={},messages=[],routes=[{provider:"cloudflare",decisionMode:"json"}]){
+async function play(raws,history=[],down=false,overrides={},messages=[],routes=[{provider:"cloudflare",decisionMode:"json"}],job={}){
  const events=[],sends=[],inputs=[],deliveries=[],journal=[];
  const io={history:async()=>history,traceEvent:async(kind,data)=>{if(down)throw Error();events.push({kind,data});},
   experienceEvent:async(kind,data)=>journal.push({kind,data}),
@@ -121,7 +121,7 @@ async function play(raws,history=[],down=false,overrides={},messages=[],routes=[
  const env={MEMORY_DB:{prepare(){return {all:async()=>({results:[]})};}},
  BROKER:{fetch:async()=>Response.json({value:routes})}};
  Object.assign(io,overrides);
- const result=await think(env,io,{sequence:10,now:8,messages,wake:messages.length?"telegram":"scheduled"});
+ const result=await think(env,io,{sequence:10,now:8,messages,wake:messages.length?"telegram":"scheduled",...job});
  return {result,inputs,sends,events,deliveries,journal};
 }
 test("shorthand, canonical actions, identity instruction and no implicit replay",async()=>{
@@ -181,14 +181,15 @@ test("reject ambiguous or malformed batches before any side effects",async()=>{
 });
 
 test("native function and structured responses normalize only the declared decision shape",async()=>{
- const native={actions:[{tool:"history",arguments:{limit:4}},{tool:"memory",arguments:{op:"search",query:"paper lantern"}},
-   {tool:"github",arguments:{path:"/contents/README.md"}}],again:true};
+ const native={actions:[{tool:"history",arguments:{limit:4}},{tool:"event",arguments:{op:"read",id:"telegram:123"}},
+   {tool:"memory",arguments:{op:"search",query:"paper lantern"}},{tool:"github",arguments:{path:"/contents/README.md"}},
+   {tool:"journal",arguments:{op:"list"}}],again:true};
  const quiet={actions:[],again:false};
  for(const route of ["cloudflare","gemini"]){
    const requests=[];
    const verified=await decisionProbe(route,async(_,body)=>{
      requests.push(body);
-     if(!body.tools)return {raw:JSON.stringify(quiet)};
+     if(!body.tools)return {raw:JSON.stringify(native)};
      return route==="cloudflare"?{data:{choices:[{message:{tool_calls:[{function:{name:"submit_decision",arguments:JSON.stringify(native)}}]}}]}}:
        {data:{candidates:[{content:{parts:[{thought:true,text:"hidden"},{functionCall:{name:"submit_decision",args:native}}]}}]}};
    });
@@ -225,6 +226,76 @@ test("a format failure can use a structured replacement without executing its re
    const body=a.inputs[e.data.attempt-1].body;
    assert.equal(e.data.inputBytes,Buffer.byteLength(JSON.stringify(body)));
  }
+});
+const segmentFixture=(limits={})=>({index:1,startedAt:Date.now(),limits:{models:8,external:12,milliseconds:60_000,...limits}});
+const segmentChannel={beginSegment:async()=>true,segmentStatus:async()=>({interrupt:false}),checkpoint:async()=>true};
+const jsonRoute=[{provider:"cloudflare",decisionMode:"json"}];
+
+test("resource yield preserves the accepted plan cursor and prior outbound receipts",async()=>{
+ const first={action:"send",text:"first"},second={action:"send",text:"second"};
+ const checkpoints=[];
+ const firstSegment=await play([{actions:[first,second],workingNote:"Send the second part next."}],[],false,{
+   ...segmentChannel,checkpoint:async value=>{checkpoints.push(JSON.parse(value));return true;}
+ },[],jsonRoute,{segment:segmentFixture({external:2})});
+ assert.deepEqual(firstSegment.sends,["first"]);
+ assert.equal(firstSegment.result.continuationReason,"external_budget");
+ const resume={...checkpoints.at(-1),pendingPlan:{iteration:1,route:"cloudflare",actionCount:2,
+   dispatched:[{index:0,state:"confirmed"}],steps:[{index:1,action:second}]}};
+ const secondSegment=await play([],[],false,segmentChannel,[],jsonRoute,{segment:segmentFixture(),resume});
+ assert.deepEqual(secondSegment.sends,["second"]);
+ assert.equal(secondSegment.inputs.length,0);
+ assert.equal(secondSegment.result.code,"acted");
+ assert.deepEqual(secondSegment.result.quietInputIds,[]);
+ const local=await play([{actions:[{action:"history"},{action:"history"}]}],[],false,segmentChannel,
+   [],jsonRoute,{segment:segmentFixture({actions:1})});
+ assert.equal(local.result.continuationReason,"action_budget");
+ assert.equal(local.result.stats.actionAttempts,1);
+});
+
+test("a repeated read becomes visible progress evidence and yields continuable work",async()=>{
+ const read={action:"memory",op:"search",query:"Living memory"};
+ const plan={actions:[read],again:true};
+ let underlyingReads=0;
+ const result=await play([plan,plan,plan],[],false,{...segmentChannel,memoryAction:async()=>{
+   underlyingReads++;
+   return {matches:[]};
+ }},[],jsonRoute,{segment:segmentFixture()});
+ assert.equal(underlyingReads,1);
+ assert.equal(result.inputs.length,3);
+ assert.equal(result.result.continuationReason,"no_progress");
+ assert.equal(result.result.stats.reusedReads,2);
+ assert.equal(result.result.stats.repeatedReads,2);
+ const third=JSON.parse(result.inputs.at(-1).context);
+ assert.equal(third.work.progress.reusedReads,1);
+});
+
+test("a failed read has a different receipt from an interrupted outbound action",async()=>{
+ const fail=async()=>{throw Error("transport");},receipts=[];
+ const result=await play([{actions:[{action:"memory",op:"search",query:"memo"},{action:"send",text:"outbound"}]}],[],false,{
+   ...segmentChannel,memoryAction:fail,send:fail,beginDecision:async()=>true,beginAction:async()=>true,
+   finishAction:async(_,encoded)=>{receipts.push(JSON.parse(encoded));return true;}
+ },[],jsonRoute,{segment:segmentFixture()});
+ assert.deepEqual(receipts.map(row=>[row.state,row.error]),[["failed","read_unavailable"],["uncertain","unconfirmed"]]);
+ assert.equal(result.result.stats.unavailableReads,1);
+});
+
+test("interrupted checkpoints preserve staged pause and terminal quiet choices",async()=>{
+ const pendingPlan={iteration:1,route:"cloudflare",actionCount:1,steps:[],
+   dispatched:[{id:"10:1:0",iteration:1,index:0,action:"pause",state:"staged"}]};
+ const staged=await play([],[],false,segmentChannel,[],jsonRoute,{segment:segmentFixture(),resume:{iteration:1,pendingPlan}});
+ assert.equal(staged.result.code,"agent_pause");
+ assert.equal(staged.inputs.length,0);
+ const resume={iteration:2,completedIteration:2,completedPlan:true,quietInputIds:["telegram:8"]};
+ const quiet=await play([],[],false,segmentChannel,[],jsonRoute,{segment:segmentFixture(),resume});
+ assert.equal(quiet.result.code,"no_action");
+ assert.deepEqual(quiet.result.quietInputIds,["telegram:8"]);
+ assert.equal(quiet.inputs.length,0);
+ const noted=await play([{actions:[],workingNote:"Revisit the input after the current pause."}],[],false,{},
+   [{...owner,inputId:"telegram:8"}]);
+ assert.deepEqual(noted.result.quietInputIds,[]);
+ const next=await play([{actions:[]}],[],false,{},[],[{provider:"gemini",decisionMode:"json"}],
+   {workingNote:"Private work note",workingNotePrivate:true});
+ assert.ok(!next.inputs[0].context.includes("Private work note"));
 });
 test("dispatch waits for a durable decision and receipt storage precedes diagnostics",async()=>{
  const send={action:"send",text:"a deliberate action"};

@@ -2,8 +2,9 @@
 const enc=new TextEncoder(), dec=new TextDecoder();
 const withheld="[redacted]";
 export const traceName="private-runtime-trace-v1", ttl=72*3600000;
-const maxBytes=8*1024*1024, chunkSize=256*1024;
-const protectedField=/^(?:authorization|proxyauthorization|credentials?|headers?|cookies?|setcookie|pass(?:word|phrase|wd)?|pin|otp|totp|[a-z]*token|[a-z]*secret|[a-z]*key|signature|session|sessionid|sessionurl|wsendpoint|signedurl|base64|mimefile|filedata|recoverycodes?|verificationcode|qr|jwt|auth|private|seed|mnemonic|recoveryphrase|webhooksecret|encryptedvalue|fileid|securitycode|pincode|clientassertion|eventExact|intentExact)$/i;
+const maxBytes=8*1024*1024, segmentMaxBytes=1024*1024, readMaxBytes=16*1024*1024, chunkSize=256*1024;
+const segmentStride=1000000;
+const protectedField=/^(?:authorization|proxyauthorization|credentials?|headers?|cookies?|setcookie|pass(?:word|phrase|wd)?|pin|otp|totp|[a-z]*token|[a-z]*secret|[a-z]*key|signature|session|sessionid|sessionurl|wsendpoint|signedurl|base64|mimefile|filedata|recoverycodes?|verificationcode|qr|jwt|auth|private|seed|mnemonic|recoveryphrase|webhooksecret|encryptedvalue|fileid|securitycode|pincode|clientassertion|eventExact|intentExact|workingNote)$/i;
 const protectedTools=new Set(["fetch","secret","api","browser","gmail","storage","backup","session","infisical","config","registration","assist","journal","work"]);
 const safeReceipt=new Set(["ok","status","error","count","found","created","saved","stored","active","done","sent","success","deleted","removed","changed","uncertain","retryAfter","total"]);
 
@@ -103,11 +104,19 @@ export async function append(ctx,env,wake,seq,expires,events){
 export async function readArchive(ctx,env,wake){
  const db=ctx.storage.sql,now=Date.now();
  if(wake===0)return {ttl,cleanup:await ctx.storage.getAlarm(),items:db.exec(
-   "SELECT wake,expires,count(*) AS parts FROM trace_parts WHERE expires>? GROUP BY wake,expires ORDER BY wake DESC LIMIT 200",now).toArray()};
- const rows=db.exec("SELECT seq,part,expires,sealed FROM trace_parts WHERE wake=? AND expires>? ORDER BY seq,part",wake,now).toArray();
+   "SELECT wake,min(expires) AS expires,count(*) AS parts FROM trace_parts WHERE expires>? GROUP BY wake ORDER BY wake DESC LIMIT 200",now).toArray()};
+ // Bound the aggregate export independently from the storage of each segment.
+ // Select only complete encrypted batches, even when the response is capped.
+ const rows=db.exec(`WITH batches AS (
+   SELECT seq,sum(length(sealed)) bytes FROM trace_parts WHERE wake=? AND expires>? GROUP BY seq
+ ), offsets AS (
+   SELECT seq,sum(bytes) OVER (ORDER BY seq ROWS UNBOUNDED PRECEDING) through FROM batches
+ ) SELECT p.seq,p.part,p.expires,p.sealed FROM trace_parts p JOIN offsets o ON o.seq=p.seq
+   WHERE p.wake=? AND p.expires>? AND o.through<=? ORDER BY p.seq,p.part`,wake,now,wake,now,readMaxBytes).toArray();
  if(!rows.length)return null;
  const key=await keyFor(env),events=[];
- let gap=false;
+ const segments=[];
+ let gap=false,streamIndex=-1,expectedOffset=0;
  for(let i=0;i<rows.length;){
    const {seq,expires}=rows[i],start=i;
    let size=0;
@@ -115,16 +124,37 @@ export async function readArchive(ctx,env,wake){
    const data=new Uint8Array(size);
    for(let j=start;j<i;j++)data.set(new Uint8Array(rows[j].sealed),rows[j].part);
    const clear=await crypto.subtle.decrypt({name:"AES-GCM",iv:data.slice(0,12),additionalData:aad(wake,seq,expires)},key,data.slice(12));
-   if(seq!==events.length)gap=true;
-   events.push(...JSON.parse(dec.decode(clear)));
+   const index=Math.floor(seq/segmentStride),offset=seq%segmentStride;
+   if(index!==streamIndex){
+     if(index!==streamIndex+1)gap=true;
+     streamIndex=index;
+     expectedOffset=0;
+     segments.push({index:index+1,complete:false});
+   }
+   if(offset!==expectedOffset)gap=true;
+   const batch=JSON.parse(dec.decode(clear));
+   expectedOffset+=batch.length;
+   for(const event of batch){
+     if(event.kind==="segment_finish"||event.kind==="finish"){
+       const segment=segments.at(-1);
+       segment.complete=true;segment.code=event.data?.code;
+     }
+     if(event.kind==="segment_start"&&event.data?.job?.segment?.recovering&&segments.length>1){
+       const previous=segments.at(-2);
+       if(!previous.complete)previous.code="interrupted";
+     }
+     events.push(event);
+   }
  }
- const complete=!gap&&events.some(e=>e.kind==="agent"&&e.data?.kind==="stop")&&events[0]?.kind==="start"&&events.at(-1)?.kind==="finish"&&!events.some(e=>e.kind==="gap");
- return {wake,expires:rows[0].expires,complete,events};
+ const complete=!gap&&segments.every(s=>s.complete)&&events.some(e=>e.kind==="agent"&&e.data?.kind==="stop")&&
+   events[0]?.kind==="start"&&events.at(-1)?.kind==="finish"&&!events.some(e=>e.kind==="gap");
+ return {wake,expires:rows[0].expires,complete,events,...(segments.length>1?{segments}:{})};
 }
 
 // Writes run on the host's lifetime, never in the agent's decision loop.
-export function recorder(ctx,env,wake,at){
- let bytes=0,seq=0,batch=[],tail=Promise.resolve(),limited=false;
+export function recorder(ctx,env,wake,at,segment){
+ let bytes=0,seq=((segment??1)-1)*segmentStride,batch=[],tail=Promise.resolve(),limited=false;
+ const limit=segment?segmentMaxBytes:maxBytes;
  function flush(){
    if(!batch.length)return;
    const events=batch;batch=[];
@@ -134,10 +164,11 @@ export function recorder(ctx,env,wake,at){
  }
  return (kind,value,checkpoint=false)=>{
    try{
-     if(limited&&kind!=="finish")return;
+     const terminal=kind==="finish"||kind==="segment_finish";
+     if(limited&&!terminal)return;
      const event={kind,at:Date.now(),...scrub(value,env)};
      bytes+=enc.encode(JSON.stringify(event)).length;
-     if(bytes>maxBytes&&kind!=="finish"){
+     if(bytes>limit&&!terminal){
        limited=true;batch.push({kind:"gap",reason:"size",at:Date.now()});
      }else batch.push(event);
      if(checkpoint||limited||batch.length>=32)flush();

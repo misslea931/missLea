@@ -6,9 +6,10 @@ import {decisionProbe} from "./decision-protocol.mjs";
 import {setupExperience,experienceEvent,flushExperience,readExperience,maintainExperience,initialRetention} from "./experience.mjs";
 import {searchMemory,memoryAction} from "./living-memory.mjs";
 import {Dreaming,commitDream} from "./dreaming.mjs";
-import {setupLifecycle,claimInputs,recoverInterrupted,completeReplyInput,finishLifecycle,recoveryDelay,lifecycleCounts,
+import {setupLifecycle,claimInputs,recoverInterrupted,recoverSegment,completeReplyInput,finishLifecycle,recoveryDelay,lifecycleCounts,
  persistDecision,startAction,completeAction,settleInput,lastWork,inspectWork,recoverAuditedInputs,retireLifecycle,
- sealIntents,readSealedIntent,openIntent,readInput,readWaitingTelegram} from "./lifecycle.mjs";
+ sealIntents,readSealedIntent,openIntent,readInput,readWaitingTelegram,sealCheckpoint,persistCheckpoint,resumeExecution,
+ sealWorkingNote,readWorkingNote,unseenWakeInputs,previousProgress} from "./lifecycle.mjs";
 import {claimWakeRouteRetries,discardDequeuedWakeRoutes,expectedWakeAlarm,finishWakeRouteRetry,finishWakeSchedule,
  isDirectTelegramMessage,pruneWakeIngress,queueWakeRouteRetry,resolveWakeRoute,routeAcceptedWake,saveWakeIngress,scheduleWake,
  setupWakeIngress,takeWakeTrigger,wakeIngress,wakeRouteRetryAt} from "./wake-policy.mjs";
@@ -19,6 +20,35 @@ const instance="first-goal-free-v1",key="demo-v1-state";
 const formatKey="core-decision-formats-v1";
 const intentKey=env=>derivePrivateKey(env.DEMO_ADMIN_TOKEN,"misslea-execution-intents-v1","ledger/aes-v1");
 const idle=7200000;
+const watchdogMs=120000;
+const segmentLimits={models:8,actions:40,external:12,milliseconds:60000};
+const firstSegmentDelay=1500;
+const maxSegmentDelay=300000;
+const dayMs=86400000;
+const foregroundNeurons=8000;
+const gemmaModel="@cf/google/gemma-4-26b-a4b-it";
+const segmentTimedOut=Symbol("segment_watchdog");
+const gemmaNeurons=(input,output)=>Math.ceil((9091*input+27273*output)/1000000);
+const bytes=new TextEncoder();
+const addCounters=(a={},b={})=>Object.fromEntries([...new Set([...Object.keys(a),...Object.keys(b)])]
+ .map(k=>[k,(Number.isSafeInteger(a[k])?a[k]:0)+(Number.isSafeInteger(b[k])?b[k]:0)]));
+function captureUsage(usage,stats){
+ return {...addCounters(usage,stats),calls:addCounters(usage?.calls,stats.calls)};
+}
+const liveSegment=(state,sequence,token)=>!!sequence&&state?.pending?.sequence===sequence&&
+ (token===undefined||state.pending.token===token&&state.pending.running===true);
+function rememberWakeInput(state,source,id){
+ state.wakeEventIds=[...new Set([...(state.wakeEventIds??[]),source+":"+String(id)])].slice(-16);
+}
+function executionWatchdog(){
+ let timer,expire;
+ const timeout=new Promise(resolve=>{expire=resolve;});
+ return {timeout,clear:()=>clearTimeout(timer),arm(due){
+   if(!Number.isSafeInteger(due))return;
+   clearTimeout(timer);
+   timer=setTimeout(()=>expire(segmentTimedOut),Math.max(1,due-Date.now()));
+ }};
+}
 const executionCode=r=>["no_action","acted","unrecognized","decision_error","execution_error","partial_failure","listening","self_scheduled","agent_pause","routes_unavailable"].includes(r?.code)?r.code:"wake_failed";
 const json=(v,status=200)=>Response.json(v,{status,headers:{"cache-control":"no-store"}});
 function matches(a,b){
@@ -117,49 +147,76 @@ export async function infer(env,route,system,context,model,input,note=()=>{}){
 }
 // RPC grants methods, never an environment or a credential.
 class Channel extends RpcTarget{
- #host;#sequence;
+ #host;#sequence;#token;#key;#watch;
  #note;
- constructor(host,sequence,note=()=>{}){super();this.#host=host;this.#sequence=sequence;this.#note=note;}
+ constructor(host,sequence,note=()=>{},token,watch){
+   super();this.#host=host;this.#sequence=sequence;this.#note=note;this.#token=token;
+   this.#watch=watch;
+ }
+ #intentKey(){return this.#key??=intentKey(this.#host.env);}
+ #execute(run){return this.#host.execution(this.#sequence,run,this.#token);}
+ async beginSegment(){
+   const due=await this.#host.beginExecutionSegment(this.#sequence,this.#token);
+   if(!due)return false;
+   this.#watch?.arm(due);
+   return true;
+ }
+ async segmentStatus(){return this.#host.executionSegmentStatus(this.#sequence,this.#token);}
+ async checkpoint(encoded){
+   if(typeof encoded!=="string"||!await this.#host.channelActive(this.#sequence,this.#token))return false;
+   const blob=await sealCheckpoint(await this.#intentKey(),this.#sequence,encoded);
+   return !!blob&&await this.#execute(sql=>persistCheckpoint(sql,this.#sequence,blob,Date.now()));
+ }
  traceEvent(kind,data){this.#note("agent",{kind,data},kind==="tool_call"||kind==="iteration");}
  async readTrace(wake){
    const state=await this.#host.ctx.storage.get(key);
-   if(!this.#sequence||state?.pending?.sequence!==this.#sequence||!Number.isSafeInteger(wake)||wake<0||wake>=state.wakes)return null;
+   if(!liveSegment(state,this.#sequence,this.#token)||!Number.isSafeInteger(wake)||wake<0||wake>=state.wakes)return null;
    this.#note("trace_read",{wake});
    return archive(this.#host.env).traceRead(wake);
  }
  stats={calls:{gemma:0,gemini:0,otherCF:0,otherGoogle:0},tokens:0,reported:0,sent:0};
  observe(){return this.#host.observe();}
  async help(d){
-   if(!await this.#host.reserve(this.#sequence,"help"))return {error:"expired"};
+   if(!await this.#host.reserve(this.#sequence,"help",this.#token))return {error:"expired"};
    return this.#host.help(d);
  }
- runtime(d){return this.#host.runtime(this.#sequence,d);}
+ async runtime(d){
+   const result=await this.#host.runtime(this.#sequence,d,this.#token);
+   if(d?.op==="set"&&d.retryMs!==undefined&&!result?.error){
+     const status=await this.segmentStatus();
+     if(status.active&&status.opted)this.#watch?.arm(status.expires);
+   }
+   return result;
+ }
  ping(){return true;}
  memoryHealth(){return this.#host.memoryHealth();}
  contextHistory(before,limit){return this.#host.contextHistory(before,limit);}
  contextMemory(query,limit,options){return this.#host.contextMemory(query,limit,options);}
- async experience(filters){return this.#host.channelExperience(this.#sequence,filters);}
- async experienceEvent(kind,data){return this.#host.channelEvent(this.#sequence,kind,data);}
- async memoryAction(d,options){return this.#host.channelMemory(this.#sequence,d,options);}
- async memorySql(statement,args){return this.#host.channelSql(this.#sequence,statement,args);}
- async beginDecision(iteration,route,actions,visibleIds,quietIds){
-   if(!Array.isArray(actions)||!await this.#host.channelActive(this.#sequence))return false;
+ async experience(filters){return this.#host.channelExperience(this.#sequence,filters,this.#token);}
+ async experienceEvent(kind,data){return this.#host.channelEvent(this.#sequence,kind,data,this.#token);}
+ async memoryAction(d,options){return this.#host.channelMemory(this.#sequence,d,options,this.#token);}
+ async memorySql(statement,args){return this.#host.channelSql(this.#sequence,statement,args,this.#token);}
+ async beginDecision(iteration,route,actions,visibleIds,quietIds,controls){
+   if(!Array.isArray(actions)||!await this.#host.channelActive(this.#sequence,this.#token))return false;
    const sealed=actions.some(action=>action?.action!=="none")?
-     await sealIntents(await intentKey(this.#host.env),this.#sequence,iteration,actions):undefined;
-   return this.#host.execution(this.#sequence,sql=>persistDecision(sql,this.#host.env,this.#sequence,
-     iteration,route,actions,visibleIds,Date.now(),quietIds,sealed));
+     await sealIntents(await this.#intentKey(),this.#sequence,iteration,actions):undefined;
+   const note=typeof controls?.workingNote==="string"?
+     await sealWorkingNote(await this.#intentKey(),controls.workingNote,controls.privateNote):undefined;
+   if(note===null)return false;
+   return this.#execute(sql=>persistDecision(sql,this.#host.env,this.#sequence,iteration,route,actions,visibleIds,
+     Date.now(),quietIds,sealed,controls,note));
  }
  async beginAction(id){
-   return this.#host.execution(this.#sequence,sql=>startAction(sql,this.#sequence,id,Date.now()));
+   return this.#execute(sql=>startAction(sql,this.#sequence,id,Date.now()));
  }
  async finishAction(id,encoded){
    if(typeof encoded!=="string"||encoded.length>16_000)return false;
    let receipt;
    try{receipt=JSON.parse(encoded);}catch{return false;}
-   return this.#host.execution(this.#sequence,sql=>completeAction(sql,this.#host.env,this.#sequence,id,receipt,Date.now()));
+   return this.#execute(sql=>completeAction(sql,this.#host.env,this.#sequence,id,receipt,Date.now()));
  }
  async settleEvent(d){
-   return await this.#host.execution(this.#sequence,sql=>{
+   return await this.#execute(sql=>{
      const result=settleInput(sql,this.#sequence,d?.id,d?.op,d?.afterMs,Date.now());
      if(result.status==="resolved"&&d.id.startsWith("telegram:")){
        sql.exec("UPDATE wake_replies SET status='closed' WHERE update_id=? AND sequence=? AND status='open'",
@@ -169,14 +226,14 @@ class Channel extends RpcTarget{
    })||{error:"expired"};
  }
  async readEvent(d){
-   const page=await this.#host.execution(this.#sequence,sql=>readInput(sql,this.#sequence,d?.id,d?.offset,Date.now()));
+   const page=await this.#execute(sql=>readInput(sql,this.#sequence,d?.id,d?.offset,Date.now()));
    if(!page)return {error:"expired"};
    if(page.error)return page;
    const {id,...eventExact}=page;
    return {id,eventExact};
  }
  async executionWork(d){
-   const view=await this.#host.execution(this.#sequence,sql=>{
+   const view=await this.#execute(sql=>{
      const result=inspectWork(sql,this.#sequence,d,Date.now());
      const sealed=d?.op==="read"&&result.item?readSealedIntent(sql,this.#sequence,d.id):null;
      return {result,sealed};
@@ -184,14 +241,14 @@ class Channel extends RpcTarget{
    if(!view)return {error:"expired"};
    if(!view.sealed)return view.result;
    try{
-     const intentExact=await openIntent(await intentKey(this.#host.env),d.id,view.sealed,d.offset);
-     if(!await this.#host.channelActive(this.#sequence))return {error:"expired"};
+     const intentExact=await openIntent(await this.#intentKey(),d.id,view.sealed,d.offset);
+     if(!await this.#host.channelActive(this.#sequence,this.#token))return {error:"expired"};
      if(intentExact.error)return intentExact;
      return {intentExact,...view.result};
    }catch{return {error:"intent_unavailable"};}
  }
  async telegram(method,body,files){
-   if(!await this.#host.reserve(this.#sequence,"telegram"))return {ok:false};
+   if(!await this.#host.reserve(this.#sequence,"telegram",this.#token))return {ok:false};
    try{
      const r=await telegram(this.#host.env,method,body,files);
      if(r.ok&&/^send/i.test(method))for(const m of [].concat(r.result||[])){
@@ -206,11 +263,16 @@ class Channel extends RpcTarget{
  }
  async model(route,system="",context="",model,input){
    if(!["cloudflare","gemini"].includes(route)||typeof system!=="string"||typeof context!=="string")return {};
-   if(!await this.#host.reserve(this.#sequence,route))return {};
+   const priced=route==="cloudflare"&&(!model||model===gemmaModel);
+   const cap=Number.isSafeInteger(input?.max_tokens)&&input.max_tokens>0?Math.min(input.max_tokens,32768):4096;
+   const estimate=priced?gemmaNeurons(Math.ceil(bytes.encode(JSON.stringify(input??requestBody(route,system,context,model))).length/2),cap):0;
+   const name=model==="list"?null:route==="cloudflare"?(!model||model===gemmaModel?"gemma":"otherCF"):
+     (!model||model===this.#host.env.GEMINI_FREE_MODEL?"gemini":"otherGoogle");
+   const reserved=await this.#host.reserveInference(this.#sequence,this.#token,route,estimate,name);
+   if(!reserved?.day)return reserved||{};
    const r=await infer(this.#host.env,route,system,context,model,input,this.#note);
-   if(model!=="list"){
-     const name=route==="cloudflare"?(!model||model==="@cf/google/gemma-4-26b-a4b-it"?"gemma":"otherCF"):
-       (!model||model===this.#host.env.GEMINI_FREE_MODEL?"gemini":"otherGoogle");
+   await this.#host.accountInference(this.#sequence,this.#token,reserved.day,estimate,r,name!==null);
+   if(name){
      this.stats.calls[name]++;
      if(Number.isSafeInteger(r.usage)&&r.usage>=0){this.stats.reported++;this.stats.tokens+=r.usage;}
    }
@@ -219,16 +281,16 @@ class Channel extends RpcTarget{
  }
  async send(text,eventId,chatId){
    if(typeof text!=="string"||!text)return {ok:false};
-   const claim=eventId==null?null:await this.#host.claimReply(this.#sequence,eventId,chatId);
+   const claim=eventId==null?null:await this.#host.claimReply(this.#sequence,eventId,chatId,this.#token);
    if(eventId!=null&&!claim?.ok)return {ok:false,error:claim?.error??"reply_not_current"};
    const env=this.#host.env,target=claim?.chatId??chatId??env.TELEGRAM_OWNER_ID;
    const receipts=[];
-   const done=(value)=>{
-     if(claim)this.#host.settleReply(eventId,receipts.length>0?"confirmed":value.uncertain?"uncertain":"failed");
+   const done=async(value)=>{
+     if(claim)await this.#host.settleReply(this.#sequence,eventId,receipts.length>0?"confirmed":value.uncertain?"uncertain":"failed",this.#token);
      return {...value,sent:receipts.length,receipts};
    };
    for(const part of chunks(text)){
-     if(!await this.#host.reserve(this.#sequence,"reply"))return done({ok:false,error:"expired"});
+     if(!await this.#host.reserve(this.#sequence,"reply",this.#token))return done({ok:false,error:"expired"});
      try{
        const r=await telegram(env,"sendMessage",{chat_id:target,text:part,link_preview_options:{is_disabled:true}});
        const messageId=r.result?.message_id;
@@ -296,31 +358,53 @@ export class FirstDemo extends DurableObject {
  async contextMemory(query,limit,options){
    return searchMemory(this.env.MEMORY_DB,{query,limit,...options});
  }
- async channelActive(sequence){
-   return !!sequence&&(await this.ctx.storage.get(key))?.pending?.sequence===sequence;
+ async channelActive(sequence,token){
+   return liveSegment(await this.ctx.storage.get(key),sequence,token);
  }
- async execution(sequence,run){
-   if(!await this.channelActive(sequence))return false;
+ async execution(sequence,run,token){
+   if(!await this.channelActive(sequence,token))return false;
    return this.ctx.storage.transactionSync(()=>run(this.sql));
  }
- async channelExperience(sequence,filters){
-   if(!await this.channelActive(sequence))return {error:"expired"};
+ async beginExecutionSegment(sequence,token){
+   if(!token||!await this.channelActive(sequence,token))return false;
+   return this.mutate((s,now)=>{
+     if(!liveSegment(s,sequence,token))return false;
+     const pending=s.pending;
+     if(!pending.opted||pending.expires>now+watchdogMs){
+       pending.opted=true;
+       const due=Math.min(pending.expires,now+watchdogMs);
+       scheduleWake(s,due,"retry");
+       pending.expires=due;
+     }
+     return pending.expires;
+   });
+ }
+ async executionSegmentStatus(sequence,token){
+   const state=await this.ctx.storage.get(key);
+   if(!liveSegment(state,sequence,token))return {active:false};
+   return {active:true,interrupt:!!state.interruptWake,opted:state.pending.opted===true,expires:state.pending.expires};
+ }
+ async channelExperience(sequence,filters,token){
+   if(!await this.channelActive(sequence,token))return {error:"expired"};
    await flushExperience(this);
    return readExperience(this,filters);
  }
- async channelEvent(sequence,kind,data){
+ async channelEvent(sequence,kind,data,token){
    if(!["decision_rejected","decision_accepted","action_attempt","action_result","memory_revision"].includes(kind)||
-      !await this.channelActive(sequence))return false;
+      !await this.channelActive(sequence,token))return false;
    return !!this.journal(kind,{...data,wake:sequence,origin:"agent_action"});
  }
- async channelMemory(sequence,d,options){
-   if(!await this.channelActive(sequence))return {error:"expired"};
+ async channelMemory(sequence,d,options,token){
+   if(!await this.channelActive(sequence,token))return {error:"expired"};
    const explicit=Array.isArray(d?.sourceIds)?d.sourceIds:options?.sourceIds;
-   if(explicit?.length)await flushExperience(this);
+   if(explicit?.length){
+     await flushExperience(this);
+     if(!await this.channelActive(sequence,token))return {error:"expired"};
+   }
    return memoryAction(this.env.MEMORY_DB,d,{sourceIds:explicit});
  }
- async channelSql(sequence,statement,args){
-   if(!await this.channelActive(sequence))return {error:"expired"};
+ async channelSql(sequence,statement,args,token){
+   if(!await this.channelActive(sequence,token))return {error:"expired"};
    if(typeof statement!=="string"||statement.length>4096||!/^\s*SELECT\b/i.test(statement)||statement.includes(";")||
       !Array.isArray(args)||args.length>90)return {error:"read_only_select"};
    const r=await this.env.MEMORY_DB.prepare("SELECT * FROM ("+statement+") LIMIT 50").bind(...args).all();
@@ -342,8 +426,8 @@ export class FirstDemo extends DurableObject {
    }
    return result;
  }
- async claimReply(sequence,eventId,chatId){
-   if(!Number.isSafeInteger(eventId)||!await this.channelActive(sequence))return {error:"reply_not_current"};
+ async claimReply(sequence,eventId,chatId,token){
+   if(!Number.isSafeInteger(eventId)||!await this.channelActive(sequence,token))return {error:"reply_not_current"};
    return this.ctx.storage.transactionSync(()=>{
      const claim=this.sql.exec("SELECT chat_id,status FROM wake_replies WHERE update_id=? AND sequence=?",eventId,sequence).toArray()[0];
      if(!claim||claim.status!=="open")return {error:"reply_not_current"};
@@ -356,10 +440,11 @@ export class FirstDemo extends DurableObject {
      return {ok:true,chatId:claim.chat_id};
    });
  }
- settleReply(eventId,status){
+ async settleReply(sequence,eventId,status,token){
+   if(!await this.channelActive(sequence,token))return false;
    this.ctx.storage.transactionSync(()=>{
-     const changed=this.sql.exec("UPDATE wake_replies SET status=? WHERE update_id=? AND status='dispatching'",
-       status==="failed"?"open":status,eventId).rowsWritten;
+     const changed=this.sql.exec("UPDATE wake_replies SET status=? WHERE update_id=? AND sequence=? AND status='dispatching'",
+       status==="failed"?"open":status,eventId,sequence).rowsWritten;
      if(changed)completeReplyInput(this.sql,eventId,status,Date.now());
    });
  }
@@ -383,9 +468,9 @@ export class FirstDemo extends DurableObject {
    const state=await this.ctx.storage.get(key),now=Date.now();
    const queued=state.queue.length+this.sql.exec("SELECT (SELECT count(*) FROM event_inbox)+(SELECT count(*) FROM dialog WHERE waiting=1) n").one().n;
    const nextAt=expectedWakeAlarm(this.sql,state);
-   const active=!!state.pending;
+   const active=state.pending?.running??!!state.pending;
    return {allowed:!active&&(!queued||state.mode==="listening")&&["active","listening","agent_paused"].includes(state.mode)&&
-      (nextAt===null||nextAt-now>=90000),nextAt,queued,active,generation:state.sequence,
+      (nextAt===null||nextAt-now>=90000),nextAt,queued,active,generation:state.sequence+(state.segmentGeneration??0),
      cloudflareCalls:state.daily.date===new Date(now).toISOString().slice(0,10)?state.daily.cloudflare??0:0};
  }
  async dreamCommit(basis,selections,token){
@@ -479,6 +564,8 @@ export class FirstDemo extends DurableObject {
    return {demo:instance,sourceSha:this.env.DEMO_SOURCE_SHA,status:mode==="active"&&physicalAlarm===null?"blocked":mode,
      mode,nextAt,physicalAlarm,expectedPhysicalAlarm,routingRetryAt,wakes,replies,replyAttempts,memoryWrites,sequence,recentWakes,lastOutcome,daily,
      lifecycle,wakeRouting:s.wakeRouting??null,nextCause:s.alarmCause??null,hasInFlight:!!s.pending,
+     execution:s.pending?.index?{segment:s.pending.index,running:s.pending.running,interruptions:s.pending.interruptions,
+       yields:s.pending.yields,brokerOps:s.pending.brokerOps}:null,
      queuedEvents:lifecycle.pending-lifecycle.leased+s.queue.length+this.sql.exec("SELECT count(*) n FROM event_inbox").one().n+
        this.sql.exec("SELECT count(*) n FROM dialog WHERE waiting=1").one().n};
  }
@@ -491,6 +578,7 @@ export class FirstDemo extends DurableObject {
      scheduleWake(s,s.mode==="active"?now:null,"operator");
      s.interrupt=false;
      s.interruptWake=null;
+     s.wakeEventIds=[];
      return {mode:s.mode};
    });
  }
@@ -527,6 +615,7 @@ export class FirstDemo extends DurableObject {
      s.daily.ingress++;
      }
      const receipt=routeAcceptedWake(s,route,source,now);
+     if(route.wake&&receipt.disposition!=="inactive")rememberWakeInput(s,source,e.id);
      const routingRetryAt=queueWakeRouteRetry(this.sql,s,e,route,now);
      try{saveWakeIngress(this.sql,e,{receivedAt,acceptedAt:now,policy:route,...receipt,
        ...(routingRetryAt===null?{}:{routingRetryAt})},now);}catch{}
@@ -535,23 +624,23 @@ export class FirstDemo extends DurableObject {
    if(result.accepted)this.ctx.waitUntil(this.kickMemory({now:Date.now()}).catch(()=>{}));
    return result;
  }
- async runtime(seq,d={}){
+ async runtime(seq,d={},token){
    const store=this.ctx.storage;
    const state=await store.get(key);
    const watcher=this.env.FirstDemo.getByName("gmail-watch-v1");
    if(d.op==="status"){
      return {mode:state.mode,fallbackMs:state.fallbackMs??idle,retryMs:state.retryMs??idle,mail:await watcher.watchStatus()};
    }
-   if(d.op!=="set"||!state.pending||state.pending.sequence!==seq)return {error:"expired"};
+   if(d.op!=="set"||!liveSegment(state,seq,token))return {error:"expired"};
    for(const k of ["fallbackMs","retryMs","mailMs"]){
      if(d[k]===undefined||d[k]===null)continue;
      if(!Number.isSafeInteger(d[k])||d[k]<0||!Number.isFinite(new Date(Date.now()+d[k]).getTime()))return {error:"invalid_time"};
    }
    if(d.mailMs!==undefined)await watcher.setPolling(d.mailMs);
    return this.mutate((s,now)=>{
-     if(!s.pending||s.pending.sequence!==seq)return {error:"expired"};
+     if(!liveSegment(s,seq,token))return {error:"expired"};
      for(const k of ["fallbackMs","retryMs"])if(d[k]!==undefined)s[k]=d[k]??idle;
-     if(d.retryMs!==undefined)scheduleWake(s,s.pending.expires=now+s.retryMs,"retry");
+     if(d.retryMs!==undefined)scheduleWake(s,s.pending.expires=now+Math.min(s.retryMs,s.pending.opted?watchdogMs:s.retryMs),"retry");
      return {fallbackMs:s.fallbackMs??idle,retryMs:s.retryMs??idle,mailMs:d.mailMs};
    });
  }
@@ -562,11 +651,42 @@ export class FirstDemo extends DurableObject {
      else await t.setAlarm(Date.now()+ms);
    });
  }
- async reserve(seq,kind){
+ async reserve(seq,kind,token){
    return this.mutate(s=>{
-     if(s.mode!=="active"||s.pending?.sequence!==seq)return false;
+     if(s.mode!=="active"||!liveSegment(s,seq,token))return false;
      if(kind==="reply")s.replyAttempts++;else s.daily[kind]=(s.daily[kind]??0)+1;
      return true;
+   });
+ }
+ async reserveInference(sequence,token,route,estimate,name){
+   return this.mutate((s,now)=>{
+     if(s.mode!=="active"||!liveSegment(s,sequence,token))return false;
+     if(estimate&&s.daily.foregroundNeurons===undefined){
+       s.daily.foregroundNeurons=Math.min(foregroundNeurons,(s.daily.cloudflare??0)*40);
+       s.daily.foregroundNeuronsEstimatedOpening=s.daily.foregroundNeurons>0;
+     }
+     if(estimate&&estimate+(s.daily.foregroundNeurons??0)>foregroundNeurons)
+       return {status:429,retryAt:(Math.floor(now/dayMs)+1)*dayMs,resource:"daily_neurons"};
+     if(estimate)s.daily.foregroundNeurons=(s.daily.foregroundNeurons??0)+estimate;
+     s.daily[route]=(s.daily[route]??0)+1;
+     if(name&&s.pending.opted){
+       const usage=s.pending.currentUsage??={calls:{}};
+       usage.calls[name]=(usage.calls[name]??0)+1;
+     }
+     return {day:s.daily.date};
+   });
+ }
+ async accountInference(sequence,token,day,estimate,result,reported){
+   const {prompt_tokens:input,completion_tokens:output}=result?.data?.usage??{};
+   const actual=!estimate?0:Number.isSafeInteger(input)&&input>=0&&Number.isSafeInteger(output)&&output>=0?gemmaNeurons(input,output):
+     Number.isSafeInteger(result?.usage)&&result.usage>=0?gemmaNeurons(0,result.usage):estimate;
+   await this.mutate(s=>{
+     if(estimate&&s.daily.date===day)s.daily.foregroundNeurons=Math.max(0,(s.daily.foregroundNeurons??0)+actual-estimate);
+     if(reported&&Number.isSafeInteger(result?.usage)&&result.usage>=0&&liveSegment(s,sequence,token)&&s.pending.opted){
+       const usage=s.pending.currentUsage??={calls:{}};
+       usage.reported=(usage.reported??0)+1;
+       usage.tokens=(usage.tokens??0)+result.usage;
+     }
    });
  }
  async record(text,sequence,eventId,peer,messageId,firstPart){
@@ -582,6 +702,10 @@ export class FirstDemo extends DurableObject {
        eventId:eventId==null?undefined:String(eventId),mode:eventId==null?"send":"reply",material:eventId==null&&firstPart,eligible:firstPart,
        sourceRef:owner?"dialog:"+dialogSeq:undefined},now);
      if(owner)this.sql.exec("INSERT INTO experience_dialog VALUES(?,?,?)",dialogSeq,id,now+initialRetention);
+     if(s.pending?.sequence===sequence&&s.pending.opted){
+       const usage=s.pending.currentUsage??={calls:{}};
+       usage.sent=(usage.sent??0)+1;
+     }
      return dialogSeq;
    });
  }
@@ -701,7 +825,10 @@ export class FirstDemo extends DurableObject {
      const restored=saved?.update&&event(saved.update,this.env.TELEGRAM_OWNER_ID);
      const route=restored?.id===check.id&&isDirectTelegramMessage(restored)?
        await resolveWakeRoute(()=>this.env.AGENT.onEvent({...restored,source:"telegram"})):null;
-     await this.mutate((s,now)=>finishWakeRouteRetry(this.sql,s,check,route,now));
+     await this.mutate((s,now)=>{
+       const accepted=finishWakeRouteRetry(this.sql,s,check,route,now);
+       if(accepted&&route?.wake)rememberWakeInput(s,"telegram",check.id);
+     });
    }));
  }
  async alarm(){
@@ -714,71 +841,163 @@ export class FirstDemo extends DurableObject {
        return routeChecks.length?{routeChecks}:null;
      }
      const trigger=takeWakeTrigger(s);
-     if(s.pending){s.pending=null;s.outcomes.interrupted_no_replay=(s.outcomes.interrupted_no_replay??0)+1;}
-     recoverInterrupted(this.sql,now);
-     const sequence=++s.sequence;
-     const {messages,freshRemaining}=claimInputs(this.sql,sequence,now,s.queue);
+     const prior=s.pending,resuming=prior?.opted===true,expired=resuming&&prior.running===true;
+     const recovering=resuming&&(expired||prior.recoveredPending===true);
+     if(expired){
+       recoverSegment(this.sql,prior.sequence,now);
+       prior.interruptions++;
+       prior.workMs+=Math.max(0,now-prior.segmentStartedAt);
+       prior.usage=captureUsage(prior.usage,prior.currentUsage??{});
+       this.journal("segment_finished",{wake:prior.sequence,segment:prior.index,status:"interrupted",
+         reason:"watchdog",tokens:prior.currentUsage?.tokens,ms:Math.max(0,now-prior.segmentStartedAt)},now);
+     }
+     if(!resuming){
+       if(prior)s.outcomes.interrupted_no_replay=(s.outcomes.interrupted_no_replay??0)+1;
+       recoverInterrupted(this.sql,now);
+       s.wakes++;
+       s.daily.wakes++;
+       s.lastWake=now;
+       if(s.wakeDays.at(-1)!==s.daily.date)s.wakeDays.push(s.daily.date);
+     }
+     const sequence=resuming?prior.sequence:++s.sequence;
+     const {messages,freshRemaining}=claimInputs(this.sql,sequence,now,s.queue,resuming);
      discardDequeuedWakeRoutes(this.sql);
+     s.wakeEventIds=unseenWakeInputs(this.sql,s.wakeEventIds??[],now);
+     const triggerEventIds=s.wakeEventIds.filter(id=>messages.some(item=>item.inputId===id));
      s.interrupt=false;
      s.interruptWake=null;
-     s.wakes++;wake=s.wakes;s.daily.wakes++;s.lastWake=now;
-     if(s.wakeDays.at(-1)!==s.daily.date)s.wakeDays.push(s.daily.date);
-     // A pre-armed alarm recovers from platform interruption. No retry of uncertain sends.
-     scheduleWake(s,now+(s.retryMs??idle),"retry");s.pending={sequence,expires:s.nextAt};
-     const cause=messages.some(item=>item.source==="external")?"event":messages.length?"telegram":"scheduled";
-     this.journal("wake_started",{wake:sequence,cause,count:messages.length,wakeTrigger:trigger.cause,
+     wake=s.wakes;
+     const initialCause=messages.some(item=>item.source==="external")?"event":messages.length?"telegram":"scheduled";
+     const pending=resuming?prior:{sequence,index:0,startedAt:now,logicalTrigger:trigger,
+       cause:initialCause,reactive:false,interruptions:0,yields:0,budgetYields:0,brokerOps:0,workMs:0,stalls:0};
+     const token=crypto.randomUUID();
+     const expires=now+(resuming?Math.min(s.retryMs??watchdogMs,watchdogMs):s.retryMs??idle);
+     scheduleWake(s,expires,"retry");
+     Object.assign(pending,{index:pending.index+1,token,expires,running:true,segmentStartedAt:now,currentUsage:null,recoveredPending:false});
+     pending.reactive||=messages.length>0;
+     s.pending=pending;
+     s.segmentGeneration=(s.segmentGeneration??0)+1;
+     const segment={index:pending.index,startedAt:now,trigger,triggerEventIds,recovering,limits:segmentLimits};
+     if(!resuming)this.journal("wake_started",{wake:sequence,cause:pending.cause,count:messages.length,wakeTrigger:trigger.cause,
        alarmDueAt:trigger.dueAt,coalesced:trigger.coalesced},now);
-     return {sequence,now,messages,wake:cause,trigger,freshRemaining,carry:lastWork(this.sql,sequence)};
+     return {token,expires,logicalStartAt:pending.startedAt,job:{sequence,now,messages,wake:pending.cause,trigger,segment,
+       freshRemaining,carry:lastWork(this.sql,sequence)}};
    });
    if(!job)return;
    if(job.routeChecks)return this.#retryWakeRoutes(job.routeChecks);
-   job.decisionFormats=await this.decisionFormatHints();
+   const {token,expires,logicalStartAt,job:current}=job;
+   current.decisionFormats=await this.decisionFormatHints();
    let r;
-   const note=recorder(this.ctx,this.env,wake,job.now);
-   const {carry,...tracedJob}=job;
-   note("start",{wake,job:tracedJob,source:this.env.DEMO_SOURCE_SHA,
+   let timedOut=false;
+   const note=recorder(this.ctx,this.env,wake,current.now,current.segment.index);
+   const {carry,...tracedJob}=current;
+   note(current.segment.index===1?"start":"segment_start",{wake,job:tracedJob,source:this.env.DEMO_SOURCE_SHA,
      previous:{decisions:carry.decisions.length,receipts:carry.receipts.length}},true);
    try{
-     const received=wakeIngress(this.sql,job.messages,job.now);
-     if(received.length)note("wake_routing",{trigger:job.trigger,events:received},true);
+     const received=wakeIngress(this.sql,current.messages,current.now);
+     if(received.length)note("wake_routing",{trigger:current.trigger,events:received},true);
    }catch{note("wake_routing_error",{},true);}
-   const io=new Channel(this,job.sequence,note);
-   try{r=await this.env.AGENT.wake(job,io);}catch(e){note("agent_error",{type:e?.name,status:e?.status},true);}
-   const ms=Date.now()-job.now;
-   const mem=await memory(this.env.MEMORY_DB);
+   const watch=executionWatchdog();
+   const io=new Channel(this,current.sequence,note,token,watch);
+   if(current.segment.index>1)watch.arm(expires);
+   try{
+     if(current.segment.index>1||this.sql.exec(`SELECT 1 FROM execution_note
+       UNION ALL SELECT 1 FROM execution_continuations WHERE wake<? AND checkpoint IS NOT NULL LIMIT 1`,current.sequence).toArray().length){
+       const privateKey=await intentKey(this.env);
+       const working=await readWorkingNote(this.sql,privateKey);
+       current.workingNote=working?.text;
+       current.workingNotePrivate=working?.private===true;
+       if(current.segment.index>1)current.resume=await resumeExecution(this.sql,privateKey,current.sequence);
+       else current.previousProgress=await previousProgress(this.sql,privateKey,current.sequence);
+     }
+     const result=await Promise.race([this.env.AGENT.wake(current,io),watch.timeout]);
+     timedOut=result===segmentTimedOut;
+     if(!timedOut)r=result;
+   }catch(e){note("agent_error",{type:e?.name,status:e?.status},true);}
+   finally{watch.clear();}
+   const ms=Date.now()-current.now;
+   if(r?.continuation===true||r===undefined){
+     const continued=await this.mutate((s,now)=>{
+       if(!liveSegment(s,current.sequence,token)||!s.pending.opted||s.mode!=="active")return;
+       const p=s.pending;
+       p.usage=captureUsage(p.usage,timedOut?p.currentUsage??io.stats:io.stats);
+       p.actionStats=addCounters(p.actionStats,r?.stats);
+       p.workMs+=ms;
+       if(r===undefined){
+         recoverSegment(this.sql,current.sequence,now);
+         p.interruptions++;
+         p.recoveredPending=true;
+       }else{
+         p.yields++;
+         if(["model_budget","action_budget","external_budget","wall_time","time_budget","provider_budget","resource_budget"].includes(r.continuationReason))p.budgetYields++;
+       }
+       p.writes=(p.writes??0)+(Number.isSafeInteger(r?.writes)&&r.writes>0?r.writes:0);
+       p.brokerOps+=Number.isSafeInteger(r?.segmentUsage?.external)?r.segmentUsage.external:0;
+       p.running=false;
+       p.stalls=r===undefined||r?.noProgress?Math.min(10,p.stalls+1):0;
+       const delay=Math.min(maxSegmentDelay,firstSegmentDelay*2**p.stalls);
+       const delayUntil=Number.isSafeInteger(r?.resumeAt)?r.resumeAt:now;
+       const due=s.interruptWake?Math.max(now,s.interruptWake.dueAt):Math.max(now+delay,delayUntil);
+       scheduleWake(s,due,timedOut?"retry":"continuation",s.interruptWake?.coalesced??0);
+       const reason=r?.continuationReason??(timedOut?"watchdog":"agent_exception");
+       this.journal("segment_finished",{wake:current.sequence,segment:current.segment.index,
+         status:r?"yielded":"interrupted",reason,
+         tokens:io.stats.tokens,externalUnits:r?.segmentUsage?.external,ms},now);
+       return {next:s.nextAt,usage:p.usage,reason,lifecycle:lifecycleCounts(this.sql,now)};
+     });
+     if(continued){
+       this.cached=null;
+       note("segment_finish",{index:current.segment.index,code:r?"yielded":"interrupted",reason:continued.reason,
+         stats:io.stats,ms,work:continued.usage,next:continued.next,lifecycle:continued.lifecycle},true);
+       this.ctx.waitUntil(this.kickMemory({now:Date.now(),nextAt:continued.next}).catch(()=>{}));
+       return;
+     }
+   }
+   const mem=await memory(this.env.MEMORY_DB,this.dreamStub());
    const stored=mem?.n??null;
    this.cached=null;
    const completed=await this.mutate((s,now)=>{
-     if(s.pending?.sequence!==job.sequence||s.mode!=="active")return;
+     if(!liveSegment(s,current.sequence,token)||s.mode!=="active")return;
+     const pending=s.pending;
      const code=executionCode(r);
-     const retryDelay=recoveryDelay(this.sql,job.sequence,code,r);
-     finishLifecycle(this.sql,job.sequence,code,r,now);
+     const retryDelay=recoveryDelay(this.sql,current.sequence,code,r);
+     s.wakeEventIds=pending.opted?unseenWakeInputs(this.sql,s.wakeEventIds??[],now):
+       (s.wakeEventIds??[]).filter(id=>!current.messages.some(item=>item.inputId===id));
+     if(pending.opted&&r?.listen===true&&s.wakeEventIds.length&&!r.pause&&!s.interruptWake){
+       s.interruptWake={cause:"telegram_reactive",dueAt:now+firstSegmentDelay,coalesced:0};
+     }
+     finishLifecycle(this.sql,current.sequence,code,r,now);
      s.pending=null;s.lastOutcome=code;s.outcomes[code]=(s.outcomes[code]??0)+1;
      s.lastRoute=["cloudflare","gemini","custom"].includes(r?.route)?r.route:null;
-     if(Number.isSafeInteger(r?.writes)&&r.writes>0)s.memoryWrites+=r.writes;
+     s.memoryWrites+=(pending.writes??0)+(Number.isSafeInteger(r?.writes)&&r.writes>0?r.writes:0);
      const entry={wake:s.wakes,at:s.lastWake,code,route:s.lastRoute};
-     const detail={...entry,ms,reactive:job.messages.length>0,initiated:!job.messages.length&&io.stats.sent>0,
-       trigger:job.trigger.cause,alarmLagMs:Math.max(0,job.now-job.trigger.dueAt),coalesced:job.trigger.coalesced,
-       ...io.stats,actions:metrics(r?.stats),stored};
+     const usage=captureUsage(pending.usage,io.stats);
+     const detail={...entry,ms:pending.workMs+ms,wallMs:now-logicalStartAt,reactive:pending.reactive,
+       initiated:!pending.reactive&&usage.sent>0,trigger:pending.logicalTrigger.cause,
+       alarmLagMs:Math.max(0,logicalStartAt-pending.logicalTrigger.dueAt),coalesced:pending.logicalTrigger.coalesced,
+       segments:pending.index,interruptions:pending.interruptions,yields:pending.yields,budgetYields:pending.budgetYields,
+       brokerOps:pending.brokerOps+(Number.isSafeInteger(r?.segmentUsage?.external)?r.segmentUsage.external:0),
+       ...usage,actions:metrics(r?.stats||pending.actionStats?addCounters(pending.actionStats,r?.stats):null),stored};
      this.sql.exec("CREATE TABLE IF NOT EXISTS wake_log(sequence INTEGER PRIMARY KEY,receipt TEXT)");
-     this.sql.exec("INSERT INTO wake_log VALUES(?,?)",job.sequence,JSON.stringify(detail));
-     this.journal("wake_finished",{wake:job.sequence,status:code,route:s.lastRoute,ms,count:r?.stats?.recalls},now);
+     this.sql.exec("INSERT INTO wake_log VALUES(?,?)",current.sequence,JSON.stringify(detail));
+     this.journal("wake_finished",{wake:current.sequence,status:code,route:s.lastRoute,ms:detail.ms,count:r?.stats?.recalls},now);
      s.recentWakes=[...(s.recentWakes??[]),entry].slice(-8);
-     finishWakeSchedule(s,now,r,idle,job.freshRemaining,retryDelay);
+     finishWakeSchedule(s,now,r,idle,Math.max(current.freshRemaining,pending.opted?s.wakeEventIds.length:0),retryDelay);
      // Commit the reading with the receipt. Network I/O starts only after rearming.
      try{enqueue(this,s,reading(this,s,mem,now));}catch{/* The permanent receipt survives a projection failure. */}
-     return {next:s.nextAt,expected:expectedWakeAlarm(this.sql,s),lifecycle:lifecycleCounts(this.sql,now)};
+     return {next:s.nextAt,expected:expectedWakeAlarm(this.sql,s),lifecycle:lifecycleCounts(this.sql,now),usage,detail};
    });
-   note("finish",{code:completed?executionCode(r):"superseded",outcome:r,stats:io.stats,ms,stored,next:completed?.next,
+   note(completed?"finish":"segment_finish",{index:current.segment.index,code:completed?executionCode(r):"superseded",
+     outcome:r,stats:completed?.usage??io.stats,ms:completed?.detail.ms??ms,stored,next:completed?.next,
      lifecycle:completed?.lifecycle},true);
    if(completed){
-     this.ctx.waitUntil(publish(this,job.sequence,completed.expected));
-     this.ctx.waitUntil(this.kickMemory({wake,now:job.now,nextAt:completed.expected,durationMs:ms}).catch(()=>{}));
+     this.ctx.waitUntil(publish(this,current.sequence,completed.expected));
+     this.ctx.waitUntil(this.kickMemory({wake,now:logicalStartAt,nextAt:completed.expected,durationMs:completed.detail.ms}).catch(()=>{}));
    }
  }
  // Authenticated migration and recovery only. Never wake the agent to publish.
  async exportReading(){
-   const mem=await memory(this.env.MEMORY_DB);
+   const mem=await memory(this.env.MEMORY_DB,this.dreamStub());
    const s=await this.ctx.storage.get(key);
    if(s.pending||!s.wakes)return {ok:false};
    if(!this.sql.exec("SELECT 1 FROM obs_outbox LIMIT 1").toArray().length){
@@ -835,10 +1054,12 @@ export class FirstDemo extends DurableObject {
    const review=await this.ctx.storage.get(formatKey);
    if(!review?.ready||review.source!==this.env.DEMO_SOURCE_SHA||review.at<Date.now()-14*86400000)return undefined;
    return Object.fromEntries(["cloudflare","gemini"].map(route=>[route,Object.fromEntries(
-     ["native","structured"].filter(mode=>{
-       const status=review[route]?.[mode+"Status"];
-       return review[route]?.[mode]===true||[200,400,415,422].includes(status);
-     }).map(mode=>[mode,review[route][mode]])
+     ["native","structured"].flatMap(mode=>{
+       const result=review[route]??{};
+       const profile=result[mode+"Profile"];
+       if(result[mode]===true)return [[mode,true],...(["typed","compact"].includes(profile)?[[mode+"Profile",profile]]:[])];
+       return [400,415,422].includes(result[mode+"Status"])?[[mode,false]]:[];
+     })
    )]));
  }
  async testLiveWakePolicy(){
@@ -1005,7 +1226,8 @@ export default {async fetch(req,env){
    const chat=await telegram(env,"getChat",{chat_id:env.TELEGRAM_OWNER_ID});
    return json({bot:bot.result?.username?.toLowerCase()==="missleademobot",webhook:info.result?.url==="https://misslea-first-demo.misslea931.workers.dev/telegram",
      chat:chat.result?.type==="private"&&String(chat.result.id)===env.TELEGRAM_OWNER_ID,status:info.status??200,db:probe.db===true,rpc:probe.rpc===true,
-     vault:probe.vault===true,decisionContract:probe.decisionContract===true,journalReady:probe.journalReady===true});
+     vault:probe.vault===true,decisionContract:probe.decisionContract===true,journalReady:probe.journalReady===true,
+     executionVersion:probe.executionVersion==="segments-v1"?"segments-v1":Number.isSafeInteger(probe.executionVersion)?probe.executionVersion:null});
  }
  return json({},404);
 }};

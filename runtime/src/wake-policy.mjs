@@ -1,6 +1,6 @@
 export const coalesceMs=1500;
 const policyTimeoutMs=2500;
-export const wakeCauses=["scheduled","telegram_reactive","external_reactive","agent_schedule","retry","operator","backlog","recovery"];
+export const wakeCauses=["scheduled","telegram_reactive","external_reactive","agent_schedule","retry","operator","backlog","recovery","continuation"];
 export const wakeRouteReasons=["rule","configured_default","trusted_direct","default_defer","policy_unavailable","policy_invalid",
  "hook_unavailable","hook_invalid","custom_hook","inactive"];
 const routingKeys=["accepted","reactive","deferred","coalesced","errors","suppressed"];
@@ -79,6 +79,7 @@ function react(state,source,now){
      return {disposition:"coalesced",dueAt:state.interruptWake.dueAt};
    }
    state.interruptWake={cause,dueAt,coalesced:0};
+   if(state.pending.running===false&&(state.nextAt===null||dueAt<state.nextAt))scheduleWake(state,dueAt,"continuation");
    return {disposition:"after_active",dueAt};
  }
  if(state.nextAt!=null&&state.nextAt<=dueAt){

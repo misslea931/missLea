@@ -6,6 +6,7 @@ import {fileURLToPath} from "node:url";
 import test from "node:test";
 import {build} from "esbuild";
 import {migrate} from "./fixtures/migrations.mjs";
+import {traceName} from "../src/trace.mjs";
 import {
  claimWakeRouteRetries,coalesceMs,discardDequeuedWakeRoutes,evaluateWakePolicy,expectedWakeAlarm,finishWakeRouteRetry,finishWakeSchedule,
  probeWakePolicy,queueWakeRouteRetry,resolveWakeRoute,routeAcceptedWake,saveWakeIngress,scheduleWake,setupWakeIngress,takeWakeTrigger,wakeIngress
@@ -138,15 +139,15 @@ test("route-only alarms back off durably and discard a check after input leaves 
  db.close();
 });
 
-async function serveWakeFixture(t){
- const bundled=await build({entryPoints:[fileURLToPath(new URL("fixtures/wake.mjs",import.meta.url))],
+async function serveWakeFixture(t,segments=false){
+ const bundled=await build({entryPoints:[fileURLToPath(new URL(segments?"fixtures/segments.mjs":"fixtures/wake.mjs",import.meta.url))],
    bundle:true,external:["cloudflare:workers"],format:"esm",write:false,platform:"browser"});
  const token="test-token";
  const mf=new Miniflare(convertV4MiniflareOptions({workers:[{
    name:"wake",modules:true,script:bundled.outputFiles[0].text,compatibilityDate:"2026-11-16",cf:false,
    d1Databases:{MEMORY_DB:"wake"},
    bindings:{DEMO_ADMIN_TOKEN:token,TELEGRAM_OWNER_ID:"42",TELEGRAM_WEBHOOK_SECRET:token},
-   durableObjects:{FirstDemo:{className:"WakeFixture",useSQLite:true}}
+   durableObjects:{FirstDemo:{className:segments?"SegmentFixture":"WakeFixture",useSQLite:true}}
  }]}));
  t.after(()=>mf.dispose());
  await migrate(await mf.getD1Database("MEMORY_DB"));
@@ -156,7 +157,11 @@ async function serveWakeFixture(t){
  const post=(id,sender=42,text="Fixture input")=>mf.dispatchFetch("https://local/telegram",{method:"POST",
    headers:{"x-telegram-bot-api-secret-token":token},
    body:JSON.stringify({update_id:id,message:{chat:{id:sender,type:"private"},from:{id:sender,is_bot:false},text}})});
- return {host,post,token};
+ return {host,post,token,archive:space.getByName(traceName),reconnect:()=>space.getByName("first-goal-free-v1"),
+   readStatus:async()=>{
+     const response=await mf.dispatchFetch("https://local/status",{headers:{authorization:"Bearer "+token}});
+     return response.ok?response.json():{};
+   }};
 }
 
 test("Workerd coalesces real ingress into one native wake and honors explicit deferral",async t=>{
@@ -227,4 +232,77 @@ test("Workerd rechecks unavailable routing while listening and uses the policy i
  assert.equal(finished.wakes,pending.wakes+1);
  assert.deepEqual(job.ids,[11,12]);
  assert.equal(job.trigger.cause,"telegram_reactive");
+});
+
+test("Workerd resumes a resource-bounded plan and schedules an unseen reactive input",async t=>{
+ const {host,post,archive}=await serveWakeFixture(t,true);
+ await host.armFixture("yield");
+ await post(21);
+ await waitForStatus(host,s=>s.execution?.segment===1&&s.physicalAlarm-Date.now()<120000);
+ for(let i=0;i<30&&!(await host.fixtureState())?.length;i++)await delay(35);
+ await post(22);
+ await host.releaseFixture();
+ const finished=await waitForStatus(host,s=>s.recentWakes?.some(w=>w.wake===27));
+ const [first,second,followup]=await host.fixtureState();
+ assert.equal(first.sequence,1);
+ assert.deepEqual(second,{sequence:1,index:2,physical:second.physical,incoming:["telegram:22","telegram:21"],
+   triggerIds:["telegram:22"],progress:1,hasNote:true,states:["confirmed"],steps:[1,2]});
+ assert.equal(second.physical.cause,"continuation");
+ assert.deepEqual(followup.triggerIds,["telegram:22"]);
+ assert.equal(followup.hasNote,true);
+ assert.equal(followup.priorFingerprints,1);
+ assert.equal(followup.hasPrivateCheckpointField,false);
+ assert.equal(finished.wakes,27);
+ assert.equal(finished.lifecycle.pending,0);
+ const observed=(await host.observe()).wakes.find(w=>w.wake===26);
+ assert.equal(observed.ms>0,true);
+ let trace;
+ for(let i=0;i<30&&!(trace?.complete);i++){await delay(60);trace=await archive.traceRead(26);}
+ assert.equal(trace.complete,true);
+ assert.deepEqual(trace.segments.map(x=>x.code),["yielded","acted"]);
+ assert.equal(JSON.stringify(trace).includes("private fixture working note"),false);
+});
+
+test("Workerd watchdog fences a stale segment and keeps accepted unstarted work",async t=>{
+ const {host,post,archive}=await serveWakeFixture(t,true);
+ await host.armFixture("watchdog");
+ await post(31);
+ await waitForStatus(host,s=>s.execution?.segment===1&&s.physicalAlarm-Date.now()<550);
+ await post(32);
+ const finished=await waitForStatus(host,s=>s.recentWakes?.some(w=>w.wake===27));
+ const [,second,followup]=await host.fixtureState();
+ assert.equal(second.sequence,1);
+ assert.equal(second.index,2);
+ assert.equal(second.physical.cause,"retry");
+ assert.deepEqual(second.incoming,["telegram:32","telegram:31"]);
+ assert.deepEqual(second.states,["confirmed","uncertain"]);
+ assert.deepEqual(second.steps,[2]);
+ assert.equal(await host.fixtureStale(),false);
+ assert.equal(finished.lifecycle.uncertain,1);
+ assert.deepEqual(followup.triggerIds,["telegram:32"]);
+ let trace;
+ for(let i=0;i<30&&trace?.segments?.length!==2;i++){await delay(60);trace=await archive.traceRead(26);}
+ assert.equal(trace.events.some(e=>e.kind==="segment_start"&&e.data.job.segment.recovering),true);
+ assert.equal(trace.events.some(e=>e.kind==="finish"&&e.data.code==="acted"),true);
+});
+
+test("Workerd reclaims the accepted plan after a process abort",async t=>{
+ const {host,post,archive,reconnect,readStatus}=await serveWakeFixture(t,true);
+ await host.armFixture("abort");
+ await post(41);
+ await waitForStatus(host,s=>s.execution?.segment===1&&s.physicalAlarm-Date.now()<1100);
+ for(let i=0;i<30&&!(await host.fixtureState())?.length;i++)await delay(35);
+ await post(42);
+ await host.releaseFixture();
+ const finished=await waitForStatus({status:()=>readStatus().catch(()=>({}))},s=>s.recentWakes?.some(w=>w.wake===27));
+ const [,second,followup]=await reconnect().fixtureState();
+ assert.equal(second.physical.cause,"retry");
+ assert.deepEqual(second.states,["confirmed","uncertain"]);
+ assert.deepEqual(second.steps,[2]);
+ assert.deepEqual(followup.triggerIds,["telegram:42"]);
+ assert.equal(finished.lifecycle.uncertain,1);
+ let trace;
+ for(let i=0;i<30&&trace?.segments?.length!==2;i++){await delay(60);trace=await archive.traceRead(26);}
+ assert.equal(trace.segments[0].code,"interrupted");
+ assert.equal(trace.complete,false);
 });

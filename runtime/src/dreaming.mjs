@@ -79,11 +79,16 @@ export async function commitDream(db,basis,selections,now=Date.now()){
 }
 
 export class Dreaming extends DurableObject {
+ async cycleSummary(){
+   const log=await this.ctx.storage.get("cycle-log-v1");
+   return log?{cycles:log.total,interruptions:log.interruptions,calls:log.calls,tokens:log.tokens,
+     last:log.recent[0]??null}:null;
+ }
  async status(){
    const storage=this.ctx.storage;
-   const [data,budget,gates,next,cp]=await Promise.all([storage.get("status"),storage.get("budget"),
-     storage.get("gates"),storage.getAlarm(),checkpoint(this.env.MEMORY_DB).catch(()=>null)]);
-   return {version:policyVersion,next,...data,checkpoint:cp,budget,gates};
+   const [data,budget,gates,next,cp,cycleLog]=await Promise.all([storage.get("status"),storage.get("budget"),
+     storage.get("gates"),storage.getAlarm(),checkpoint(this.env.MEMORY_DB).catch(()=>null),storage.get("cycle-log-v1")]);
+   return {version:policyVersion,next,...data,checkpoint:cp,budget,gates,cycleLog};
  }
  async nudge(observation={}){
    const now=Date.now();
@@ -104,7 +109,10 @@ export class Dreaming extends DurableObject {
        if(schedule)await t.setAlarm(previous.until+1000);
        return null;
      }
-     const lease={id:crypto.randomUUID(),until:now+leaseTime};
+     const budget=await t.get("budget");
+     if(previous?.start)await this.recordCycle(t,previous,{code:"interrupted",endedAt:now},budget);
+     const lease={id:crypto.randomUUID(),until:now+leaseTime,
+       ...(schedule?{start:now,budget}: {})};
      await t.put("lease",lease);
      if(schedule)await t.setAlarm(lease.until);
      return lease;
@@ -117,12 +125,26 @@ export class Dreaming extends DurableObject {
      if(status){
        const prior=await t.get("status")??{};
        await t.put("status",{...prior,...status});
+       if(lease.start)await this.recordCycle(t,lease,{...status,next,endedAt:Date.now()},await t.get("budget"));
      }
      if(next!==null){
        const alarm=await t.getAlarm();
        if(alarm===null||alarm===lease.until||alarm>next)await t.setAlarm(Math.max(Date.now()+1000,next));
      }
    });
+ }
+ async recordCycle(store,lease,result,budget){
+   const prior=await store.get("cycle-log-v1")??{total:0,interruptions:0,calls:0,tokens:0,recent:[]};
+   // The alarm and the explicit provider check share a lease. Usage deltas
+   // therefore belong to this cycle, including interrupted calls already reserved.
+   const baseline=lease.budget?.until===budget?.until?lease.budget:undefined;
+   const calls=Math.max(0,(budget?.attempts??0)-(baseline?.attempts??0));
+   const tokens=Math.max(0,(budget?.tokens??0)-(baseline?.tokens??0));
+   const cycle={at:lease.start,endedAt:result.endedAt,next:result.next??null,code:result.code,calls,tokens,
+     ...(Number.isSafeInteger(result.pending)?{pending:result.pending}:{}),
+     ...(Number.isSafeInteger(result.lastYield)?{retained:result.lastYield}:{})};
+   await store.put("cycle-log-v1",{total:prior.total+1,interruptions:prior.interruptions+(result.code==="interrupted"?1:0),
+     calls:prior.calls+calls,tokens:prior.tokens+tokens,recent:[cycle,...prior.recent].slice(0,40)});
  }
  async call(route,evidence){
    const now=Date.now();
