@@ -9,6 +9,12 @@ const when=t=>t?stamp(t)+" · "+time(t):"—";
 const span=t=>t==null?"—":t<1000?t+" ms":t<60000?Number((t/1000).toFixed(3))+" s":t<hour?Math.floor(t/60000)+" min":(t>=day?Math.floor(t/day)+"d ":"")+Math.floor(t%day/hour)+"h "+Math.floor(t%hour/60000)+"m";
 const sum=a=>a.length?a.reduce((s,n)=>s+n,0):null;
 const value=n=>n==null?"—":typeof n==="number"?n.toLocaleString("en-US"):n;
+const triggerLabel=w=>({scheduled:"Scheduled",telegram_reactive:"Telegram reaction",external_reactive:"Service reaction",
+ agent_schedule:"Agent timer",retry:"Recovery alarm",recovery:"Decision recovery",operator:"Operator",
+ backlog:"Input backlog"})[w.trigger]??(w.reactive?"With input":"Scheduled");
+const outcomeLabel=w=>({no_action:"No action",acted:"Acted",unrecognized:"Decision rejected",decision_error:"Decision error",
+ execution_error:"Execution error",partial_failure:"Partial failure",listening:"Listening",self_scheduled:"Rescheduled",
+ agent_pause:"Agent paused",routes_unavailable:"Model routes unavailable",wake_failed:"Wake failed"})[w.outcome]??"—";
 const lines=items=>'<dl>'+items.map(([a,b])=>'<div><dt>'+a+'</dt><dd>'+value(b)+'</dd></div>').join("")+'</dl>';
 const label=(n,title)=>'<h2><small>'+n+'</small>'+title+'</h2>';
 const star='<svg width="32" height="32" viewBox="-20 -20 40 40" fill="currentColor"><path d="M0 -20Q1 -2 17 0Q1 2 0 20Q-1 2 -17 0Q-1 -2 0 -20"/><circle r="13" fill="none" stroke="currentColor" stroke-width=".7"/><path stroke="currentColor" d="M-12 -12L12 12M-12 12L12 -12"/></svg>';
@@ -61,7 +67,7 @@ function chart(){
    const w=group[0];
    html+='<button class="point" data-i="'+i+'" aria-label="Inspect '+group.length+' wake(s) at '+when(w.at)+'" style="left:'+x(w.at)+'%;--height:'+(36+15*Math.min(group.length-1,4))+'px"><b>'+(group.length>1?group.length:"")+'</b></button>';
  }
- const details=group=>group.map(w=>'№ '+w.wake+' · '+when(w.at)+':'+new Date(w.at).toISOString().slice(17,19)+(w.ms!=null?' · '+span(w.ms)+(w.reactive?' · Reactive':' · Scheduled'):'')+(w.route?' · '+({cloudflare:"Cloudflare",gemini:"Google",custom:"Custom"})[w.route]:'')).join("<br>");
+ const details=group=>group.map(w=>'№ '+w.wake+' · '+when(w.at)+':'+new Date(w.at).toISOString().slice(17,19)+(w.ms!=null?' · '+span(w.ms)+' · '+triggerLabel(w):'')+(w.route?' · '+({cloudflare:"Cloudflare",gemini:"Google",custom:"Custom"})[w.route]:'')).join("<br>");
  const graph=document.querySelector("#graph");
  graph.innerHTML='<div class="plot">'+gaps+html+'</div><div class="ticks">'+ticks+'</div><div class="readout"><span>'+rows.length+' recorded wake'+(rows.length===1?"":"s")+' · UTC</span><span id="detail"></span></div>';
  const show=i=>{graph.querySelectorAll("button").forEach(b=>b.classList.toggle("selected",+b.dataset.i===i));document.querySelector("#detail").innerHTML=details(groups[i]);};
@@ -90,7 +96,7 @@ function render(){
    const n=Object.values(r.calls).reduce((a,b)=>a+b,0)+(r.actions?.customCalls||0);
    const usage=r.reported+(r.actions?.customUsage||0);
    const used=r.actions?tools.filter(([k])=>r.actions[k]).map(([k])=>k+" × "+r.actions[k]).join(", ")||"None":"—";
-   return '<tr><td>'+r.wake+'</td><td>'+(r.reactive?"Reactive":"Scheduled")+'</td><td>'+n+'</td><td>'+(usage?value(r.tokens+(r.actions?.customTokens||0)):"—")+'</td><td>'+used+'</td></tr>';
+   return '<tr><td>'+r.wake+'</td><td>'+triggerLabel(r)+'</td><td>'+outcomeLabel(r)+'</td><td>'+n+'</td><td>'+(usage?value(r.tokens+(r.actions?.customTokens||0)):"—")+'</td><td>'+used+'</td></tr>';
  }).reverse().join("");
  const changes=k=>m?m.days.reduce((n,r)=>n+r[k],0):null;
  const timed=t.filter(r=>r.ms!=null);
@@ -107,14 +113,24 @@ function render(){
  <section id="vital"><div class="heading">${label("01","Vital Signs")}<div class="switch">${[1,7,30].map((n,i)=>'<button data-days="'+n+'">'+["24h","7d","30d"][i]+'</button>').join("")}</div></div>
  <div class="numbers">${[["Last wake",when(d.last)],["Next scheduled",when(d.next)],["Wakes since launch",d.total],["Mean duration",mean(timed.map(r=>r.ms))]].map(([l,v])=>'<div>'+l+'<strong>'+v+'</strong></div>').join("")}</div>
  <div id="graph"></div>
+ ${d.wakeRouting?`<details><summary>Wake policy</summary>${lines([["Next wake trigger",d.nextTrigger?triggerLabel({trigger:d.nextTrigger}):null],
+ ["Recorded incoming events",d.wakeRouting.accepted],["Reactive admissions",d.wakeRouting.reactive],
+ ["Coalesced inputs",d.wakeRouting.coalesced],["Deferred inputs",d.wakeRouting.deferred],
+ ["Routing errors",d.wakeRouting.errors],["Accepted while paused",d.wakeRouting.suppressed]])}</details>`:""}
+ ${d.lifecycle?`<details><summary>Execution continuity</summary>${lines([["Unsettled inputs",d.lifecycle.pending],
+ ["Inputs deferred",d.lifecycle.deferred],["Unresolved action outcomes",d.lifecycle.uncertain]])}</details>`:""}
  <details><summary>Observation log · ${w.length} of ${d.total} wakes timed${w.length<d.total?" · hatched areas mark gaps":""}</summary>
  ${lines([["First wake · UTC",when(d.started)+" "+new Date(d.started).getUTCFullYear()],["Average interval at rest",mean(rest)],["At reading · host / alarm / memory","Online / "+(d.clock==null?"Unknown":d.clock?"Matched":"Mismatch")+" / "+(m?"Online":"Unavailable")],["Memory checks passed at wake",t.length?t.filter(r=>r.stored!=null).length+" / "+t.length:null]])}
  <div class="scroll"><table><thead><tr><th>Wake</th><th>Start · UTC</th><th>Active</th><th>Rest after</th><th>Memories</th></tr></thead><tbody>${w.map((r,i)=>'<tr><td>'+r.wake+'</td><td>'+when(r.at)+'</td><td>'+span(r.ms)+'</td><td>'+span(r.ms!=null&&w[i+1]?.wake===r.wake+1?w[i+1].at-r.at-r.ms:null)+'</td><td>'+value(r.stored)+'</td></tr>').reverse().join("")}</tbody></table></div></details></section>
  <div class="columns"><section>${label("02","Cognitive Activity")}
  <p>Decision routes · ${routes.length} known wakes</p>
  ${bars([["Cloudflare",successful("cloudflare")],["Google",successful("gemini")],["Custom",successful("custom")]])}
- ${lines([["Model calls",sum(models.map(r=>r[1]).filter(x=>x!=null))],["Reported tokens",usage?sum(t.map(r=>r.tokens+(r.actions?.customTokens||0))):null],["Scheduled / reactive",t.length?t.filter(r=>!r.reactive).length+" / "+t.filter(r=>r.reactive).length:null],["Tool actions",a.length?sum(tools.map(r=>r[1]))??0:null]])}
- <details><summary>Models and tools</summary>${lines(models)}${bars(tools)}<p>Token usage returned for ${usage??0} calls. Custom names stay private.</p>${t.length?'<div class="scroll"><table><thead><tr><th>Wake</th><th>Trigger</th><th>Calls</th><th>Tokens</th><th>Tools</th></tr></thead><tbody>'+breakdown+'</tbody></table></div>':""}</details></section>
+ ${lines([["Model calls",sum(models.map(r=>r[1]).filter(x=>x!=null))],["Reported tokens",usage?sum(t.map(r=>r.tokens+(r.actions?.customTokens||0))):null],["Wakes with incoming events",t.length?t.filter(r=>r.reactive).length:null],["Tool actions",a.length?sum(tools.map(r=>r[1]))??0:null]])}
+ <details><summary>Models and tools</summary>${lines(models)}
+ ${a.some(r=>r.actions.nativeDecisions!=null)?lines([["Native decisions",total("nativeDecisions")],
+ ["Structured decisions",total("structuredDecisions")],["Compatible JSON decisions",total("jsonDecisions")],
+ ["Format rejections / recovered",total("formatRejected")+" / "+total("formatRecovered")]]):""}
+ ${bars(tools)}<p>Token usage returned for ${usage??0} calls. Custom names stay private.</p>${t.length?'<div class="scroll"><table><thead><tr><th>Wake</th><th>Trigger</th><th>Outcome</th><th>Calls</th><th>Tokens</th><th>Tools</th></tr></thead><tbody>'+breakdown+'</tbody></table></div>':""}</details></section>
  <section>${label("03","Living Memory")}<div class="large">${value(m?.n)} <i>memories</i></div>
  ${lines([["Added / revised / forgotten",m?[1,2,3].map(changes).join(" / "):null],["Oldest memory",m?.oldest?span(d.asOf-m.oldest):null],["Recall events",total("recalls")],["Self-model edits",changes(4)],
  ["Dream batches / recollections",m?.dreaming?[m.dreaming.batches,m.dreaming.retained].map(value).join(" / "):null],

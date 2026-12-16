@@ -1,10 +1,16 @@
+import {wakeCauses} from "./wake-policy.mjs";
+import {lifecycleCounts} from "./lifecycle.mjs";
+
 const count=x=>Number.isSafeInteger(x)&&x>=0?x:null;
 const day=86400000;
+const outcomes=["no_action","acted","unrecognized","decision_error","execution_error","partial_failure",
+ "listening","self_scheduled","agent_pause","routes_unavailable","wake_failed"];
 export const tools="telegram model send reply history remember revise memory experience sql fetch patch github worker session inventory secret storage config api pause sleep observe journal".split(" ");
 export function metrics(v){
  if(!v||typeof v!=="object")return null;
  const out={};
- for(const k of [...tools,"recalls","changes","programs","connected","disconnected","resources","customCalls","customUsage","customTokens"])out[k]=count(v[k]);
+ for(const k of [...tools,"recalls","changes","programs","connected","disconnected","resources","customCalls","customUsage","customTokens",
+   "nativeDecisions","structuredDecisions","jsonDecisions","formatRejected","formatRecovered"])out[k]=count(v[k]);
  return out;
 }
 // No memory text or row identifiers are copied. Track actual SQL mutations, including direct writes.
@@ -38,8 +44,10 @@ export async function memory(db){
 const first=["10:28:24","10:28:45","10:29:05","10:34:18","10:46:53"].map((t,i)=>({wake:i+1,at:Date.parse("2026-12-12T"+t+"Z")}));
 // Keep only the public projection in the outbox. Wake receipts already live in SQLite.
 function project(r){
- const {wake,at,route,ms,reactive,calls,tokens,reported,actions,initiated,stored}=r;
- return {wake,at,route:["gemini","cloudflare","custom"].includes(route)?route:null,ms,reactive,calls,tokens,reported,actions,initiated,stored};
+ const {wake,at,route,ms,reactive,calls,tokens,reported,actions,initiated,stored,trigger,alarmLagMs,coalesced,code}=r;
+ return {wake,at,route:["gemini","cloudflare","custom"].includes(route)?route:null,ms,reactive,calls,tokens,reported,actions,initiated,stored,
+   ...(wakeCauses.includes(trigger)?{trigger,alarmLagMs:count(alarmLagMs),coalesced:count(coalesced)}:{}),
+   ...(outcomes.includes(code)?{outcome:code}:{})};
 }
 export function reading(host,state,mem,now){
  const sql=host.sql;
@@ -51,7 +59,11 @@ export function reading(host,state,mem,now){
  UNION ALL SELECT at,1,peer FROM obs_sent)
  SELECT at/86400000*86400000 AS date,sum(1-sent) AS incoming,sum(sent) AS outgoing,count(distinct peer) AS people,max(at)/3600000*3600000 AS last FROM messages GROUP BY date ORDER BY date DESC LIMIT 366`,Number(host.env.TELEGRAM_OWNER_ID)).toArray();
  const people=sql.exec("SELECT count(distinct peer) n FROM (SELECT CASE WHEN role='owner' THEN ? ELSE json_extract(payload,'$.message.from.id') END peer FROM dialog JOIN updates USING(update_id) UNION SELECT peer FROM obs_sent UNION SELECT ? WHERE EXISTS(SELECT 1 FROM dialog WHERE role='lea'))",Number(host.env.TELEGRAM_OWNER_ID),Number(host.env.TELEGRAM_OWNER_ID)).one().n;
+ const wakeRouting=state.wakeRouting?Object.fromEntries(["accepted","reactive","deferred","coalesced","errors","suppressed"]
+   .map(k=>[k,count(state.wakeRouting[k])])):null;
+ const {pending,deferred,uncertain}=lifecycleCounts(sql,now);
  return {asOf:now,started:first[0].at,total:state.wakes,last:state.lastWake,next:state.nextAt,active:!!state.pending,
+   wakeRouting,nextTrigger:wakeCauses.includes(state.alarmCause)?state.alarmCause:null,lifecycle:{pending,deferred,uncertain},
    clock:null,mode:state.mode,social,people,memory:mem,wakes:(state.recentWakes??[]).map(project)};
 }
 export function expand(sql,base,sequence){

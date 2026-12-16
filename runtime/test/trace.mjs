@@ -4,6 +4,7 @@ import {DatabaseSync} from "node:sqlite";
 import {registerHooks} from "node:module";
 import {setupArchive,readArchive,append,purge,ttl,scrub,recorder} from "../src/trace.mjs";
 import {buildContext,currentEvents,historyContext,requestBody} from "../src/context-builder.mjs";
+import {decisionRequest,readDecision,decisionProbe} from "../src/decision-protocol.mjs";
 
 const hook=registerHooks({resolve(specifier,context,next){
  if(specifier==="cloudflare:workers")return {shortCircuit:true,url:"data:text/javascript,export class WorkerEntrypoint{}"};
@@ -102,14 +103,15 @@ test("trace failure cannot abort execution",async()=>{
 });
 
 const owner={id:8,experienceId:"owner-event",role:"owner",text:"new current request"};
-async function play(raws,history=[],down=false,overrides={},messages=[]){
+async function play(raws,history=[],down=false,overrides={},messages=[],routes=[{provider:"cloudflare",decisionMode:"json"}]){
  const events=[],sends=[],inputs=[],deliveries=[],journal=[];
  const io={history:async()=>history,traceEvent:async(kind,data)=>{if(down)throw Error();events.push({kind,data});},
   experienceEvent:async(kind,data)=>journal.push({kind,data}),
-  model:async(provider,system,context)=>{
-    inputs.push({provider,system,context});
+  model:async(provider,system,context,model,body)=>{
+    inputs.push({provider,system,context,body});
     if(!raws.length)throw Error();
-    return {raw:raws.shift()};
+    const raw=raws.shift();
+    return raw?.mockProviderResponse??{raw};
   },
   send:async(text,eventId,chatId)=>{
     sends.push(text);
@@ -117,7 +119,7 @@ async function play(raws,history=[],down=false,overrides={},messages=[]){
     return {ok:true,sent:1,receipts:[{messageId:23,dialogSeq:61,status:"confirmed",chars:text.length}]};
   }};
  const env={MEMORY_DB:{prepare(){return {all:async()=>({results:[]})};}},
- BROKER:{fetch:async()=>Response.json({value:[{provider:"cloudflare"}]})}};
+ BROKER:{fetch:async()=>Response.json({value:routes})}};
  Object.assign(io,overrides);
  const result=await think(env,io,{sequence:10,now:8,messages,wake:messages.length?"telegram":"scheduled"});
  return {result,inputs,sends,events,deliveries,journal};
@@ -150,11 +152,93 @@ test("reject ambiguous or malformed batches before any side effects",async()=>{
    {...send,chatId:42},{actions:[send,null]},{actions:[send,{reply:"hi"}]},
    {actions:[send,{action:"remember"}]},{actions:[send,{action:"bogus"}]},
    {actions:[send,{action:"sleep",minutes:1}],afterMs:0},{...send,again:"false"},{actions:[],afterMs:"null"}]){
-   const a=await play([x,{reply:"fallback"}],[1,2]);
-   assert.equal(a.result.code,"unrecognized",JSON.stringify(x));
+   const a=await play([x,x],[1,2]);
+   assert.equal(a.result.code,"decision_error",JSON.stringify(x));
    assert.deepEqual(a.sends,[]);
-   assert.equal(a.inputs.length,1);
+   assert.equal(a.inputs.length,2);
  }
+});
+
+test("native function and structured responses normalize only the declared decision shape",async()=>{
+ const native={actions:[{tool:"history",arguments:{limit:4}},{tool:"memory",arguments:{op:"search",query:"paper lantern"}}],again:true};
+ const quiet={actions:[],again:false};
+ for(const route of ["cloudflare","gemini"]){
+   const requests=[];
+   const verified=await decisionProbe(route,async(_,body)=>{
+     requests.push(body);
+     if(!body.tools)return {raw:JSON.stringify(quiet)};
+     return route==="cloudflare"?{data:{choices:[{message:{tool_calls:[{function:{name:"submit_decision",arguments:JSON.stringify(native)}}]}}]}}:
+       {data:{candidates:[{content:{parts:[{thought:true,text:"hidden"},{functionCall:{name:"submit_decision",args:native}}]}}]}};
+   });
+   assert.equal(verified.native,true,JSON.stringify(verified));
+   assert.equal(verified.structured,true,JSON.stringify(verified));
+   assert.equal(requests.length,2);
+   assert.equal(route==="cloudflare"?requests[0].tool_choice.function.name:requests[0].toolConfig.functionCallingConfig.mode,
+     route==="cloudflare"?"submit_decision":"ANY");
+   assert.ok(route==="cloudflare"?requests[1].response_format.json_schema:requests[1].generationConfig.responseJsonSchema);
+ }
+ assert.equal(readDecision("json","cloudflare",{raw:{actions:[{memory:{op:"search"}}]}}).reason,"invalid_action");
+ for(const args of ['{"actions":[],"actions":[{"tool":"send","arguments":{"text":"bad"}}]}',
+   {actions:[{tool:"history",arguments:{action:"send",limit:1}}]}]){
+   assert.ok(readDecision("native","cloudflare",{data:{tool_calls:[{name:"submit_decision",arguments:args}]}}).reason);
+ }
+ const calls=[{name:"submit_decision",arguments:quiet},{name:"submit_decision",arguments:native}];
+ assert.equal(readDecision("native","cloudflare",{data:{tool_calls:calls}}).reason,"native_call");
+});
+
+test("a format failure can use a structured replacement without executing its rejected batch",async()=>{
+ const bad={actions:[{tool:"send",arguments:{text:"must not run"}},{tool:"reply",arguments:{}}]};
+ const good={actions:[{tool:"reply",arguments:{text:"accepted after format repair"}}]};
+ const a=await play([{mockProviderResponse:{data:{tool_calls:[{name:"submit_decision",arguments:bad}]}}},good],
+   [],false,{},[owner],[{provider:"cloudflare"}]);
+ assert.deepEqual(a.sends,["accepted after format repair"]);
+ assert.equal(a.result.stats.structuredDecisions,1);
+ assert.equal(a.result.stats.formatRejected,1);
+ assert.equal(a.result.stats.formatRecovered,1);
+ assert.deepEqual(a.inputs[0].body.tool_choice,{type:"function",function:{name:"submit_decision"}});
+ assert.equal(a.inputs[1].body.response_format.type,"json_schema");
+ assert.match(a.inputs[1].system,/rejected before execution/);
+ for(const e of a.events.filter(e=>e.kind==="context")){
+   const body=a.inputs[e.data.attempt-1].body;
+   assert.equal(e.data.inputBytes,Buffer.byteLength(JSON.stringify(body)));
+ }
+});
+test("dispatch waits for a durable decision and receipt storage precedes diagnostics",async()=>{
+ const send={action:"send",text:"a deliberate action"};
+ for(const hook of ["beginDecision","beginAction"]){
+   const a=await play([send],[],false,{[hook]:()=>false});
+   assert.equal(a.result.code,"decision_error");
+   assert.equal(a.result.technicalFailure,true);
+   assert.deepEqual(a.sends,[]);
+ }
+ const order=[];
+ const a=await play([send],[],false,{
+   beginDecision:()=>true,
+   beginAction:id=>{order.push("dispatch");return id==="10:1:0";},
+   finishAction:(id,encoded)=>{
+     order.push("receipt");
+     const receipt=JSON.parse(encoded);
+     return receipt.actionId===id&&receipt.state==="confirmed"&&receipt.delivered.text===send.text;
+   },
+   experienceEvent:kind=>{if(kind==="action_result")order.push("diagnostic");}
+ });
+ assert.deepEqual(a.sends,[send.text]);
+ assert.equal(a.result.code,"acted");
+ assert.deepEqual(order,["dispatch","receipt","diagnostic"]);
+});
+test("an input reference permits an explicit disposition while quiet settles fully presented inputs",async()=>{
+ const full={...owner,inputId:"telegram:8"};
+ const clipped={...owner,id:9,inputId:"telegram:9",text:"x".repeat(3000)};
+ const displayed=[];
+ const result=await play([{actions:[]}],[],false,{
+   beginDecision:(_iteration,_route,_actions,visible,quiet)=>{
+     displayed.push(...visible);
+     return quiet.length===1;
+   }
+ },[full,clipped]);
+ assert.deepEqual(displayed,["telegram:8","telegram:9"]);
+ assert.equal(result.result.code,"no_action");
+ assert.deepEqual(result.result.quietInputIds,["telegram:8"]);
 });
 test("failed, partial, uncertain and unavailable outcomes",async()=>{
  const a={action:"send",text:"ok"};

@@ -40,13 +40,14 @@ export function scrub(input,env){
    if(Array.isArray(v))return v.map(x=>walk(x,depth+1));
    if(typeof v!=="object")return mask();
    const out=Object.create(null);
+   const tool=v.action??v.tool;
    for(const [k,x] of Object.entries(v)){
      const key=walk(k,depth+1);
-     if(protectedTools.has(v.action)&&k==="result"){
+     if(protectedTools.has(tool)&&k==="result"){
        const receipt=x?.value??x;
        out[key]={withheld:mask(),...Object.fromEntries(Object.entries(typeof receipt==="object"?receipt??{}:{}).filter(([a,b])=>
           safeReceipt.has(a)&&(typeof b==="boolean"||typeof b==="number"||typeof b==="string"&&["error","status"].includes(a)&&/^[a-z_]{1,32}$/.test(b)&&!secrets.includes(b))))};
-     }else if(protectedTools.has(v.action)&&!["action","op","service","method","format","error","origin"].includes(k)){
+     }else if(protectedTools.has(tool)&&!["action","tool","op","service","method","format","error","origin"].includes(k)){
        out[key]=mask();
      }else out[key]=walk(x,depth+1,k);
    }

@@ -1,10 +1,10 @@
 # Decision execution
 
-The [interpreter](../runtime/src/agent.mjs) validates the full decision before dispatch. Miss Lea keeps her original identity and purpose. Only the current response can issue commands. The executor reads live inputs and tool receipts. Runtime Trace is a separate diagnostic record.
+The [interpreter](../runtime/src/agent.mjs) validates the full decision before dispatch. Miss Lea keeps her original identity and purpose. Only the current validated decision can issue commands. The [Agent Core](agent-core.md) describes the native function, structured output, compatibility and bounded repair paths. The executor reads live inputs and durable receipts. Runtime Trace is a separate diagnostic record.
 
-Use an ordered `actions` array with an action discriminator on each entry, or one action with its arguments at the top level. One nonblank string under `reply`, `send` or `remember` is also recognized. The JSON parser checks raw strings for duplicate keys. A provider SDK that already converted JSON to an object may have discarded duplicates.
+Native and structured requests use ordered `actions` with `tool` and `arguments` per entry. The compatibility path accepts an `actions` array with an `action` discriminator, or one action with its arguments at the top level. One nonblank string under `reply`, `send` or `remember` is also recognized. The JSON parser checks raw strings for duplicate keys. A provider SDK that already converted JSON to an object may have discarded duplicates.
 
-Unknown actions, unsupported arguments, invalid control fields and conflicting clock choices reject the batch before effects. An omitted or explicitly null `afterMs` selects the existing idle schedule. The broker and individual tools validate provider-specific details. A malformed decision terminates the current decision. Provider availability failures can use the next configured route. The trace retains the response after redaction, its validation or dispatch outcome, ordered calls and receipts.
+Unknown actions, unsupported arguments, invalid control fields and conflicting clock choices reject the batch before effects. An omitted or explicitly null `afterMs` selects the existing idle schedule. The broker and individual tools validate provider-specific details. A malformed attempt can receive a bounded correction before any execution. Provider availability failures can use the next configured route. The trace retains the response after redaction, its validation or dispatch outcome, ordered calls and receipts.
 
 ## Context and delivery
 
@@ -17,7 +17,8 @@ The [Context Builder](../runtime/src/context-builder.mjs) builds the provider re
 | Outcome | Meaning |
 | --- | --- |
 | no_action | Valid quiet plan such as an empty object or empty actions |
-| unrecognized | Non-executable or ambiguous decision |
+| unrecognized | Historical outcome for a non-executable or ambiguous decision |
+| decision_error | Decision format recovery, intention storage or receipt storage exhausted |
 | acted | At least one successful instrumented action, no observed failures |
 | execution_error | Failed or unconfirmed execution, including a failed dependency |
 | partial_failure | Both confirmed work and a failure, or partial delivery |

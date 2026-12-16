@@ -1,6 +1,6 @@
 # Life Observatory
 
-[Open the site](https://misslea931.github.io/) · [Read the measurements](https://raw.githubusercontent.com/misslea931/misslea931.github.io/observatory/latest.json)
+[Open Observatory](https://misslea931.github.io/observatory/) · [Read the measurements](https://raw.githubusercontent.com/misslea931/misslea931.github.io/observatory/latest.json)
 
 ## Static publication
 
@@ -22,7 +22,10 @@ You can change agent-side observation in your running module. The independent re
 
 - All times use UTC. Launch means the first native wake. Five early times are [commissioning receipts](../../docs/first-demo-status.md) at second precision. The live counter includes earlier wakes without surviving detail. No events are interpolated. The scale shows recorded starts. Nearby starts share a marker, and the number gives the group size. The log shows measured durations and the gaps between consecutive measured events. Time at rest includes waiting for the scheduler.
 - A reading tests the host, alarm agreement and D1 query at that instant. This cannot establish continuous uptime. Native alarms and database triggers continue recording without visitors.
-- Decision routes refer to the final selected provider. Attempt counts include retries on the standard model path. Only known default models have public names. Token sums cover returned usage only. Scheduled means no input in the wake batch. Tools count requested actions, including unsuccessful attempts. Direct custom code may bypass instrumentation.
+- Decision routes refer to the final selected provider. Attempt counts include retries on the standard model path. Only known default models have public names. Token sums cover returned usage only. Tools count requested actions, including unsuccessful attempts. Direct custom code may bypass instrumentation.
+- The alarm trigger identifies the timer that started a wake. The input count describes the newly admitted work, including arrivals waiting for an ordinary timer. Older records preserve whether inputs were present. Wake outcomes distinguish valid quiet decisions, exhausted format recovery and execution errors.
+- The wake policy rollup counts accepted inputs, reactive admissions, coalesced arrivals, deferred inputs, routing errors and inputs held during a pause. A routing error can also count as a deferral. Matching rule details, event identifiers and exact intake timing remain in the private trace.
+- Execution continuity reports aggregate unsettled inputs, deferred inputs and unresolved action outcomes at the reading. No individual input or action is identified.
 - The memory total covers current rows. D1 triggers count insertions, updates and deletions by UTC day from installation. Updates can include metadata. Changes to values, goals and beliefs are the operational measure of self-model changes. A recall is a nonempty context load or recognized SQL read.
 - Memory telemetry includes cumulative Stream of Experience intake, material events, compaction, expiry and capture losses, plus Dreaming checkpoints, retained recollections and storage pressure. The counts describe the last published wake. Content, source IDs, work decisions and model gate details stay private.
 - Evolution records agent-mediated deployments, including repeated publications of a program, binding and migration declarations, removals and acquisition or local removal of service handles. Local removal does not imply provider revocation. External changes may be invisible.

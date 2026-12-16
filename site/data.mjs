@@ -193,7 +193,7 @@ export const nodes=[
     "owner": "external",
     "status": "verified",
     "subtitle": "Same first Demo instance",
-    "detail": "The original Durable Object retains the clock, identity and dialogue. A private RPC channel provides model access and Telegram sends.",
+    "detail": "The original Durable Object retains the clock, identity, dialogue and lifecycle ledger. A private RPC channel carries model requests and scoped action receipts.",
     "tags": [
       "RPC",
       "Cloudflare"
@@ -222,7 +222,7 @@ export const nodes=[
     "owner": "hybrid",
     "status": "verified",
     "subtitle": "Selected events and timers",
-    "detail": "Miss Lea can set wake times, choose which events interrupt sleep, wait without a timer, or edit the fallback and recovery delays.",
+    "detail": "Verified private Telegram messages have a short coalescing window by default. Miss Lea can set wake times, choose which events interrupt sleep, or wait without a timer.",
     "tags": [
       "Wake policy"
     ],
@@ -236,7 +236,7 @@ export const nodes=[
     "owner": "external",
     "status": "verified",
     "subtitle": "One continuous history",
-    "detail": "The host keeps counters, pending input, dialogue and wake receipts. The latest eight receipts form the status view.",
+    "detail": "The host tracks received input, active claims, validated intentions, dispatch and receipts. Technical failures can carry unresolved work to a later wake.",
     "tags": [
       "SQLite",
       "Events"
@@ -251,7 +251,7 @@ export const nodes=[
     "owner": "internal",
     "status": "verified",
     "subtitle": "Tools and provider connections",
-    "detail": "Agent code can add tools, create named Workers, choose provider APIs and edit broker profiles. Provider consent can still be required.",
+    "detail": "A shared catalog validates model decisions and supplies tool names to the provider format. Miss Lea can extend her tool code, Worker deployments and broker profiles.",
     "tags": [
       "HTTPS",
       "Code",

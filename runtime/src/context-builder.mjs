@@ -16,7 +16,8 @@ export function currentEvents(messages=[]){
  return messages.map((e,index)=>{
    const source=e.source??"telegram";
    const id=e.id??e.update?.update_id??`unidentified:${index}`;
-   const common={id,experienceId:e.experienceId,source,role:e.role??"external",observedAt:e.observedAt??e.at};
+   const common={id,inputId:e.inputId,delivery:e.delivery,experienceId:e.experienceId,
+     source,role:e.role??"external",observedAt:e.observedAt??e.at};
    if(source!=="telegram")return {...common,kind:e.kind,...short(e.text,2400),data:e.data};
    const {kind,entry,message}=telegramBody(e.update);
    const chatId=message?.chat?.id;
@@ -146,7 +147,7 @@ function eventHeader({data,attachment,sender,text,...reference}){
 const latest=(array,limit=24)=>array.slice(-limit).reverse();
 const maxItem=(candidate,fallback,limit)=>size(candidate)<=limit?[candidate,fallback]:[fallback];
 
-export function buildContext({job,iteration,events,decisions,receipts,history,memories,system,candidate,reduction=1}){
+export function buildContext({job,iteration,events,decisions,receipts,history,memories,system,candidate,serializeRequest,reduction=1}){
  const route=candidate.profile||candidate.origin||candidate.handle?"custom":candidate.provider;
  // Input caps reserve completion space even for an unfamiliar custom model.
  // Measure the actual JSON body in UTF-8 bytes, including escaped context,
@@ -155,23 +156,31 @@ export function buildContext({job,iteration,events,decisions,receipts,history,me
  const maximum=Number.isSafeInteger(configured)?Math.max(8000,Math.min(48000,configured)):
    route==="gemini"?24000:18000;
  const ceiling=maximum-768;
+ const serialize=serializeRequest??(encoded=>requestBody(route,system,encoded,candidate.model));
+ const previous=job.carry??{decisions:[],receipts:[]};
  const context={
-   situation:{wake:job.wake,sequence:job.sequence,now:job.now,newEvents:[],omitted:events.length},
-   work:{iteration,decisions:[],omittedDecisions:decisions.length,receipts:[],omittedReceipts:receipts.length},
+   situation:{wake:job.wake,trigger:job.trigger,sequence:job.sequence,now:job.now,newEvents:[],pendingEvents:[],omitted:events.length},
+   work:{iteration,decisions:[],omittedDecisions:decisions.length,receipts:[],omittedReceipts:receipts.length,
+     previous:{decisions:[],actions:[],more:!!previous.more}},
    history:{pastDialogue:[],omitted:history.length},
    memory:{recollections:[],omitted:memories.length}};
- const frame=bytes(JSON.stringify(requestBody(route,system,JSON.stringify(context),candidate.model)));
+ const frame=bytes(JSON.stringify(serialize(JSON.stringify(context))));
  let room=Math.max(0,ceiling-frame);
  const situationBudget=Math.floor(room*(events.length?(receipts.length?0.62:0.78):0));
  const orderedEvents=events.map((value,index)=>({value,index})).sort((a,b)=>
    Number(b.value.role==="owner")-Number(a.value.role==="owner")||a.index-b.index);
- room-=append(orderedEvents,context.situation.newEvents,situationBudget,({value,index})=>{
+ const included=[];
+ room-=append(orderedEvents,included,situationBudget,({value,index})=>{
    const clipped={...eventHeader(value),...short(value.text,700),index};
    const full={...value,index};
    return [...maxItem(full,clipped,4200),{...eventHeader(value),index}];
  });
- context.situation.newEvents.sort((a,b)=>a.index-b.index);
- for(const entry of context.situation.newEvents)delete entry.index;
+ included.sort((a,b)=>a.index-b.index);
+ for(const entry of included){
+   delete entry.index;
+   const field=!entry.delivery||entry.delivery.state==="new"?"newEvents":"pendingEvents";
+   context.situation[field].push(entry);
+ }
  const newestReceipt=receipts.at(-1);
  const recentDelivery=receipts.findLast(receipt=>receipt.delivered);
  const workItems=[...new Set([newestReceipt,recentDelivery,...latest(receipts)].filter(Boolean))];
@@ -181,12 +190,20 @@ export function buildContext({job,iteration,events,decisions,receipts,history,me
    [decision,{...decision,actions:[],omittedActions:decision.actions.length+decision.omittedActions}]);
  context.work.receipts.sort((a,b)=>a.iteration-b.iteration||a.index-b.index);
  context.work.decisions.reverse();
+ const carryBudget=Math.min(2600,Math.floor(room*0.5));
+ const usedCarry=append(latest(previous.receipts,12),context.work.previous.actions,carryBudget,item=>
+   [item,{...item,intent:undefined,receipt:undefined}]);
+ room-=usedCarry;
+ room-=append(latest(previous.decisions,4),context.work.previous.decisions,Math.min(room,500),item=>[item]);
+ context.work.previous.actions.reverse();
+ context.work.previous.decisions.reverse();
+ context.work.previous.more||=previous.receipts.length>context.work.previous.actions.length;
  room=Math.floor(room*reduction);
  room-=append(latest(history),context.history.pastDialogue,Math.floor(room*(memories.length?0.45:0.85)),x=>[x]);
  append(memories,context.memory.recollections,room,x=>[x]);
  context.history.pastDialogue.reverse();
  const omitted={
-   events:events.length-context.situation.newEvents.length,
+   events:events.length-included.length,
    decisions:decisions.length-context.work.decisions.length,
    receipts:receipts.length-context.work.receipts.length,
    history:history.length-context.history.pastDialogue.length,
@@ -197,6 +214,8 @@ export function buildContext({job,iteration,events,decisions,receipts,history,me
  context.history.omitted=omitted.history;
  context.memory.omitted=omitted.memories;
  const encoded=JSON.stringify(context);
- return {encoded,inputBytes:bytes(JSON.stringify(requestBody(route,system,encoded,candidate.model))),
-   maxRequestBytes:ceiling,omitted};
+ const visibleInputIds=included.filter(e=>e.inputId).map(e=>e.inputId);
+ const quietEligibleInputIds=included.filter(e=>e.inputId&&!e.detailsOmitted&&!e.textTruncated).map(e=>e.inputId);
+ return {encoded,inputBytes:bytes(JSON.stringify(serialize(encoded))),maxRequestBytes:ceiling,omitted,
+   visibleInputIds,quietEligibleInputIds};
 }

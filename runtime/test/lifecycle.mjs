@@ -1,0 +1,141 @@
+import assert from "node:assert/strict";
+import {DatabaseSync} from "node:sqlite";
+import test from "node:test";
+import {setupLifecycle,claimInputs,persistDecision,startAction,completeAction,settleInput,finishLifecycle,recoveryDelay,
+ completeReplyInput,recoverInterrupted,lastWork,inspectWork,recoverAuditedInputs,lifecycleCounts} from "../src/lifecycle.mjs";
+import {currentEvents,buildContext} from "../src/context-builder.mjs";
+
+const now=Date.parse("2026-12-16T10:00:00Z");
+function fixture(){
+ const db=new DatabaseSync(":memory:");
+ const sql={exec(query,...args){
+   const statement=db.prepare(query);
+   if(statement.columns().length)return {toArray:()=>statement.all(...args),[Symbol.iterator]:()=>statement.iterate(...args)};
+   return {rowsWritten:Number(statement.run(...args).changes)};
+ }};
+ for(const statement of [
+   "CREATE TABLE dialog(seq INTEGER PRIMARY KEY,update_id INTEGER,role TEXT,text TEXT,at INTEGER,waiting INTEGER)",
+   "CREATE TABLE updates(update_id INTEGER PRIMARY KEY,payload TEXT)",
+   "CREATE TABLE experience_dialog(seq INTEGER PRIMARY KEY,event_id TEXT)",
+   "CREATE TABLE event_inbox(id TEXT PRIMARY KEY,body TEXT)",
+   "CREATE TABLE wake_replies(update_id INTEGER PRIMARY KEY,sequence INTEGER,chat_id INTEGER,status TEXT)",
+   "CREATE TABLE wake_log(sequence INTEGER PRIMARY KEY,receipt TEXT)"
+ ])sql.exec(statement);
+ setupLifecycle(sql);
+ const incoming=(id,waiting=1)=>{
+   sql.exec("INSERT INTO dialog VALUES(?,?,'owner',?,?,?)",id,id,"A private input "+id,now,waiting);
+   sql.exec("INSERT INTO experience_dialog VALUES(?,?)",id,"experience-"+id);
+   sql.exec("INSERT INTO updates VALUES(?,?)",id,JSON.stringify({update_id:id,message:{chat:{id:42}},_dialogTextField:"text"}));
+ };
+ return {sql,incoming};
+}
+
+test("retains unsettled messages through rejected plans and exposes them once as ongoing inputs",()=>{
+ const {sql,incoming}=fixture();
+ incoming(9);incoming(10);
+ const first=claimInputs(sql,1,now);
+ assert.deepEqual(first.messages.map(e=>e.delivery.state),["new","new"]);
+ assert.equal(recoveryDelay(sql,1,"decision_error",{}),30000);
+ assert.equal(recoveryDelay(sql,1,"decision_error",{listen:true}),null);
+ finishLifecycle(sql,1,"decision_error",{},now+1);
+ const retried=claimInputs(sql,2,now+30000);
+ assert.deepEqual(retried.messages.map(e=>e.inputId),["telegram:9","telegram:10"]);
+ assert.deepEqual(retried.messages.map(e=>e.delivery.state),["pending","pending"]);
+ assert.equal(retried.messages[0].text,first.messages[0].text);
+ assert.equal(retried.messages[0].experienceId,first.messages[0].experienceId);
+ const context=buildContext({job:{sequence:2,now},iteration:1,events:currentEvents(retried.messages),
+   decisions:[],receipts:[],history:[],memories:[],system:"test",candidate:{provider:"cloudflare"},
+   serializeRequest:encoded=>({content:encoded})});
+ const {situation}=JSON.parse(context.encoded);
+ assert.equal(situation.newEvents.length,0);
+ assert.equal(situation.pendingEvents.length,2);
+ assert.deepEqual(context.visibleInputIds,["telegram:9","telegram:10"]);
+ assert.equal(context.inputBytes,new TextEncoder().encode(JSON.stringify({content:context.encoded})).byteLength);
+ assert.equal(settleInput(sql,2,"telegram:10","resolve",undefined,now+31000).error,"event_not_current");
+ assert.equal(persistDecision(sql,{},2,1,"cloudflare",[],["telegram:9"],now+31000),true);
+ assert.equal(recoveryDelay(sql,2,"decision_error",{}),60000);
+ finishLifecycle(sql,2,"no_action",{lifecycle:true,quietInputIds:["telegram:9","telegram:10"]},now+32000);
+ assert.equal(lifecycleCounts(sql).pending,1);
+ assert.equal(sql.exec("SELECT status FROM wake_replies WHERE update_id=9").toArray()[0].status,"closed");
+ const later=claimInputs(sql,3,now+60000);
+ assert.deepEqual(later.messages.map(e=>e.inputId),["telegram:10"]);
+ assert.equal(recoveryDelay(sql,3,"decision_error",{}),null);
+});
+
+test("persists accepted intent and receipts, carries only unresolved replies and respects a deliberate defer",()=>{
+ const {sql,incoming}=fixture();
+ incoming(11);incoming(12);incoming(13);
+ claimInputs(sql,1,now);
+ const actions=[{action:"reply",text:"A deliberate reply",event_id:11},{action:"send",text:"A later send"},
+   {action:"remember",text:"A planned thought"}];
+ assert.equal(persistDecision(sql,{},1,1,"gemini",actions,["telegram:11","telegram:12","telegram:13"],now),true);
+ assert.equal(persistDecision(sql,{},1,1,"gemini",actions,[],now),false);
+ assert.equal(startAction(sql,1,"1:1:0",now),true);
+ assert.equal(startAction(sql,1,"1:1:0",now),false);
+ sql.exec("UPDATE wake_replies SET status='confirmed' WHERE update_id=11");
+ completeReplyInput(sql,11,"confirmed",now);
+ assert.equal(completeAction(sql,{},1,"1:1:0",{state:"confirmed",eventId:11,result:{sent:1,receipts:[{messageId:7,status:"confirmed"}]}},now),true);
+ assert.equal(startAction(sql,1,"1:1:1",now),true);
+ assert.deepEqual(settleInput(sql,1,"telegram:13","defer",120000,now),{id:"telegram:13",status:"deferred"});
+ sql.exec("UPDATE wake_replies SET status='dispatching' WHERE update_id=12");
+ recoverInterrupted(sql,now+60000);
+ assert.deepEqual(claimInputs(sql,2,now+60000).messages,[]);
+ const next=claimInputs(sql,3,now+120000).messages;
+ assert.deepEqual(next.map(e=>e.inputId),["telegram:13"]);
+ assert.equal(next[0].delivery.reason,"deferred");
+ const carry=lastWork(sql,3);
+ assert.deepEqual(carry.receipts.map(e=>e.state),["confirmed","uncertain","planned"]);
+ assert.equal(carry.receipts[0].receipt.result.receipts[0].messageId,7);
+ assert.equal(carry.receipts[2].intent.text,"A planned thought");
+ assert.equal(startAction(sql,3,"1:1:2",now),false);
+ assert.equal(inspectWork(sql,3,{op:"close",id:"1:1:2"},now).status,"closed");
+ assert.equal(lastWork(sql,3).receipts.length,2);
+});
+
+test("legacy recovery is scoped, idempotent and preserves the original received time",()=>{
+ const {sql,incoming}=fixture();
+ incoming(34967499,0);
+ incoming(34967500,0);
+ sql.exec("INSERT INTO wake_replies VALUES(34967499,55,42,'open'),(34967500,55,42,'confirmed')");
+ sql.exec("INSERT INTO wake_log VALUES(55,?)",JSON.stringify({code:"unrecognized",sent:0}));
+ assert.deepEqual(recoverAuditedInputs(sql,55,[34967499,34967500],now),{error:"recovery_claim"});
+ assert.equal(lifecycleCounts(sql).pending,0);
+ assert.deepEqual(recoverAuditedInputs(sql,55,[34967499],now),{ok:true,recovered:1});
+ const row=claimInputs(sql,60,now+86400000).messages[0];
+ assert.equal(row.delivery.state,"recovered");
+ assert.equal(row.observedAt,now);
+ assert.equal(row.update.message.text,"A private input 34967499");
+ assert.deepEqual(recoverAuditedInputs(sql,55,[34967499],now),{ok:true,recovered:0});
+});
+
+test("wake controls stay staged until the finish transaction selects the final clock outcome",()=>{
+ const {sql}=fixture();
+ const actions=[{action:"sleep",minutes:1}];
+ persistDecision(sql,{},2,1,"gemini",actions,[],now);
+ startAction(sql,2,"2:1:0",now);
+ completeAction(sql,{},2,"2:1:0",{action:"sleep",state:"staged"},now);
+ assert.equal(inspectWork(sql,2,{op:"read",id:"2:1:0"},now).item.state,"staged");
+ finishLifecycle(sql,2,"self_scheduled",{afterMs:60000},now);
+ assert.equal(inspectWork(sql,2,{op:"read",id:"2:1:0"},now).item.state,"confirmed");
+ persistDecision(sql,{},3,1,"gemini",[{action:"pause"}],[],now);
+ startAction(sql,3,"3:1:0",now);
+ completeAction(sql,{},3,"3:1:0",{action:"pause",state:"staged"},now);
+ recoverInterrupted(sql,now+1);
+ assert.equal(lastWork(sql,4).receipts.at(-1).state,"planned");
+});
+
+test("an incomplete event can be explicitly deferred but is never silently acknowledged",()=>{
+ const {sql,incoming}=fixture();
+ incoming(71);
+ sql.exec("UPDATE dialog SET text=? WHERE update_id=71","Words ".repeat(1200));
+ const job={sequence:3,now,...claimInputs(sql,3,now)};
+ const context=buildContext({job,iteration:1,events:currentEvents(job.messages),decisions:[],receipts:[],
+   history:[],memories:[],system:"test",candidate:{provider:"cloudflare"}});
+ assert.deepEqual(context.visibleInputIds,["telegram:71"]);
+ assert.deepEqual(context.quietEligibleInputIds,[]);
+ assert.equal(persistDecision(sql,{},3,1,"cloudflare",[],context.visibleInputIds,now,context.quietEligibleInputIds),true);
+ assert.deepEqual(settleInput(sql,3,"telegram:71","defer",60000,now),{id:"telegram:71",status:"deferred"});
+ finishLifecycle(sql,3,"no_action",{lifecycle:true,quietInputIds:context.visibleInputIds},now);
+ assert.deepEqual(claimInputs(sql,4,now+1).messages,[]);
+ assert.equal(claimInputs(sql,5,now+60000).messages[0].inputId,"telegram:71");
+});

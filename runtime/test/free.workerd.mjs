@@ -51,8 +51,8 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
   {...common,name:"agent",script:agentScript,
     serviceBindings:{BROKER:async req=>{
      const d=await req.json();
-     if(d.action==="config"&&d.id==="wake")return Response.json({value:{rules:[{sender:42,wake:true}]}});
-     if(d.action==="config")return Response.json({value:[{profile:"any-model",model:"chosen"},{provider:"cloudflare"}]});
+     if(d.action==="config"&&d.id==="wake")return Response.json({value:null});
+     if(d.action==="config")return Response.json({value:[{profile:"any-model",model:"chosen"},{provider:"cloudflare",decisionMode:"json"}]});
      if(d.action==="api"&&listen)return Response.json({value:{data:{actions:[{action:"listen"}]}}});
      if(d.action==="api"){
        profiles.push(d.body.model);
@@ -105,6 +105,9 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
  for(let i=0;i<80&&commits.length<2;i++)await new Promise(r=>setTimeout(r,50));
  assert.deepEqual(commits.map(c=>c.total),[26,27]);
  assert.equal(commits[0].wakes.at(-1).wake,26);
+ assert.equal(commits[0].wakes.at(-1).trigger,"telegram_reactive");
+ assert.equal(commits[0].wakeRouting.reactive,1);
+ assert.equal(commits[0].wakeRouting.deferred,1);
  assert.equal(commits[0].social[0].outgoing,3);
  assert.equal(commits[1].wakes.at(-1).wake,27);
  assert.equal(commits[1].next,s.nextAt);
@@ -132,6 +135,7 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
  const record=await (await trace(path)).json();
  assert.equal(record.complete,true);
  const events=record.events;
+ assert.equal(events.find(e=>e.kind==="wake_routing").data.trigger.cause,"telegram_reactive");
  const types=events.map(e=>e.kind==="agent"?e.data.kind:e.kind);
  assert.deepEqual(types.filter(x=>["request","response","accepted","repeat","reject","stop"].includes(x)),
    ["reject","request","response","accepted","repeat","request","response","accepted","stop"]);
@@ -173,18 +177,18 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
  const p=await object.probe();assert.ok(p.db && p.rpc && p.vault && p.decisionContract);
  listen=true;
  await post(42,101);
- for(let i=0;i<60&&(await status()).mode!=="listening";i++)await new Promise(r=>setTimeout(r,50));
+ for(let i=0;i<100&&(await status()).mode!=="listening";i++)await new Promise(r=>setTimeout(r,50));
  const waiting=await status();
  assert.equal(waiting.mode,"listening");
  assert.equal(waiting.physicalAlarm,null);
  await object.enqueue({id:"external",source:"external",data:{sender:10},kind:"example",role:"external"});
  await post(31,102);
- assert.equal((await status()).queuedEvents,2);
+ assert.equal((await status()).queuedEvents,waiting.queuedEvents+2);
  assert.equal((await status()).physicalAlarm,null);
  await post(42,103);
- for(let i=0;i<60&&(await status()).wakes===waiting.wakes;i++)await new Promise(r=>setTimeout(r,50));
+ for(let i=0;i<100&&(await status()).wakes===waiting.wakes;i++)await new Promise(r=>setTimeout(r,50));
  assert.equal((await status()).wakes,waiting.wakes+1);
- assert.equal((await status()).queuedEvents,0);
+ assert.equal((await status()).queuedEvents,waiting.queuedEvents+3);
  await object.control("pause");
  await post(42,104);
  assert.equal((await status()).physicalAlarm,null);

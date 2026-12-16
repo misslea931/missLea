@@ -1,10 +1,13 @@
+import {wakeCauses} from "./wake-policy.mjs";
+
 const day=86400000;
 const priority={input_accepted:3,telegram_delivery:3,wake_finished:2,memory_revision:2,
  action_attempt:1,action_result:2,decision_accepted:1,decision_rejected:1,wake_started:1,external_action:2};
 const statuses=new Set(["confirmed","failed","uncertain","rejected","partial","acted","no_action","execution_error",
- "partial_failure","listening","self_scheduled","agent_pause","unrecognized","routes_unavailable","wake_failed","superseded"]);
+ "partial_failure","listening","self_scheduled","agent_pause","unrecognized","decision_error","routes_unavailable","wake_failed","superseded"]);
 const codes=new Set(["json","duplicate_key","shape","control","mixed_or_invalid_actions","unrecognized","invalid_action",
- "conflict","provider","route","quota","transport","array","single","shorthand","empty","reply","send"]);
+ "conflict","provider","route","quota","transport","array","single","shorthand","empty","reply","send",
+ "native","structured","json","native_response","native_call","decision_schema","provider_schema","context_capacity"]);
 const words=new Set("none pause listen sleep history observe inventory reply send remember revise memory experience sql telegram fetch patch runtime help github worker config session backup browser gmail storage secret infisical cloudflare ackuna api model journal".split(" "));
 const number=x=>Number.isSafeInteger(x)&&x>=0?x:null;
 const opaque=x=>typeof x==="string"&&/^[a-z0-9:-]{1,90}$/i.test(x)?x:null;
@@ -34,12 +37,15 @@ export function experienceEvent(sql,kind,data={},now=Date.now(),pressure=false){
  if(words.has(data.action))compact.action=data.action;
  if(data.mode==="reply"||data.mode==="send")compact.mode=data.mode;
  if(["telegram","event","scheduled"].includes(data.cause))compact.cause=data.cause;
+ if(wakeCauses.includes(data.wakeTrigger))compact.wakeTrigger=data.wakeTrigger;
  if(["cloudflare","gemini","custom"].includes(data.route))compact.route=data.route;
  const detail={...compact};
- for(const name of ["messageId","parts","index","count","ms","revision","providerStatus","sent","wakes","recalled"]){
+ for(const name of ["messageId","parts","index","count","ms","revision","providerStatus","sent","wakes","recalled","receivedAt","routeRule","alarmDueAt","coalesced"]){
    if(number(data[name])!==null)detail[name]=data[name];
  }
  for(const name of ["dispatch","reason"])if(codes.has(data[name]))detail[name]=data[name];
+ if(["rule","configured_default","trusted_direct","default_defer","policy_unavailable","hook_unavailable","hook_invalid","custom_hook","inactive"].includes(data.routeReason))
+   detail.routeReason=data.routeReason;
  for(const name of ["actionId","memoryId","eventId"])if(opaque(data[name]))detail[name]=data[name];
  if(typeof data.again==="boolean")detail.again=data.again;
  if(data.historic===true)detail.historic=true;
