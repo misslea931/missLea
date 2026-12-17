@@ -86,7 +86,6 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
  assert.equal(defaults.mail.interval,120000);
  assert.equal((await object.runtime(0,{op:"set",retryMs:12})).error,"expired");
  assert.equal((await status()).nextAt,scheduled);
- assert.equal((await (await post(21,4)).json()).accepted,true);
  assert.equal((await status()).physicalAlarm,scheduled);
  assert.equal((await status()).wakes,25);
  assert.equal((await (await post(42)).json()).accepted,true);
@@ -94,7 +93,7 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
  for(let i=0;i<80&&((await status()).recentWakes??[]).length<2;i++)await new Promise(r=>setTimeout(r,100));
  const s=await status();
  assert.ok(s.wakes>=27,JSON.stringify(s));
- assert.deepEqual((await object.history()).slice(0,2).map(m=>m.role),["telegram","owner"]);
+ assert.deepEqual((await object.history()).slice(0,2).map(m=>m.role),["owner","lea"]);
  assert.equal(s.lastOutcome,"no_action");
  assert.equal(s.memoryWrites,514);
  assert.deepEqual(profiles,Array(s.wakes-25).fill("chosen"));
@@ -112,7 +111,7 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
  assert.equal(commits[0].wakes.at(-1).wake,26);
  assert.equal(commits[0].wakes.at(-1).trigger,"telegram_reactive");
  assert.equal(commits[0].wakeRouting.reactive,1);
- assert.equal(commits[0].wakeRouting.deferred,1);
+ assert.equal(commits[0].wakeRouting.deferred,0);
  assert.equal(commits[0].social[0].outgoing,3);
  assert.equal(commits[1].wakes.at(-1).wake,27);
  assert.equal(commits[1].next,s.nextAt);
@@ -121,7 +120,7 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
  assert.equal(commits[1].wakes.at(-2).actions.remember,1);
  for(const privateText of ["Hello","XXXX","chosen","any-model",token,"fixture","payload","chat_id","update_id"])assert.ok(!JSON.stringify(commits).includes(privateText));
  const experienceIds=(await db.prepare("SELECT id FROM experience_stream WHERE kind='input_accepted'").all()).results;
- assert.equal(experienceIds.length,2);
+ assert.equal(experienceIds.length,1);
  for(const {id} of experienceIds)assert.ok(!JSON.stringify(commits).includes(id));
  assert.ok(commits[1].memory.experience.recorded>=2);
  assert.equal(commits[1].memory.dreaming.retained,0);
@@ -148,7 +147,7 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
  const inputs=events.filter(e=>e.kind==="request").map(e=>e.data.body.messages);
  const firstContext=JSON.parse(inputs[0][1].content);
  const repeatedContext=JSON.parse(inputs[1][1].content);
- assert.equal(firstContext.situation.newEvents.length,2);
+ assert.equal(firstContext.situation.newEvents.length,1);
  assert.equal(firstContext.history.pastDialogue.length,0);
  assert.equal(repeatedContext.work.receipts.length,3);
  assert.equal(repeatedContext.situation.newEvents.find(event=>event.role==="owner").reply.state,"served");
@@ -172,7 +171,7 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
  assert.equal(attempts,3);
  assert.equal(v.memory.n,1);
  assert.equal(v.memory.days[0][1],1);
- assert.equal(v.people,2);
+ assert.equal(v.people,1);
  assert.equal(v.social[0].outgoing,3);
  assert.equal(v.wakes.at(-2).actions.remember,1);
  assert.equal(v.wakes.at(-2).calls.gemma,2);
@@ -244,7 +243,8 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
 
  // Time-compress a retention cycle in the isolated database.
  const now=Date.now();
- const [expired,compacted]=experienceIds;
+ const [expired]=experienceIds;
+ const compacted=await db.prepare("SELECT id FROM experience_stream WHERE kind='input_accepted' AND id<>? LIMIT 1").bind(expired.id).first();
  const beforeRetention=await db.prepare("SELECT material_count,compacted,expired FROM experience_meta WHERE id=1").first();
  await db.batch([
    db.prepare("UPDATE experience_stream SET expires_at=?,detail_until=? WHERE id=?").bind(now-1,now-1,expired.id),

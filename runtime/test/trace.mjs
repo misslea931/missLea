@@ -121,7 +121,8 @@ async function play(raws,history=[],down=false,overrides={},messages=[],routes=[
  const env={MEMORY_DB:{prepare(){return {all:async()=>({results:[]})};}},
  BROKER:{fetch:async()=>Response.json({value:routes})}};
  Object.assign(io,overrides);
- const result=await think(env,io,{sequence:10,now:8,messages,wake:messages.length?"telegram":"scheduled",...job});
+ const result=await think(env,io,{sequence:10,now:8,messages,wake:messages.length?"telegram":"scheduled",
+   privateInferenceRoutes:["cloudflare","gemini"],...job});
  return {result,inputs,sends,events,deliveries,journal};
 }
 test("shorthand, canonical actions, identity instruction and no implicit replay",async()=>{
@@ -231,7 +232,7 @@ const segmentFixture=(limits={})=>({index:1,startedAt:Date.now(),limits:{models:
 const segmentChannel={beginSegment:async()=>true,segmentStatus:async()=>({interrupt:false}),checkpoint:async()=>true};
 const jsonRoute=[{provider:"cloudflare",decisionMode:"json"}];
 
-test("a mixed Telegram and Gmail segment falls back only to a private-capable route",async()=>{
+test("an admitted personal Gemini route still cannot receive Workspace data",async()=>{
  const gmail={id:"mail:receipt",inputId:"external:mail:receipt",kind:"gmail",source:"external",
    data:{id:"receipt",sender:"fixture@example.test"}};
  const telegram={...owner,inputId:"telegram:8"};
@@ -247,9 +248,11 @@ test("a mixed Telegram and Gmail segment falls back only to a private-capable ro
  assert.deepEqual(denied.inputs.map(input=>input.provider),["cloudflare"]);
  assert.equal(denied.result.continuationReason,"provider_budget");
  assert.deepEqual(reads,[]);
- const allowed=await play(feed.slice(),[],false,channel,[telegram,gmail],routes,
+ const stillDenied=await play(feed.slice(),[],false,channel,[telegram,gmail],routes,
    {segment:segmentFixture(),privateInferenceRoutes:["cloudflare","gemini"]});
- assert.deepEqual(allowed.inputs.map(input=>input.provider),["cloudflare","gemini"]);
+ assert.deepEqual(stillDenied.inputs.map(input=>input.provider),["cloudflare"]);
+ const allowed=await play(feed.slice(1),[],false,channel,[gmail],routes,{segment:segmentFixture()});
+ assert.deepEqual(allowed.inputs.map(input=>input.provider),["cloudflare"]);
  assert.equal(allowed.events.find(({kind})=>kind==="accepted").data.canonicalizedEventReads,1);
  const call=allowed.events.find(({kind})=>kind==="tool_call").data.entry;
  assert.deepEqual(call,{action:"event",op:"read",id:gmail.inputId});

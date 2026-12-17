@@ -12,7 +12,7 @@ export class Fixture extends FirstDemo{
    super(ctx,{...env,OWNER_RETURN:{assist:async(id,op,url,github)=>{
      if(!github||url!=="https://github.com/login")throw Error("unexpected_address");
      return op==="ready"?{active:true}:{cookies:op==="done",closed:true};
-   }},AI:{run:async()=>({response:JSON.stringify(++n===1?{
+   }},AI:env.AI??{run:async()=>({response:JSON.stringify(++n===1?{
      actions:[{action:"remember",text:"X".repeat(16500)},{action:"reply",text:"a".repeat(4095)+"🌙"},{action:"send",text:"ok"}],again:true
    }:n===2?{afterMs:100}:{actions:[]})})}});
  }

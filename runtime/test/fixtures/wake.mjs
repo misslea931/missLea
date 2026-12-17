@@ -8,9 +8,12 @@ export class WakeFixture extends Fixture{
        if(await ctx.storage.get("fixture-routing-error"))throw Error("routing unavailable");
        return evaluateWakePolicy(event,await ctx.storage.get("fixture-policy"));
      },
-     wake:async job=>{
-       await ctx.storage.put("fixture-wake",{trigger:job.trigger,ids:job.messages.map(event=>event.id),roles:job.messages.map(event=>event.role)});
-       return {code:"no_action"};
+     wake:async (job,io)=>{
+       await io.beginSegment();
+       const lane={trigger:job.trigger,ids:job.messages.map(event=>event.id),roles:job.messages.map(event=>event.role)};
+       const wakes=await ctx.storage.get("fixture-wake")??[];
+       await ctx.storage.put("fixture-wake",[...wakes,lane]);
+       return {code:"no_action",lifecycle:true};
      }
    }});
  }

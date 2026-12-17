@@ -17,7 +17,7 @@ const telegramMessageKinds=["message","business_message","edited_message","edite
 const sqlRows=(sql,query,...args)=>sql.exec(query,...args).toArray();
 const first=(sql,query,...args)=>sqlRows(sql,query,...args)[0];
 const validId=value=>typeof value==="string"&&/^[1-9]\d{0,14}:[1-9]\d{0,14}:\d{1,15}$/.test(value);
-const routeName=route=>["cloudflare","gemini","custom"].includes(route)?route:null;
+const routeName=route=>["cloudflare","gemini","groq","custom"].includes(route)?route:null;
 const validInputId=id=>typeof id==="string"&&id.length<=250;
 const validOffset=offset=>Number.isSafeInteger(offset)&&offset>=0;
 
@@ -65,6 +65,13 @@ export function setupLifecycle(sql){
    updated_at INTEGER NOT NULL
  )`);
  sql.exec("CREATE TABLE IF NOT EXISTS execution_note (id INTEGER PRIMARY KEY CHECK(id=1), sealed BLOB NOT NULL)");
+ sql.exec(`CREATE TABLE IF NOT EXISTS execution_scopes (
+   wake INTEGER NOT NULL, scope TEXT NOT NULL, checkpoint BLOB, plan_iteration INTEGER, controls TEXT,
+   updated_at INTEGER NOT NULL, PRIMARY KEY(wake,scope)
+ )`);
+ sql.exec(`CREATE TABLE IF NOT EXISTS execution_scope_notes (
+   wake INTEGER NOT NULL, scope TEXT NOT NULL, sealed BLOB NOT NULL, PRIMARY KEY(wake,scope)
+ )`);
  sql.exec("CREATE INDEX IF NOT EXISTS execution_actions_wake ON execution_actions(wake,state)");
  sql.exec("CREATE INDEX IF NOT EXISTS execution_actions_dispatching ON execution_actions(id) WHERE state='dispatching'");
  sql.exec("CREATE INDEX IF NOT EXISTS execution_actions_staged ON execution_actions(wake) WHERE state='staged'");
@@ -124,7 +131,7 @@ export function recoverSegment(sql,sequence,now){
    updated_at=? WHERE wake=? AND state='dispatching'`,now,sequence);
 }
 
-export function claimInputs(sql,sequence,now,legacy=[],resuming=false){
+export function claimInputs(sql,sequence,now,legacy=[],resuming=false,finished=[]){
  for(const row of sqlRows(sql,"SELECT seq,update_id,at FROM dialog WHERE waiting=1 ORDER BY seq LIMIT ?",page)){
    accept(sql,"telegram",row.update_id,row.seq,null,row.at);
    sql.exec("UPDATE dialog SET waiting=0 WHERE seq=?",row.seq);
@@ -140,7 +147,8 @@ export function claimInputs(sql,sequence,now,legacy=[],resuming=false){
  }
  const eligible=sqlRows(sql,`SELECT * FROM execution_inputs WHERE settled_at IS NULL
    AND (lease IS NULL OR lease=? AND visible>=0) AND next_at<=?
-   ORDER BY (attempts<>0),coalesce(claimed_at,received_at),ordinal LIMIT ?`,resuming?sequence:-1,now,page);
+   AND NOT EXISTS(SELECT 1 FROM json_each(?) WHERE value=execution_inputs.id)
+   ORDER BY (attempts<>0),coalesce(claimed_at,received_at),ordinal LIMIT ?`,resuming?sequence:-1,now,JSON.stringify(finished),page);
  const messages=[];
  for(const row of eligible){
    const message=hydrate(sql,row);
@@ -216,11 +224,11 @@ export function readInput(sql,sequence,id,offset=0,now=Date.now()){
  return input?{id,format,...input}:{error:"event_offset"};
 }
 
-export function finishLifecycle(sql,sequence,code,result,now){
+export function finishInputScope(sql,sequence,code,result,now,scopeIds=null){
  const quiet=code==="no_action"||code==="acted";
  if(result?.lifecycle===true&&quiet){
    for(const id of Array.isArray(result.quietInputIds)?result.quietInputIds.slice(0,page):[]){
-     if(typeof id!=="string")continue;
+      if(typeof id!=="string"||scopeIds&&!scopeIds.includes(id))continue;
      const resolved=sql.exec(`UPDATE execution_inputs SET settled_at=?,outcome='quiet',lease=NULL,payload=NULL
        WHERE id=? AND lease=? AND visible=2`,now,id,sequence).rowsWritten;
      if(resolved&&id.startsWith("telegram:"))sql.exec(`UPDATE wake_replies SET status='closed'
@@ -228,7 +236,12 @@ export function finishLifecycle(sql,sequence,code,result,now){
    }
  }
  sql.exec(`UPDATE execution_inputs SET lease=NULL,visible=0,outcome=CASE WHEN visible=-1 THEN 'deferred' ELSE ? END
-   WHERE lease=? AND settled_at IS NULL`,code,sequence);
+   WHERE lease=? AND settled_at IS NULL AND (? IS NULL OR id IN (SELECT value FROM json_each(?)))`,
+   code,sequence,scopeIds?1:null,JSON.stringify(scopeIds));
+}
+
+export function finishLifecycle(sql,sequence,code,result,now){
+ finishInputScope(sql,sequence,code,result,now);
  sql.exec("UPDATE execution_actions SET state='uncertain',updated_at=? WHERE wake=? AND state='dispatching'",now,sequence);
  const staged=sqlRows(sql,"SELECT id,action,intent FROM execution_actions WHERE wake=? AND state='staged' ORDER BY ordinal DESC",sequence);
  const applied=staged.find(row=>result?.pause?row.action==="pause":result?.listen?row.action==="listen":
@@ -240,6 +253,18 @@ export function finishLifecycle(sql,sequence,code,result,now){
    ORDER BY wake DESC LIMIT 1`,sequence)?.wake??-1;
  sql.exec("DELETE FROM execution_continuations WHERE wake<=? AND wake<>?",sequence,latest);
  sql.exec("UPDATE execution_continuations SET plan_iteration=NULL,controls=NULL WHERE wake=?",sequence);
+}
+
+// Swap only the active continuation. Action IDs and dispatch receipts belong to
+// the whole wake and retain a single iteration sequence across all scopes.
+export function switchExecutionScope(sql,sequence,from,to){
+ if(from===to)return;
+ if(from)sql.exec(`INSERT OR REPLACE INTO execution_scopes
+   SELECT wake,?,checkpoint,plan_iteration,controls,updated_at FROM execution_continuations WHERE wake=?`,from,sequence);
+ sql.exec("DELETE FROM execution_continuations WHERE wake=?",sequence);
+ sql.exec(`INSERT INTO execution_continuations
+   SELECT wake,checkpoint,plan_iteration,controls,updated_at FROM execution_scopes WHERE wake=? AND scope=?`,sequence,to);
+ sql.exec("DELETE FROM execution_scopes WHERE wake=? AND scope=?",sequence,to);
 }
 
 export function recoveryDelay(sql,sequence,code,result){
@@ -327,17 +352,21 @@ export async function expandWork(sql,key,sequence,rows){
  }
 }
 
-export function persistDecision(sql,env,sequence,iteration,route,actions,visibleIds,now,quietIds=visibleIds,sealed,controls,note){
+export function persistDecision(sql,env,sequence,iteration,route,actions,visibleIds,now,quietIds=visibleIds,sealed,controls,note,scope,isolated=false){
  if(!Number.isSafeInteger(iteration)||iteration<1||!Array.isArray(actions)||!Array.isArray(visibleIds)||!Array.isArray(quietIds))return false;
  if(sealed!==undefined&&(!Array.isArray(sealed)||sealed.length!==actions.length||
    actions.some((action,index)=>action?.action!=="none"&&!(sealed[index] instanceof Uint8Array))))return false;
  const inserted=sql.exec("INSERT OR IGNORE INTO execution_decisions VALUES(?,?,?,?,?)",
    sequence,iteration,routeName(route),actions.length,now).rowsWritten;
  if(!inserted)return false;
- if(note instanceof Uint8Array)sql.exec("INSERT OR REPLACE INTO execution_note VALUES(1,?)",note);
+ if(note instanceof Uint8Array){
+   if(scope)sql.exec("INSERT OR REPLACE INTO execution_scope_notes VALUES(?,?,?)",sequence,scope,note);
+   if(!isolated)sql.exec("INSERT OR REPLACE INTO execution_note VALUES(1,?)",note);
+ }
  if(controls&&typeof controls==="object"){
    const afterMs=Number.isSafeInteger(controls.afterMs)&&controls.afterMs>=0?controls.afterMs:undefined;
-   const serialized=JSON.stringify({again:controls.again===true,afterMs,quietInputIds:quietIds.slice(0,page)});
+   const serialized=JSON.stringify({again:controls.again===true,afterMs,quietInputIds:quietIds.slice(0,page),
+     ...(controls.privatePlan?{privatePlan:true}:{})});
    sql.exec(`INSERT INTO execution_continuations(wake,plan_iteration,controls,updated_at) VALUES(?,?,?,?)
      ON CONFLICT(wake) DO UPDATE SET plan_iteration=excluded.plan_iteration,controls=excluded.controls,updated_at=excluded.updated_at`,
      sequence,iteration,serialized,now);
@@ -406,8 +435,9 @@ export async function sealWorkingNote(key,note,privateNote=false){
  return typeof note==="string"&&encoder.encode(note).byteLength<=4096?
    sealJson(key,"working-note",JSON.stringify({text:note,private:privateNote===true})):null;
 }
-export async function readWorkingNote(sql,key){
- const row=first(sql,"SELECT sealed FROM execution_note WHERE id=1");
+export async function readWorkingNote(sql,key,sequence,scope,isolated=false){
+ const scoped=scope?first(sql,"SELECT sealed FROM execution_scope_notes WHERE wake=? AND scope=?",sequence,scope):null;
+ const row=scoped??(isolated?null:first(sql,"SELECT sealed FROM execution_note WHERE id=1"));
  if(!row)return undefined;
  const value=JSON.parse(await openJson(key,"working-note",row.sealed));
  return typeof value==="string"?{text:value,private:true}:value;
@@ -490,6 +520,11 @@ export function retireLifecycle(sql,now){
  }
  sql.exec(`DELETE FROM execution_continuations WHERE wake IN
    (SELECT wake FROM execution_continuations WHERE updated_at<? ORDER BY updated_at LIMIT 50)`,now-14*day);
+ sql.exec(`DELETE FROM execution_scopes WHERE (wake,scope) IN (SELECT wake,scope FROM execution_scopes
+   WHERE updated_at<? AND wake NOT IN (SELECT lease FROM execution_inputs WHERE lease IS NOT NULL) ORDER BY updated_at LIMIT 50)`,now-14*day);
+ sql.exec(`DELETE FROM execution_scope_notes WHERE (wake,scope) IN (SELECT wake,scope FROM execution_scope_notes
+   WHERE wake NOT IN (SELECT wake FROM execution_continuations) AND wake NOT IN (SELECT wake FROM execution_scopes)
+   AND wake NOT IN (SELECT lease FROM execution_inputs WHERE lease IS NOT NULL) LIMIT 50)`);
  sql.exec(`DELETE FROM execution_decisions WHERE (wake,iteration) IN
    (SELECT wake,iteration FROM execution_decisions WHERE at<? ORDER BY at LIMIT 50)`,now-14*day);
  sql.exec(`DELETE FROM execution_actions WHERE ordinal IN (SELECT ordinal FROM execution_actions

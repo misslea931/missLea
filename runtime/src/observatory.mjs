@@ -49,7 +49,7 @@ const first=["10:28:24","10:28:45","10:29:05","10:34:18","10:46:53"].map((t,i)=>
 function project(r){
  const {wake,at,route,ms,reactive,calls,tokens,reported,actions,initiated,stored,trigger,alarmLagMs,coalesced,code,
    segments,interruptions,yields,budgetYields,wallMs}=r;
- return {wake,at,route:["gemini","cloudflare","custom"].includes(route)?route:null,ms,reactive,calls,tokens,reported,actions,initiated,stored,
+ return {wake,at,route:["gemini","cloudflare","groq","custom"].includes(route)?route:null,ms,reactive,calls,tokens,reported,actions,initiated,stored,
    ...(Number.isSafeInteger(segments)?{segments:count(segments),interruptions:count(interruptions),yields:count(yields),
      budgetYields:count(budgetYields),wallMs:count(wallMs)}:{}),
    ...(wakeCauses.includes(trigger)?{trigger,alarmLagMs:count(alarmLagMs),coalesced:count(coalesced)}:{}),

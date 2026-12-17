@@ -4,15 +4,16 @@ import {archive,traceName,setupArchive,purge,append,readArchive,reader,recorder,
 import {enqueue,publish} from "./publish.mjs";
 import {snapshot,setup,metrics,memory,reading} from "./observatory.mjs";
 import {requestBody} from "./context-builder.mjs";
+import {inferenceScopes,inferenceSecrets,protectInference,workspaceEvent} from "./inference-policy.mjs";
 import {decisionProbe} from "./decision-protocol.mjs";
 import {setupExperience,experienceEvent,flushExperience,readExperience,maintainExperience,initialRetention} from "./experience.mjs";
 import {searchMemory,memoryAction} from "./living-memory.mjs";
 import {Dreaming,commitDream} from "./dreaming.mjs";
-import {setupLifecycle,claimInputs,recoverInterrupted,recoverSegment,finishLifecycle,recoveryDelay,lifecycleCounts,
+import {setupLifecycle,claimInputs,recoverInterrupted,recoverSegment,finishInputScope,finishLifecycle,recoveryDelay,lifecycleCounts,
  persistDecision,startAction,completeAction,settleInput,lastWork,inspectWork,recoverAuditedInputs,retireLifecycle,
  sealIntents,readSealedIntent,openIntent,readInput,readWaitingTelegram,sealCheckpoint,persistCheckpoint,resumeExecution,
  sealWorkingNote,readWorkingNote,unseenWakeInputs,previousProgress,sealResult,openResult,readSealedResult,pageWork,
- openIntentJson,expandWork,claimDelivery} from "./lifecycle.mjs";
+ openIntentJson,expandWork,claimDelivery,switchExecutionScope} from "./lifecycle.mjs";
 import {claimWakeRouteRetries,discardDequeuedWakeRoutes,expectedWakeAlarm,finishWakeRouteRetry,finishWakeSchedule,
  isDirectTelegramMessage,pruneWakeIngress,queueWakeRouteRetry,resolveWakeRoute,routeAcceptedWake,saveWakeIngress,scheduleWake,
  setupWakeIngress,takeWakeTrigger,wakeIngress,wakeRouteRetryAt} from "./wake-policy.mjs";
@@ -20,6 +21,7 @@ import {DurableObject,RpcTarget,WorkerEntrypoint} from "cloudflare:workers";
 export {Dreaming};
 
 const instance="first-goal-free-v1",key="demo-v1-state";
+const dialogRestricted="CASE WHEN role='lea' THEN coalesce(dialog_provenance.restricted,1) ELSE 0 END";
 const formatKey="core-decision-formats-v1";
 const intentKey=env=>derivePrivateKey(env.DEMO_ADMIN_TOKEN,"misslea-execution-intents-v1","ledger/aes-v1");
 const idle=7200000;
@@ -40,6 +42,60 @@ function captureUsage(usage,stats){
 }
 const liveSegment=(state,sequence,token)=>!!sequence&&state?.pending?.sequence===sequence&&
  (token===undefined||state.pending.token===token&&state.pending.running===true);
+const providerWait=reason=>["provider_budget","provider_unavailable"].includes(reason);
+const scopeTime=(pending,scope)=>pending.scopeTimes?.[scope.id]??0;
+const emptyScope={id:"background",messages:[]};
+
+function chooseInferenceScope(sql,pending,messages,triggers,now,resuming){
+ const scopes=inferenceScopes(messages),previous=pending.scope;
+ if(resuming&&!pending.scoped){
+   // Before scopes existed, an accepted action must keep its original lease.
+   const visible=new Set(sql.exec("SELECT id FROM execution_inputs WHERE lease=? AND visible>0",pending.sequence).toArray().map(row=>row.id));
+   const original=messages.filter(message=>visible.has(message.inputId));
+   const accepted=sql.exec("SELECT 1 FROM execution_decisions WHERE wake=? LIMIT 1",pending.sequence).toArray().length>0;
+   const legacy=accepted?{id:"legacy",messages:original.length?original:messages}:
+     scopes.find(scope=>scope.messages.some(workspaceEvent))??scopes[0]??emptyScope;
+   if(accepted){
+     pending.legacyIds=legacy.messages.map(message=>message.inputId);
+     const ids=new Set(legacy.messages.map(message=>message.inputId));
+     for(const scope of scopes)scope.messages=scope.messages.filter(message=>!ids.has(message.inputId));
+     scopes.splice(0,scopes.length,legacy,...scopes.filter(scope=>scope.messages.length));
+   }else if(!scopes.length)scopes.push(legacy);
+   pending.scope=legacy.id;
+   pending.scopeIds=legacy.messages.map(message=>message.inputId);
+   const due=pending.previousSegment?.resumeAt;
+   if(!accepted&&scopes.length>1&&providerWait(pending.previousSegment?.reason)&&due>now)
+     pending.scopeTimes={...pending.scopeTimes,[legacy.id]:due};
+ }
+ pending.scoped=true;
+ if(previous==="legacy"&&pending.legacyIds){
+   const ids=new Set(pending.legacyIds);
+   for(const scope of scopes)scope.messages=scope.messages.filter(message=>!ids.has(message.inputId));
+   scopes.splice(0,scopes.length,{id:"legacy",messages:messages.filter(message=>ids.has(message.inputId))},
+     ...scopes.filter(scope=>scope.messages.length));
+ }
+ for(const [id,members] of Object.entries(pending.scopeMembers??{})){
+   const scope=scopes.find(scope=>scope.messages.some(message=>members.includes(message.inputId)));
+   if(scope)scope.id=id;
+ }
+ if(pending.scope){
+   const active=scopes.find(scope=>scope.id===pending.scope||
+     scope.messages.some(event=>pending.scopeIds?.includes(event.inputId)));
+   if(active)active.id=pending.scope;
+   else scopes.unshift({id:pending.scope,messages:[]});
+ }
+ if(!scopes.length)scopes.push(emptyScope);
+ const ready=scopes.filter(scope=>scopeTime(pending,scope)<=now);
+ const active=ready.find(scope=>scope.id===pending.scope);
+ const selected=active??ready.find(scope=>scope.messages.some(message=>triggers.includes(message.inputId)))??ready[0];
+ if(!selected)return {due:Math.min(...scopes.map(scope=>scopeTime(pending,scope)))};
+ switchExecutionScope(sql,pending.sequence,pending.scope,selected.id);
+ pending.scope=selected.id;
+ pending.scopeIds=selected.messages.map(message=>message.inputId);
+ if(scopes.length>1)pending.scopeMembers=Object.fromEntries(scopes.map(scope=>[scope.id,scope.messages.map(message=>message.inputId)]));
+ const others=scopes.filter(scope=>scope.id!==selected.id);
+ return {selected,otherAt:others.length?Math.min(...others.map(scope=>scopeTime(pending,scope))):null};
+}
 function rememberWakeInput(state,source,id){
  state.wakeEventIds=[...new Set([...(state.wakeEventIds??[]),source+":"+String(id)])].slice(-16);
 }
@@ -114,11 +170,15 @@ async function sendPart(env,text){
 }
 // RPC grants methods, never an environment or a credential.
 class Channel extends RpcTarget{
- #host;#sequence;#token;#key;#watch;
+ #host;#sequence;#token;#key;#watch;#scope;#isolated;#inputIds;#workspace;#privatePlan;
  #note;
- constructor(host,sequence,note=()=>{},token,watch){
+ constructor(host,sequence,note=()=>{},token,watch,job){
    super();this.#host=host;this.#sequence=sequence;this.#note=note;this.#token=token;
    this.#watch=watch;
+   this.#scope=job?.scope;
+   this.#isolated=job?.isolated;
+   this.#inputIds=job?new Set(job.messages.map(message=>message.inputId)):undefined;
+   this.#workspace=job?.messages.some(workspaceEvent);
  }
  #intentKey(){return this.#key??=intentKey(this.#host.env);}
  #execute(run){return this.#host.execution(this.#sequence,run,this.#token);}
@@ -161,7 +221,7 @@ class Channel extends RpcTarget{
  contextMemory(query,limit,options){return this.#host.contextMemory(query,limit,options);}
  async experience(filters){return this.#host.channelExperience(this.#sequence,filters,this.#token);}
  async experienceEvent(kind,data){return this.#host.channelEvent(this.#sequence,kind,data,this.#token);}
- async memoryAction(d,options){return this.#host.channelMemory(this.#sequence,d,options,this.#token);}
+ async memoryAction(d,options){return this.#host.channelMemory(this.#sequence,d,{...options,restricted:this.#workspace||options?.restricted},this.#token);}
  async memorySql(statement,args){return this.#host.channelSql(this.#sequence,statement,args,this.#token);}
  async beginDecision(iteration,route,actions,visibleIds,quietIds,controls){
    if(!Array.isArray(actions)||!await this.#host.channelActive(this.#sequence,this.#token))return false;
@@ -170,8 +230,9 @@ class Channel extends RpcTarget{
    const note=typeof controls?.workingNote==="string"?
      await sealWorkingNote(await this.#intentKey(),controls.workingNote,controls.privateNote):undefined;
    if(note===null)return false;
+   this.#privatePlan=controls?.privatePlan===true;
    return this.#execute(sql=>persistDecision(sql,this.#host.env,this.#sequence,iteration,route,actions,visibleIds,
-     Date.now(),quietIds,sealed,controls,note));
+     Date.now(),quietIds,sealed,controls,note,this.#scope,this.#isolated));
  }
  async beginAction(id){
    return this.#execute(sql=>startAction(sql,this.#sequence,id,Date.now()));
@@ -184,6 +245,7 @@ class Channel extends RpcTarget{
    return this.#execute(sql=>completeAction(sql,this.#host.env,this.#sequence,id,receipt,Date.now(),sealed));
  }
  async settleEvent(d){
+   if(this.#inputIds&&!this.#inputIds.has(d?.id))return {error:"event_not_current"};
    return await this.#execute(sql=>{
      const result=settleInput(sql,this.#sequence,d?.id,d?.op,d?.afterMs,Date.now());
      if(result.status==="resolved"&&d.id.startsWith("telegram:")){
@@ -194,6 +256,7 @@ class Channel extends RpcTarget{
    })||{error:"expired"};
  }
  async readEvent(d){
+   if(this.#inputIds&&!this.#inputIds.has(d?.id))return {error:"event_not_current"};
    const page=await this.#execute(sql=>readInput(sql,this.#sequence,d?.id,d?.offset,Date.now()));
    if(!page)return {error:"expired"};
    if(page.error)return page;
@@ -240,6 +303,7 @@ class Channel extends RpcTarget{
  }
  async model(route,system="",context="",model,input){
    if(!["cloudflare","gemini","groq"].includes(route)||typeof system!=="string"||typeof context!=="string")return {};
+   if(this.#workspace&&route!=="cloudflare")return {status:403,resource:"source_policy"};
    if(route==="groq"&&!groqModels(this.#host.env).includes(model??groqModels(this.#host.env)[0]))return {status:403};
    const priced=route==="cloudflare"&&(!model||model===gemmaModel);
    const cap=Number.isSafeInteger(input?.max_tokens)&&input.max_tokens>0?Math.min(input.max_tokens,32768):4096;
@@ -259,7 +323,7 @@ class Channel extends RpcTarget{
  }
  async send(text,eventId,chatId,actionId){
    if(typeof text!=="string"||!text)return {ok:false};
-   const claim=actionId!=null?await this.#host.claimCommunication(this.#sequence,actionId,eventId,chatId,this.#token):
+   const claim=actionId!=null?await this.#host.claimCommunication(this.#sequence,actionId,eventId,chatId,this.#token,this.#inputIds):
      eventId==null?null:await this.#host.claimReply(this.#sequence,eventId,chatId,this.#token);
    if((actionId!=null||eventId!=null)&&!claim?.ok)return {ok:false,error:claim?.error??"reply_not_current"};
    const env=this.#host.env,target=claim?.chatId??chatId??env.TELEGRAM_OWNER_ID;
@@ -284,7 +348,8 @@ class Channel extends RpcTarget{
        receipts.push(receipt);
        this.stats.sent++;
        try{
-         receipt.dialogSeq=await this.#host.record(part,this.#sequence,eventId,target,messageId,receipts.length===1);
+         receipt.dialogSeq=await this.#host.record(part,this.#sequence,eventId,target,messageId,receipts.length===1,
+           this.#workspace||this.#privatePlan!==false);
        }catch{this.#note("experience_error",{kind:"telegram_delivery"});}
      }catch{return done({ok:false,uncertain:true});}
    }
@@ -300,6 +365,7 @@ export class FirstDemo extends DurableObject {
    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS wake_log(sequence INTEGER PRIMARY KEY,receipt TEXT)");
    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS obs_sent(at INTEGER,peer INTEGER)");
    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS dialog(seq INTEGER PRIMARY KEY, update_id INTEGER UNIQUE, role TEXT, text TEXT, at INTEGER, waiting INTEGER)");
+   ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS dialog_provenance (seq INTEGER PRIMARY KEY, restricted INTEGER NOT NULL, FOREIGN KEY(seq) REFERENCES dialog(seq) ON DELETE CASCADE)");
    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS mail_seen(id TEXT PRIMARY KEY)");
    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS event_inbox(id TEXT PRIMARY KEY,body TEXT)");
    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS updates(update_id INTEGER PRIMARY KEY,payload TEXT)");
@@ -319,14 +385,15 @@ export class FirstDemo extends DurableObject {
  }
  get sql(){return this.ctx.storage.sql;}
  history(before,limit){
-   return this.sql.exec("SELECT seq,update_id,role,text,at,payload FROM dialog LEFT JOIN updates USING(update_id) WHERE seq<? ORDER BY seq DESC LIMIT ?",
+   return this.sql.exec(`SELECT dialog.seq,update_id,role,text,at,payload,${dialogRestricted} AS providerRestricted
+     FROM dialog LEFT JOIN updates USING(update_id) LEFT JOIN dialog_provenance USING(seq) WHERE dialog.seq<? ORDER BY dialog.seq DESC LIMIT ?`,
      Number.isSafeInteger(before)?before:Number.MAX_SAFE_INTEGER,Math.max(1,Math.min(100,Number.isSafeInteger(limit)?limit:40))).toArray().reverse();
  }
  contextHistory(before,limit){
-   return this.sql.exec(`SELECT seq,update_id,role,text,at,wake_replies.status replyStatus
-     FROM dialog LEFT JOIN wake_replies USING(update_id) WHERE waiting=0 AND length(text)>0 AND seq<?
+   return this.sql.exec(`SELECT dialog.seq,update_id,role,text,at,wake_replies.status replyStatus,${dialogRestricted} AS providerRestricted
+     FROM dialog LEFT JOIN wake_replies USING(update_id) LEFT JOIN dialog_provenance USING(seq) WHERE waiting=0 AND length(text)>0 AND dialog.seq<?
      AND NOT EXISTS(SELECT 1 FROM execution_inputs WHERE dialog_seq=dialog.seq AND settled_at IS NULL)
-     ORDER BY seq DESC LIMIT ?`,
+     ORDER BY dialog.seq DESC LIMIT ?`,
      Number.isSafeInteger(before)?before:Number.MAX_SAFE_INTEGER,Math.max(1,Math.min(40,Number.isSafeInteger(limit)?limit:18))).toArray().reverse();
  }
  journal(kind,data,now=Date.now()){
@@ -384,7 +451,7 @@ export class FirstDemo extends DurableObject {
      await flushExperience(this);
      if(!await this.channelActive(sequence,token))return {error:"expired"};
    }
-   return memoryAction(this.env.MEMORY_DB,d,{sourceIds:explicit});
+   return memoryAction(this.env.MEMORY_DB,d,{sourceIds:explicit,restricted:options?.restricted===true});
  }
  async channelSql(sequence,statement,args,token){
    if(!await this.channelActive(sequence,token))return {error:"expired"};
@@ -403,9 +470,11 @@ export class FirstDemo extends DurableObject {
  dreamSources(refs,token){
    if(!matches(token,this.env.DEMO_ADMIN_TOKEN)||!Array.isArray(refs)||refs.length>12)return {};
    const result={};
+   const secrets=inferenceSecrets(this.env);
    for(const ref of refs){
-     const row=this.experienceDialog(ref);
-     if(row?.role==="owner"&&!row.redacted&&row.text.length<=700&&!/^\s*\//.test(row.text))result[ref]={text:row.text,role:row.role};
+     if(typeof ref!=="string"||!/^dialog:[1-9]\d{0,14}$/.test(ref))continue;
+     const row=this.sql.exec("SELECT role,text FROM dialog WHERE seq=?",Number(ref.slice(7))).toArray()[0];
+     if(row?.role==="owner"&&row.text?.length<=700&&protectInference(row.text,secrets)===row.text)result[ref]=row;
    }
    return result;
  }
@@ -423,12 +492,15 @@ export class FirstDemo extends DurableObject {
      return {ok:true,chatId:claim.chat_id};
    });
  }
- async claimCommunication(sequence,id,eventId,chatId,token){
+ async claimCommunication(sequence,id,eventId,chatId,token,scopeIds){
    if(!await this.channelActive(sequence,token))return {error:"expired"};
    return this.ctx.storage.transactionSync(()=>{
      let peer=chatId;
      if(eventId!=null){
        if(!Number.isSafeInteger(eventId))return {error:"reply_event_required"};
+       if(scopeIds&&!scopeIds.has("telegram:"+eventId)&&this.sql.exec(
+         "SELECT 1 FROM execution_inputs WHERE id=? AND lease=? AND settled_at IS NULL","telegram:"+eventId,sequence).toArray().length)
+         return {error:"reply_event_not_in_scope"};
        const row=this.sql.exec(`SELECT role,payload,chat_id FROM dialog LEFT JOIN updates USING(update_id)
          LEFT JOIN wake_replies ON wake_replies.update_id=dialog.update_id
          WHERE dialog.update_id=? AND role IN ('owner','telegram')`,eventId).toArray()[0];
@@ -605,7 +677,8 @@ export class FirstDemo extends DurableObject {
      if(e.source==="external"){
        if(e.kind==="gmail"&&e.id.startsWith("mail:")&&!this.sql.exec("INSERT OR IGNORE INTO mail_seen(id) VALUES(?)",e.id).rowsWritten)return {accepted:false,duplicate:true};
        if(this.sql.exec("SELECT 1 FROM event_inbox WHERE id=?",e.id).toArray().length)return {accepted:false,duplicate:true};
-       const experienceId=this.journal("input_accepted",{origin:"external",material:true,...ingress},now);
+       const experienceId=this.journal("input_accepted",{origin:"external",material:true,...ingress,
+         provenance:workspaceEvent(e)?"workspace":"independent"},now);
        this.sql.exec("INSERT INTO event_inbox(id,body) VALUES(?,?)",e.id,JSON.stringify({...e,experienceId}));
      }else{
      if(s.seen.some(x=>x.id===e.id))return {accepted:false};
@@ -700,7 +773,7 @@ export class FirstDemo extends DurableObject {
      }
    });
  }
- async record(text,sequence,eventId,peer,messageId,firstPart){
+ async record(text,sequence,eventId,peer,messageId,firstPart,restricted=true){
    return this.mutate((s,now)=>{
      s.replies++;
      const owner=String(peer)===this.env.TELEGRAM_OWNER_ID;
@@ -708,6 +781,7 @@ export class FirstDemo extends DurableObject {
      if(owner){
        this.sql.exec("INSERT INTO dialog(role,text,at,waiting) VALUES('lea',?,?,0)",text,now);
        dialogSeq=this.sql.exec("SELECT last_insert_rowid() seq").one().seq;
+       this.sql.exec("INSERT INTO dialog_provenance VALUES(?,?)",dialogSeq,Number(restricted));
      }else if(Number.isSafeInteger(Number(peer)))this.sql.exec("INSERT INTO obs_sent VALUES(?,?)",now,Number(peer));
      const id=this.journal("telegram_delivery",{wake:sequence,origin:"telegram",status:"confirmed",messageId,parts:1,
        eventId:eventId==null?undefined:String(eventId),mode:eventId==null?"send":"reply",material:eventId==null&&firstPart,eligible:firstPart,
@@ -871,16 +945,20 @@ export class FirstDemo extends DurableObject {
        if(s.wakeDays.at(-1)!==s.daily.date)s.wakeDays.push(s.daily.date);
      }
      const sequence=resuming?prior.sequence:++s.sequence;
-     const {messages,freshRemaining}=claimInputs(this.sql,sequence,now,s.queue,resuming);
+     const {messages:claimed,freshRemaining}=claimInputs(this.sql,sequence,now,s.queue,resuming,prior?.finishedInputIds);
      discardDequeuedWakeRoutes(this.sql);
      s.wakeEventIds=unseenWakeInputs(this.sql,s.wakeEventIds??[],now);
+     const initialCause=claimed.some(item=>item.source==="external")?"event":claimed.length?"telegram":"scheduled";
+     const pending=resuming?prior:{sequence,index:0,startedAt:now,logicalTrigger:trigger,
+       cause:initialCause,reactive:false,interruptions:0,yields:0,budgetYields:0,brokerOps:0,workMs:0,stalls:0};
+     const {selected,otherAt,due}=chooseInferenceScope(this.sql,pending,claimed,s.wakeEventIds,now,resuming);
+     if(!selected){scheduleWake(s,due,"continuation");return null;}
+     const messages=selected.messages;
+     const isolated=otherAt!==null||pending.finishedInputIds?.length>0||Object.keys(pending.scopeTimes??{}).length>0;
      const triggerEventIds=s.wakeEventIds.filter(id=>messages.some(item=>item.inputId===id));
      s.interrupt=false;
      s.interruptWake=null;
      wake=s.wakes;
-     const initialCause=messages.some(item=>item.source==="external")?"event":messages.length?"telegram":"scheduled";
-     const pending=resuming?prior:{sequence,index:0,startedAt:now,logicalTrigger:trigger,
-       cause:initialCause,reactive:false,interruptions:0,yields:0,budgetYields:0,brokerOps:0,workMs:0,stalls:0};
      const token=crypto.randomUUID();
      const expires=now+(resuming?Math.min(s.retryMs??watchdogMs,watchdogMs):s.retryMs??idle);
      scheduleWake(s,expires,"retry");
@@ -893,7 +971,8 @@ export class FirstDemo extends DurableObject {
      if(!resuming)this.journal("wake_started",{wake:sequence,cause:pending.cause,count:messages.length,wakeTrigger:trigger.cause,
        alarmDueAt:trigger.dueAt,coalesced:trigger.coalesced},now);
      return {token,expires,logicalStartAt:pending.startedAt,job:{sequence,now,messages,wake:pending.cause,trigger,segment,
-       freshRemaining,carry:lastWork(this.sql,sequence)}};
+       scope:selected.id,isolated,otherAt,freshRemaining,
+       carry:isolated?{decisions:[],receipts:[]}:lastWork(this.sql,sequence)}};
    });
    if(!job)return;
    if(job.routeChecks)return this.#retryWakeRoutes(job.routeChecks);
@@ -912,13 +991,13 @@ export class FirstDemo extends DurableObject {
      if(received.length)note("wake_routing",{trigger:current.trigger,events:received},true);
    }catch{note("wake_routing_error",{},true);}
    const watch=executionWatchdog();
-   const io=new Channel(this,current.sequence,note,token,watch);
+   const io=new Channel(this,current.sequence,note,token,watch,current);
    if(current.segment.index>1)watch.arm(expires);
    try{
      if(current.segment.index>1||current.carry.receipts.length||this.sql.exec(`SELECT 1 FROM execution_note
        UNION ALL SELECT 1 FROM execution_continuations WHERE wake<? AND checkpoint IS NOT NULL LIMIT 1`,current.sequence).toArray().length){
        const privateKey=await intentKey(this.env);
-       const working=await readWorkingNote(this.sql,privateKey);
+       const working=await readWorkingNote(this.sql,privateKey,current.sequence,current.scope,current.isolated&&current.scope!=="legacy");
        current.workingNote=working?.text;
        current.workingNotePrivate=working?.private===true;
        if(current.segment.index>1)current.resume=await resumeExecution(this.sql,privateKey,current.sequence);
@@ -940,7 +1019,9 @@ export class FirstDemo extends DurableObject {
    }catch(e){note("agent_error",{type:e?.name,status:e?.status},true);}
    finally{watch.clear();}
    const ms=Date.now()-current.now;
-   if(r?.continuation===true||r===undefined){
+   const finishScope=r&&r.continuation!==true&&current.otherAt!==null&&
+     !r.pause&&!r.listen&&!Number.isFinite(r.afterMs);
+   if(r?.continuation===true||r===undefined||finishScope){
      const continued=await this.mutate((s,now)=>{
        if(!liveSegment(s,current.sequence,token)||!s.pending.opted||s.mode!=="active")return;
        const p=s.pending;
@@ -960,10 +1041,23 @@ export class FirstDemo extends DurableObject {
        p.running=false;
        p.stalls=r===undefined||r?.noProgress?Math.min(10,p.stalls+1):0;
        const delay=Math.min(maxSegmentDelay,firstSegmentDelay*2**p.stalls);
-       const delayUntil=Number.isSafeInteger(r?.resumeAt)?r.resumeAt:now;
+       let delayUntil=Number.isSafeInteger(r?.resumeAt)?r.resumeAt:now;
+       if(finishScope){
+         finishInputScope(this.sql,current.sequence,executionCode(r),r,now,p.scopeIds);
+         p.finishedInputIds=[...new Set([...(p.finishedInputIds??[]),...p.scopeIds])];
+         if(r.code==="acted")p.acted=true;
+         p.lastScopeRoute=r.route??p.lastScopeRoute;
+         delete p.scopeTimes?.[p.scope];
+         switchExecutionScope(this.sql,current.sequence,p.scope,null);
+         p.scope=null;p.scopeIds=[];
+         delayUntil=Math.max(now,current.otherAt);
+       }else if(providerWait(r?.continuationReason)){
+         p.scopeTimes={...p.scopeTimes,[p.scope]:Math.max(now+delay,delayUntil)};
+         delayUntil=current.otherAt===null?p.scopeTimes[p.scope]:Math.min(p.scopeTimes[p.scope],current.otherAt);
+       }
        const due=s.interruptWake?Math.max(now,s.interruptWake.dueAt):Math.max(now+delay,delayUntil);
        scheduleWake(s,due,timedOut?"retry":"continuation",s.interruptWake?.coalesced??0);
-       const reason=r?.continuationReason??(timedOut?"watchdog":"agent_exception");
+       const reason=finishScope?"scope_finished":r?.continuationReason??(timedOut?"watchdog":"agent_exception");
        p.previousSegment={reason,at:now,interrupted:!r,resumeAt:due,provider:r?.providerDelay};
        this.journal("segment_finished",{wake:current.sequence,segment:current.segment.index,
          status:r?"yielded":"interrupted",reason,
@@ -984,7 +1078,7 @@ export class FirstDemo extends DurableObject {
    const completed=await this.mutate((s,now)=>{
      if(!liveSegment(s,current.sequence,token)||s.mode!=="active")return;
      const pending=s.pending;
-     const code=executionCode(r);
+     const code=pending.acted&&r?.code==="no_action"?"acted":executionCode(r);
      const retryDelay=recoveryDelay(this.sql,current.sequence,code,r);
      s.wakeEventIds=pending.opted?unseenWakeInputs(this.sql,s.wakeEventIds??[],now):
        (s.wakeEventIds??[]).filter(id=>!current.messages.some(item=>item.inputId===id));
@@ -995,7 +1089,7 @@ export class FirstDemo extends DurableObject {
      s.pending=null;s.lastOutcome=code;s.outcomes[code]=(s.outcomes[code]??0)+1;
      s.lastExecution={wake:current.sequence,outcome:code,at:now,provider:r?.providerDelay,
        previous:pending.previousSegment};
-     s.lastRoute=["cloudflare","gemini","custom"].includes(r?.route)?r.route:null;
+     s.lastRoute=["cloudflare","gemini","groq","custom"].includes(r?.route)?r.route:pending.lastScopeRoute??null;
      s.memoryWrites+=(pending.writes??0)+(Number.isSafeInteger(r?.writes)&&r.writes>0?r.writes:0);
      const entry={wake:s.wakes,at:s.lastWake,code,route:s.lastRoute};
      const usage=captureUsage(pending.usage,io.stats);
@@ -1069,6 +1163,8 @@ export class FirstDemo extends DurableObject {
      if(s.mode!=="active"||pending?.sequence!==sequence||pending.index!==segment||
         pending.running!==false||!pending.opted||s.alarmCause!=="continuation"||
         s.nextAt!==expectedAt||expectedAt!==todayReset||s.interruptWake||expectedWakeAlarm(this.sql,s)!==expectedAt)return {ok:false};
+     if(pending.scope&&pending.scopeTimes?.[pending.scope]===expectedAt&&Object.keys(pending.scopeMembers??{}).length<=1)
+       delete pending.scopeTimes[pending.scope];
      scheduleWake(s,now+5000,"continuation");
      return {ok:true,sequence,segment,nextAt:s.nextAt};
    });

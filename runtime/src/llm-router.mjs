@@ -1,4 +1,5 @@
 import {requestBody} from "./context-builder.mjs";
+import {protectRequest} from "./inference-policy.mjs";
 
 export const defaultGemma="@cf/google/gemma-4-26b-a4b-it";
 const defaults=[{provider:"cloudflare"},{provider:"gemini"}];
@@ -47,7 +48,7 @@ export async function infer(env,route,system,context,model,input,note=()=>{},sig
    if(route==="groq"){
      const models=groqModels(env),name=model??models[0];
      if(!models.includes(name))return {status:403,resource:"groq_admission"};
-     const body=input??requestBody(route,system,context,name);
+     const body=protectRequest(input??requestBody(route,system,context,name),env);
      // Keep Groq trace metadata separate from private prompt/response bodies.
      note("request",{route,name,providerBytes:new TextEncoder().encode(JSON.stringify(body)).length},true);
      const result=await env.GROQ.complete(name,body);
@@ -56,7 +57,7 @@ export async function infer(env,route,system,context,model,input,note=()=>{},sig
    }
    if(route==="cloudflare"){
      const name=model||defaultGemma;
-     const body=input??requestBody(route,system,context,model);
+     const body=protectRequest(input??requestBody(route,system,context,model),env);
      note("request",{route,name,body},true);
      const v=await env.AI.run(name,body);
      note("response",{route,raw:v?.response??v?.choices?.[0]?.message?.content,usage:v?.usage,
@@ -72,7 +73,7 @@ export async function infer(env,route,system,context,model,input,note=()=>{},sig
        const r=await fetch(url+(input?.pageToken?"?pageToken="+encodeURIComponent(input.pageToken):""),{headers:key,redirect:"manual"});
        return {status:r.status,data:r.ok?await r.json():null};
      }
-     const body=input??requestBody(route,system,context,model);
+     const body=protectRequest(input??requestBody(route,system,context,model),env);
      note("request",{route,name:model||env.GEMINI_FREE_MODEL,body},true);
      const r=await fetch(url+"/"+encodeURIComponent(model||env.GEMINI_FREE_MODEL)+":generateContent",{
        method:"POST",headers:{"content-type":"application/json","x-goog-api-key":env.GEMINI_FREE_KEY},

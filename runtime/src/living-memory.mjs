@@ -81,7 +81,9 @@ const columns="m.seq,m.id,m.revision,m.kind,m.origin,m.strength,m.confidence,m.s
  "m.sensitivity,m.pinned,m.derived_from";
 const provenance=`COALESCE((SELECT json_group_array(json_object('id',event_id,'revision',revision,'role',role))
  FROM (SELECT event_id,revision,role FROM living_memory_sources WHERE memory_id=m.id
- ORDER BY revision DESC,event_id LIMIT 16)),'[]') AS sources`;
+ ORDER BY revision DESC,event_id LIMIT 16)),'[]') AS sources,
+ (m.sensitivity='restricted' OR EXISTS(SELECT 1 FROM living_memory_sources s JOIN experience_stream x ON x.id=s.event_id
+  WHERE s.memory_id=m.id AND x.origin='external' AND json_extract(x.compact,'$.provenance') IS NOT 'independent')) AS provider_restricted`;
 const states=`m.sensitivity='private' AND (m.valid_from IS NULL OR m.valid_from<=?) AND (m.valid_until IS NULL OR m.valid_until>=?)`;
 function record(row,stamp,full=false){
  const {id,revision,kind,content,origin,sensitivity,confidence,significance,accessibility,stability,pinned}=row;
@@ -89,6 +91,7 @@ function record(row,stamp,full=false){
    strength:memoryStrength(row,stamp),observedAt:row.observed_at??(Date.parse(row.created_at)||null),
    validFrom:row.valid_from,validUntil:row.valid_until,sources:JSON.parse(row.sources??"[]")};
  if(row.partial)view.partial=true;
+ if(row.provider_restricted)view.providerRestricted=true;
  if(full)Object.assign(view,{stability,pinned:!!pinned,sensitivity,createdAt:row.created_at,updatedAt:row.updated_at,
    strengthAnchor:{...anchor(row),value:row.strength},parent:row.derived_from,sequence:row.seq});
  return view;
@@ -201,7 +204,7 @@ const changed=r=>r.success!==false&&r.meta?.changes>0;
 const editable={text:"content",kind:"kind",confidence:"confidence",significance:"significance",
  accessibility:"accessibility",stability:"stability",sensitivity:"sensitivity",observedAt:"observed_at",
  validFrom:"valid_from",validUntil:"valid_until"};
-async function revise(db,d,stamp,op){
+async function revise(db,d,stamp,op,restricted){
  const row=await stmt(db,"SELECT * FROM living_memory WHERE id=? AND revision=?",d.id,d.revision).first();
  if(!row)return {error:"conflict"};
  const fields={},extra=[];
@@ -228,6 +231,7 @@ async function revise(db,d,stamp,op){
  if(op==="revise"||op==="redact"){
    if(row.origin==="legacy"&&["belief","goal","value"].includes(row.kind))fields.pinned=1;
    fields.origin="deliberate";
+   if(restricted)fields.sensitivity="restricted";
  }
  const link=op==="link"||op==="unlink";
  if(link&&!(await stmt(db,"SELECT id FROM living_memory WHERE id=?",d.target).first()))return {error:"target_missing"};
@@ -295,10 +299,13 @@ export async function memoryAction(db,d,options={}){
     WHERE source=? OR target=? ORDER BY weight DESC LIMIT 20`,d.id,d.id);
    return {memory,edges,policy:await memoryPolicy(db)};
  }
- if(op!=="remember")return revise(db,d,stamp,op);
-
- const r=initial(d,stamp,"deliberate");
  const sourceIds=d.sourceIds??(options.sourceIds??[]).filter(key).slice(0,12);
+ const restricted=options.restricted||sourceIds.length>0&&!!await stmt(db,`SELECT 1 AS restricted FROM experience_stream x
+  JOIN json_each(?) j ON j.value=x.id WHERE x.origin='external' AND json_extract(x.compact,'$.provenance') IS NOT 'independent' LIMIT 1`,
+  JSON.stringify(sourceIds)).first("restricted")||d.parent&&!!await stmt(db,`SELECT ${provenance} FROM living_memory m WHERE id=?`,d.parent).first("provider_restricted");
+ if(op!=="remember")return revise(db,d,stamp,op,restricted);
+
+ const r=initial(restricted?{...d,sensitivity:"restricted"}:d,stamp,"deliberate");
  const guarded=r.parent?"EXISTS(SELECT 1 FROM living_memory WHERE id=?)":"1";
  const [insert]=await db.batch([preparedInsert(db,r,guarded,r.parent?[r.parent]:[]),
   preparedSources(db,r.id,1,sourceIds,"context")]);

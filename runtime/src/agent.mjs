@@ -7,7 +7,7 @@ import {decode,int,object,text} from "./tool-catalog.mjs";
 import {decisionModes,decisionRequest,readDecision,wireInstruction} from "./decision-protocol.mjs";
 import {evaluateWakePolicy,probeWakePolicy,routeEvent} from "./wake-policy.mjs";
 import {createProgress,isObservation} from "./progress.mjs";
-import {isProtectedTraceTool} from "./trace.mjs";
+import {allowedInference,protectInference,workspaceEvent,workspaceTool} from "./inference-policy.mjs";
 export {decode};
 export {routeEvent};
 
@@ -64,7 +64,7 @@ async function committed(write){
 const fault=e=>({type:e?.name,status:e?.status});
 async function model(env,io,r,system="",context="",signal){
  if(r.profile||r.origin||r.handle){
-   const body=r.input??requestBody("custom",system,context,r.model);
+   const body=protectInference(r.input??requestBody("custom",system,context,r.model));
    await mark(io,"custom_request",{model:r.model,body});
    const q=await broker(env,{...r,action:"api",method:r.method??"POST",body},signal);
    const data=q.value?.data;
@@ -90,7 +90,7 @@ export async function execute(env,io,d,meta={}){
    const {action,...filters}=d;
    return io.experience(filters);
  }
- case "remember":case "revise":case "memory":return io.memoryAction(d,{sourceIds:meta.sourceIds});
+ case "remember":case "revise":case "memory":return io.memoryAction(d,{sourceIds:meta.sourceIds,restricted:meta.restricted});
  case "sql":return io.memorySql(d.sql,d.args??[]);
  case "fetch":{
    const url=new URL(d.url);
@@ -187,7 +187,7 @@ export async function think(env,io,job){
    const rows=io.contextHistory?await io.contextHistory(undefined,24):await io.history(undefined,24);
    history=historyContext(rows,events);
  }catch(e){await mark(io,"history_error",fault(e));}
- let privateResults=!!resume.privateResults||!!job.messages?.some(m=>m.kind==="gmail");
+ let privateResults=!!resume.privateResults||!!job.messages?.some(workspaceEvent);
  const privateRoutes=new Set(job.privateInferenceRoutes??["cloudflare"]);
  const decisions=[...(resume.decisions??[])],receipts=[...(resume.receipts??[])];
  let route=resume.route,afterMs=resume.afterMs,listen=!!resume.listen,pause=!!resume.pause,acted=!!resume.acted,writes=0,
@@ -262,7 +262,7 @@ export async function think(env,io,job){
      routes??=await readRoutes();
      iterationMaterial=false;
    }
-   iteration=resuming?.iteration??iteration+1;
+   iteration=resuming?.iteration??Math.max(iteration,resume.iteration??0)+1;
    if(!memories){
      try{
        memories=io.contextMemory?await io.contextMemory(query,8,{excludeSourceIds:sourceIds}):[];
@@ -275,6 +275,7 @@ export async function think(env,io,job){
    let budgetRetryAt=Infinity,providerRetryAt=Infinity;
    if(resuming){
      route=resuming.route??route;
+     privateResults||=resuming.privatePlan===true;
      workingNote=resuming.workingNote??workingNote;
      for(const row of resuming.dispatched??[]){
        if(row.state==="staged")clockControl(row.action,row.intent?.minutes);
@@ -292,13 +293,12 @@ export async function think(env,io,job){
      await mark(io,"plan_resume",{iteration,remaining:resuming.steps.length});
    }
    let attempt=0;
+   const personal=!!(events.length||history.length||memories.length||decisions.length||receipts.length||
+     workingNote||job.carry?.receipts.length||job.carry?.decisions.length);
    candidates:for(const candidate of plan?[]:routes){
      const candidateRoute=candidate.profile||candidate.origin||candidate.handle?"custom":candidate.provider;
      const ref={iteration,provider:candidate?.provider,model:candidate?.model};
-     if(privateResults&&!privateRoutes.has(candidateRoute)){await mark(io,"skip",{...ref,reason:"private_policy"});continue;}
-     if(candidateRoute==="groq"&&(privateResults||workingNotePrivate||events.some(event=>event.role!=="owner"||event.attachment)||
-        [...receipts,...(job.carry?.receipts??[])].some(item=>isProtectedTraceTool(item.action)&&
-          (item.result!==undefined||item.arguments!==undefined)))){
+     if(!allowedInference(candidateRoute,personal,privateResults,privateRoutes)){
        await mark(io,"skip",{...ref,reason:"private_policy"});continue;
      }
      const key=JSON.stringify(candidate);
@@ -315,9 +315,11 @@ export async function think(env,io,job){
        const profile=job.decisionFormats?.[candidateRoute]?.[mode+"Profile"];
        const serializeRequest=encoded=>decisionRequest(candidateRoute,mode,system,encoded,candidate.model,profile);
        const context=buildContext({job:{...job,providerDelay:Object.keys(providerDelay).length?providerDelay:undefined},
-         iteration,events,decisions,receipts,history,memories,system,candidate,
+         iteration,events,decisions,receipts,
+         history:privateResults?history:history.filter(row=>!row.providerRestricted),
+         memories:privateResults?memories:memories.filter(row=>!row.providerRestricted),system,candidate,
          serializeRequest,reduction:repair&&candidateRoute!=="groq"?0.65:1,progress:{...progress.view(),
-           workingNote:workingNotePrivate&&!privateRoutes.has(candidateRoute)?undefined:workingNote}});
+           workingNote:workingNotePrivate&&!privateResults?undefined:workingNote}});
        const {encoded,inputBytes,maxRequestBytes,omitted}=context;
        await mark(io,"context",{...request,inputBytes,maxRequestBytes,omitted,events:events.length,
          decisions:decisions.length,receipts:receipts.length,fidelity:context.fidelity});
@@ -327,7 +329,7 @@ export async function think(env,io,job){
        }
        if(candidateRoute==="groq"&&(omitted.events||context.fidelity.inputReferences||context.fidelity.noteCoverage==="omitted")){
          await mark(io,"reject",{...request,reason:"context_capacity"});
-         continue candidates;
+         continue;
        }
        const external=candidateRoute==="cloudflare"?0:candidateRoute==="custom"?3:1;
        const limit=boundary(1,external);
@@ -358,14 +360,14 @@ export async function think(env,io,job){
        }
        if(candidateRoute==="groq"&&result?.status===413){
          await mark(io,"reject",{...request,reason:"context_capacity",status:413});
-         continue candidates;
+         continue;
        }
        if([400,415,422].includes(result?.status)){
          repair={reason:"provider_schema"};
          if(candidateRoute!=="groq")rejection=repair;
          stats.formatRejected++;
-         await mark(io,"reject",{...request,reason:rejection.reason,status:result.status});
-         await journal(io,"decision_rejected",{...request,reason:rejection.reason,status:"rejected",providerStatus:result.status});
+         await mark(io,"reject",{...request,reason:repair.reason,status:result.status});
+         await journal(io,"decision_rejected",{...request,reason:repair.reason,status:"rejected",providerStatus:result.status});
          continue;
        }
        if(failed(result)||(result?.raw==null&&result?.data==null)){
@@ -397,7 +399,7 @@ export async function think(env,io,job){
        plan=decision.plan;
        quietEligibleInputIds=plan.workingNote?[]:context.quietEligibleInputIds??[];
        if(io.beginDecision&&!await committed(()=>io.beginDecision(iteration,route,plan.actions,context.visibleInputIds??[],quietEligibleInputIds,
-         {again:plan.again,afterMs:plan.afterMs,workingNote:plan.workingNote,privateNote:privateResults}))){
+         {again:plan.again,afterMs:plan.afterMs,workingNote:plan.workingNote,privateNote:privateResults,privatePlan:privateResults}))){
          await mark(io,"stop",{iteration,reason:"decision_storage"});
          return finish("decision_error");
        }
@@ -462,10 +464,16 @@ export async function think(env,io,job){
          clockControl(d.action,d.minutes);
          result={pause,listen,afterMs};
        }else{
-         if(d.action==="gmail"||d.action==="browser"||d.service==="drive"||d.action==="event"&&d.op==="read")privateResults=true;
-         result=binding.error?{error:binding.error}:hit?hit.result:await withCallDeadline(segment,d.action==="model"?42_000:25_000,
-           signal=>execute(env,io,effective,{sourceIds,eventId:binding.target?.id,actionId:io.beginAction?actionId:undefined,signal}));
-         if(d.action==="work"&&d.op==="read"&&result?.privateContext!==false)privateResults=true;
+         const modelRoute=d.profile||d.origin||d.handle?"custom":d.provider;
+         result=binding.error?{error:binding.error}:d.action==="model"&&
+           !allowedInference(modelRoute,!!(d.input||d.context||d.system),privateResults,privateRoutes)?{error:"source_policy"}:
+           hit?hit.result:await withCallDeadline(segment,d.action==="model"?42_000:25_000,
+             signal=>execute(env,io,effective,{sourceIds,restricted:privateResults,eventId:binding.target?.id,actionId:io.beginAction?actionId:undefined,signal}));
+         if(result!=null&&!result.error&&(workspaceTool(d,events,result)||d.action==="sql"||d.action==="trace"||
+           d.action==="work"&&((result.workExact||result.intentExact)&&result.privateContext!==false||result.items?.some(row=>row.intent||row.receipt))||
+           d.action==="history"&&result.some?.(row=>row.providerRestricted)||
+           d.action==="memory"&&(result.memory?.providerRestricted||result.memory?.sensitivity==="restricted"||
+             result.matches?.some(row=>row.providerRestricted)||result.memories?.some(row=>row.providerRestricted||row.sensitivity==="restricted"))))privateResults=true;
        }
        original=result;
        ok=control||success(d,result);

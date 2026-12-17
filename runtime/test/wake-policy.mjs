@@ -140,7 +140,8 @@ test("route-only alarms back off durably and discard a check after input leaves 
 });
 
 async function serveWakeFixture(t,segments=false,outboundService){
- const bundled=await build({entryPoints:[fileURLToPath(new URL(segments?"fixtures/segments.mjs":"fixtures/wake.mjs",import.meta.url))],
+ const fixture=segments==="privacy"?["inference-scopes","PrivacyFixture"]:segments?["segments","SegmentFixture"]:["wake","WakeFixture"];
+ const bundled=await build({entryPoints:[fileURLToPath(new URL(`fixtures/${fixture[0]}.mjs`,import.meta.url))],
    bundle:true,external:["cloudflare:workers"],format:"esm",write:false,platform:"browser"});
  const token="test-token";
  const mf=new Miniflare(convertV4MiniflareOptions({workers:[{
@@ -148,17 +149,19 @@ async function serveWakeFixture(t,segments=false,outboundService){
    d1Databases:{MEMORY_DB:"wake"},
    bindings:{DEMO_ADMIN_TOKEN:token,TELEGRAM_OWNER_ID:"42",TELEGRAM_WEBHOOK_SECRET:token,TELEGRAM_BOT_TOKEN:"fixture"},
    ...(outboundService?{outboundService}:{}),
-   durableObjects:{FirstDemo:{className:segments?"SegmentFixture":"WakeFixture",useSQLite:true}}
+   durableObjects:{FirstDemo:{className:fixture[1],useSQLite:true}}
  }]}));
  t.after(()=>mf.dispose());
- await migrate(await mf.getD1Database("MEMORY_DB"));
+ const db=await mf.getD1Database("MEMORY_DB");
+ await migrate(db);
  const space=await mf.getDurableObjectNamespace("FirstDemo");
  const host=space.getByName("first-goal-free-v1");
  await host.seed();
- const post=(id,sender=42,text="Fixture input")=>mf.dispatchFetch("https://local/telegram",{method:"POST",
+ const post=(id,sender=42,text="Fixture input",parent)=>mf.dispatchFetch("https://local/telegram",{method:"POST",
    headers:{"x-telegram-bot-api-secret-token":token},
-   body:JSON.stringify({update_id:id,message:{chat:{id:sender,type:"private"},from:{id:sender,is_bot:false},text}})});
- return {host,post,token,archive:space.getByName(traceName),reconnect:()=>space.getByName("first-goal-free-v1"),
+   body:JSON.stringify({update_id:id,message:{message_id:id,chat:{id:sender,type:"private"},from:{id:sender,is_bot:false},text,
+     ...(parent==null?{}:{reply_to_message:{message_id:parent}})}})});
+ return {host,post,token,db,archive:space.getByName(traceName),reconnect:()=>space.getByName("first-goal-free-v1"),
    readStatus:async()=>{
      const response=await mf.dispatchFetch("https://local/status",{headers:{authorization:"Bearer "+token}});
      return response.ok?response.json():{};
@@ -173,12 +176,13 @@ test("Workerd coalesces real ingress into one native wake and honors explicit de
  assert.ok(first<natural);
  assert.equal((await (await post(2,43)).json()).accepted,true);
  assert.equal((await host.status()).physicalAlarm,first);
- for(let i=0;i<60&&!(await host.status()).recentWakes?.length;i++)await delay(80);
- const finished=await host.status();
- const job=await host.lastFixtureWake();
+ const finished=await waitForStatus(host,s=>s.recentWakes?.length);
+ const [job,independent]=await host.lastFixtureWake();
  assert.equal(finished.wakes,26);
- assert.deepEqual(job.ids,[1,2]);
- assert.deepEqual(job.roles,["owner","telegram"]);
+ assert.deepEqual(job.ids,[1]);
+ assert.deepEqual(job.roles,["owner"]);
+ assert.deepEqual(independent.ids,[2]);
+ assert.deepEqual(independent.roles,["telegram"]);
  assert.deepEqual(job.trigger,{cause:"telegram_reactive",dueAt:first,coalesced:1});
  await host.setPolicy({default:false});
  assert.equal((await (await post(3)).json()).accepted,true);
@@ -189,13 +193,56 @@ test("Workerd coalesces real ingress into one native wake and honors explicit de
 });
 
 async function waitForStatus(host,predicate){
+ let state;
  for(let i=0;i<100;i++){
-   const state=await host.status();
+   state=await host.status();
    if(predicate(state))return state;
    await delay(110);
  }
- assert.fail("wake fixture did not reach expected state");
+ assert.fail("wake fixture did not reach expected state: "+JSON.stringify(state));
 }
+
+test("Workerd resumes a parked legacy wake and Groq handles the independent owner input",async t=>{
+ let sends=0;
+ const {host,post,db,archive}=await serveWakeFixture(t,"privacy",async request=>{
+   assert.match(request.url,/api\.telegram\.org/);
+   assert.equal((await request.json()).text,"Fixture reply");
+   sends++;
+   return Response.json({ok:true,result:{message_id:42}});
+ });
+ const now=new Date().toISOString();
+ await db.prepare(`INSERT INTO living_memory (id,kind,content,strength,confidence,significance,accessibility,stability,created_at,updated_at)
+   VALUES ('personal-fact','fact','Personal recollection',0.8,0.8,0.8,0.8,0.8,?,?)`).bind(now,now).run();
+ await host.startMail();
+ const parked=await waitForStatus(host,s=>s.execution?.running===false&&s.nextCause==="continuation");
+ assert.equal(parked.lifecycle.leased,2);
+ await host.parkAsLegacy();
+ await post(81,42,"Personal request, record 123456. Password: sample-value");
+ const continued=await waitForStatus(host,s=>s.execution?.segment>=2&&s.execution?.running===false);
+ if(!continued.replies){
+   const trace=await archive.traceRead(26);
+   assert.fail(JSON.stringify(trace?.events.map(event=>event.kind==="agent"?event.data:
+     {kind:event.kind,scope:event.data?.job?.scope,source:event.data?.job?.messages.map(message=>message.kind)})));
+ }
+ assert.equal(continued.sequence,parked.sequence);
+ assert.equal(continued.lifecycle.pending,2);
+ assert.equal(continued.lifecycle.leased,2);
+ assert.equal(continued.nextAt,parked.nextAt);
+ const [groq]=await host.requests();
+ assert.equal(groq.route,"groq");
+ const context=JSON.stringify(groq.context);
+ assert.match(context,/Personal request, record 123456/);
+ assert.match(context,/Personal recollection/);
+ assert.doesNotMatch(context,/mail-private|thread-private|sample-value/);
+ await host.restoreCloudflare();
+ const finished=await waitForStatus(host,s=>!s.hasInFlight&&s.lifecycle.pending===0);
+ assert.equal(finished.sequence,parked.sequence);
+ const [,mail]=await host.requests();
+ assert.equal(mail.route,"cloudflare");
+ assert.deepEqual(mail.context.situation.pendingEvents.map(event=>event.inputId),["external:mail:a","external:mail:b"]);
+ assert.equal(sends,1);
+ assert.equal((await db.prepare("SELECT count(*) n FROM experience_stream WHERE kind='input_accepted'").first()).n,3);
+});
 
 test("Workerd rechecks unavailable routing while listening and uses the policy in force at retry",async t=>{
  const {host,post,token}=await serveWakeFixture(t);
@@ -228,11 +275,11 @@ test("Workerd rechecks unavailable routing while listening and uses the policy i
  assert.equal(rechecked.nextAt,rechecked.physicalAlarm);
  assert.equal(rechecked.expectedPhysicalAlarm,rechecked.nextAt);
  const finished=await waitForStatus(host,s=>s.recentWakes?.some(w=>w.wake===pending.wakes+1));
- const job=await host.lastFixtureWake();
+ const jobs=await host.lastFixtureWake();
  assert.equal(finished.wakeRouting.accepted,2);
  assert.equal(finished.wakes,pending.wakes+1);
- assert.deepEqual(job.ids,[11,12]);
- assert.equal(job.trigger.cause,"telegram_reactive");
+ assert.deepEqual(jobs.map(job=>job.ids),[[12],[11]]);
+ assert.equal(jobs[0].trigger.cause,"telegram_reactive");
 });
 
 test("Workerd resumes a resource-bounded plan and schedules an unseen reactive input",async t=>{
@@ -241,7 +288,7 @@ test("Workerd resumes a resource-bounded plan and schedules an unseen reactive i
  await post(21);
  await waitForStatus(host,s=>s.execution?.segment===1&&s.physicalAlarm-Date.now()<120000);
  for(let i=0;i<30&&!(await host.fixtureState())?.length;i++)await delay(35);
- await post(22);
+ await post(22,42,"Fixture reply to the ongoing input",21);
  await host.releaseFixture();
  const finished=await waitForStatus(host,s=>s.recentWakes?.some(w=>w.wake===27));
  const [first,second,followup]=await host.fixtureState();
@@ -269,7 +316,7 @@ test("Workerd watchdog fences a stale segment and keeps accepted unstarted work"
  await host.armFixture("watchdog");
  await post(31);
  await waitForStatus(host,s=>s.execution?.segment===1&&s.physicalAlarm-Date.now()<550);
- await post(32);
+ await post(32,42,"Fixture reply during watchdog recovery",31);
  const finished=await waitForStatus(host,s=>s.recentWakes?.some(w=>w.wake===27));
  const [,second,followup]=await host.fixtureState();
  assert.equal(second.sequence,1);
@@ -293,7 +340,7 @@ test("Workerd reclaims the accepted plan after a process abort",async t=>{
  await post(41);
  await waitForStatus(host,s=>s.execution?.segment===1&&s.physicalAlarm-Date.now()<1100);
  for(let i=0;i<30&&!(await host.fixtureState())?.length;i++)await delay(35);
- await post(42);
+ await post(42,42,"Fixture reply before process abort",41);
  await host.releaseFixture();
  const finished=await waitForStatus({status:()=>readStatus().catch(()=>({}))},s=>s.recentWakes?.some(w=>w.wake===27));
  const [,second,followup]=await reconnect().fixtureState();

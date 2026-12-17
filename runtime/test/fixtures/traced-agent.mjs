@@ -38,6 +38,6 @@ export default class FixtureAgent extends MissLea {
      if(encoded!==JSON.stringify(pendingPatch))throw Error("intent_roundtrip");
      if((await io.executionWork({op:"close",id})).status!=="closed")throw Error("intent_close");
    }
-   return super.wake(job,io);
+   return super.wake({...job,privateInferenceRoutes:[...job.privateInferenceRoutes,"custom"]},io);
  }
 }

@@ -1,4 +1,5 @@
 import {isProtectedTraceTool} from "./trace.mjs";
+import {protectInference} from "./inference-policy.mjs";
 
 const encoder=new TextEncoder();
 const bytes=value=>encoder.encode(value).byteLength;
@@ -44,7 +45,8 @@ export function historyContext(rows,events){
    }
    if(current.has(String(eventId)))return [];
    return [{dialogSeq:row.seq,eventId,inputId:eventId!=null?"telegram:"+eventId:undefined,
-     role:row.role,observedAt:row.at,replyStatus:row.replyStatus,text:row.text}];
+     role:row.role,observedAt:row.at,replyStatus:row.replyStatus,text:row.text,
+     ...(row.providerRestricted?{providerRestricted:true}:{})}];
  });
 }
 
@@ -344,7 +346,7 @@ function selectContext({job,iteration,events,decisions,receipts,history,memories
 export function buildContext(input){
  const encode=selection=>{
    const {context,serialize,...coverage}=selection;
-   const shared=shareContent(context);
+   const shared=shareContent(protectInference(context));
    const encoded=JSON.stringify(shared.context);
    const inputBytes=bytes(JSON.stringify(serialize(encoded)));
    const duplicateBytes=Math.max(0,bytes(JSON.stringify(serialize(JSON.stringify(context))))-inputBytes);
