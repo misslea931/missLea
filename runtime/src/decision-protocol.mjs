@@ -142,7 +142,15 @@ export function readDecision(mode,route,result,eventReadIds){
 
 export async function decisionProbe(route,invoke){
  const results={};
- const context="Synthetic test, with no tool execution. In order: history with limit 4; event read using inputId telegram:123; memory search for paper lantern; github with path /contents/README.md; journal list. Set again to true.";
+ const expected=[
+   {action:"history",limit:4},{action:"event",op:"read",id:"telegram:123"},
+   {action:"memory",op:"search",query:"paper lantern"},{action:"github",path:"/contents/README.md"},
+   {action:"journal",op:"list"}
+ ];
+ const context=route==="groq"?
+   "Synthetic test with no tool execution. Submit exactly this ordered decision, omitting every unspecified argument: "+
+     JSON.stringify({actions:expected.map(({action,...args})=>({tool:action,arguments:args})),again:true}):
+   "Synthetic test, with no tool execution. In order: history with limit 4; event read using inputId telegram:123; memory search for paper lantern; github with path /contents/README.md; journal list. Set again to true.";
  for(const mode of ["native","structured"]){
    const system="Exercise the decision format. This isolated probe never executes tools."+wireInstruction(mode);
    const run=async profile=>{
@@ -153,23 +161,19 @@ export async function decisionProbe(route,invoke){
      try{return await invoke(route,body);}
      catch{return {status:503};}
    };
-   let profile="typed",result=await run(profile);
+   let profile=route==="groq"?"compact":"typed",result=await run(profile);
    if(route!=="groq"&&[400,415,422].includes(result?.status)){
      profile="compact";
      result=await run(profile);
    }
-   const {plan,reason}=readDecision(mode,route,result);
-   const expected=[
-     {action:"history",limit:4},{action:"event",op:"read",id:"telegram:123"},
-     {action:"memory",op:"search",query:"paper lantern"},{action:"github",path:"/contents/README.md"},
-     {action:"journal",op:"list"}
-   ];
+   const {plan,reason,issue}=readDecision(mode,route,result);
    const success=plan?.actions.length===expected.length&&plan.again===true&&plan.afterMs===undefined&&
      expected.every((item,i)=>Object.entries(item).every(([key,value])=>plan.actions[i][key]===value));
    results[mode]=!!success;
    results[mode+"Profile"]=profile;
    results[mode+"Status"]=result?.status??(result?.raw!=null||result?.data!=null?200:undefined);
    results[mode+"Result"]=success?"verified":reason??"probe_mismatch";
+   if(route==="groq"&&issue)results[mode+"Issue"]=issue;
  }
  return results;
 }

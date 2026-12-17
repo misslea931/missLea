@@ -9,7 +9,7 @@ const maxText=650;
 const encoder=new TextEncoder();
 const selectionSchema=z.strictObject({keep:z.array(z.string())});
 const sensitive=/(?:\b(?:password|private key|access token|seed phrase|one.time code)\b|(?:\u043f\u0430\u0440\u043e\u043b[\u044c\u044f\u044e]|\u0437\u0430\u043a\u0440\u044b\u0442[\u044b\u043e]\u0439 \u043a\u043b\u044e\u0447|\u043c\u043d\u0435\u043c\u043e\u043d\u0438\u0447\u0435\u0441\u043a|\u043a\u043e\u0434 \u043f\u043e\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043d\u0438\u044f)|-----BEGIN|(?:^|\W)[A-Za-z0-9+_/=-]{40,}(?=\W|$))/iu;
-const narrator=`Review each row independently for lasting value in personal memory. Return only {"keep":["row-id"]}, containing at most five eligible IDs in chronological order.
+const narrator=`Review each row independently for lasting value in personal memory. Return one JSON object {"keep":["row-id"]}, containing at most five eligible IDs in chronological order.
 Keep an owner report when it directly states a lasting preference or its correction, an enduring working agreement, a reusable lesson from experience, or confirmed follow-through on consequential work.
 Keep a confirmed outcome when it records a specific completed and accepted deliverable or changed state. Routine communication delivery alone is insufficient.
 A later correction and the earlier explicit report are both eligible. The dates let the reader distinguish what applied when. Apply the same rules in every language.

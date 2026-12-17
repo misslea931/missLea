@@ -9,5 +9,5 @@ export async function evaluateGroq(invoke){
    response_format:{type:"json_object"},max_completion_tokens:600
  });
  const dreaming=scoreSelection(response.raw,gateFixture);
- return {decision,dreaming,status:response.status,hints:response.hints};
+ return {decision,dreaming,status:response.status,errorCode:response.errorCode,hints:response.hints};
 }
