@@ -7,6 +7,7 @@ import {decode,int,object,text} from "./tool-catalog.mjs";
 import {decisionModes,decisionRequest,readDecision,wireInstruction} from "./decision-protocol.mjs";
 import {evaluateWakePolicy,probeWakePolicy,routeEvent} from "./wake-policy.mjs";
 import {createProgress,isObservation} from "./progress.mjs";
+import {isProtectedTraceTool} from "./trace.mjs";
 export {decode};
 export {routeEvent};
 
@@ -39,7 +40,7 @@ storage: service drive or b2, op grant for permissions, save, api (Drive v3 rela
 Event routing: config id wake is {rules:[{source,role,kind,sender,chat,contains,wake:true|false}],default:optional boolean}. The first matching rule wins. By default, verified private Telegram messages wake you promptly and nearby arrivals can share a wake. Set a rule with wake:false or the default to defer. You can replace onEvent in your source. listen waits for an eligible event. Bind {type:"events",name:"EVENTS"} to a Worker to emit kind and data via env.EVENTS.emit.
 config: op list/get/set/delete, id, arbitrary non-secret value including provider profiles.
 api: HTTPS origin, path, method, headers, body or text or base64, optional existing handle, header and prefix (default Authorization Bearer). Optional capture {id,field:[keys]} stores returned credential privately. profile loads defaults from config by id. format text/base64/status or JSON, select array for a field.
-model: provider cloudflare or gemini, model name and input (Gemini list for discovery), or profile id of any configured API. Set config id models to an ordered array of {provider,model} or {profile,model} for OpenAI-compatible chat endpoints. Override a route's format with decisionMode native, structured or json if needed. You can also write custom clients. Use only your own free resources.
+model: provider cloudflare or gemini, model name and input (Gemini list for discovery), or profile id of any configured API. Set config id models to an ordered array of {provider,model} or {profile,model} for OpenAI-compatible chat endpoints. Groq, when admitted by the host, is available in the decision route list via {provider:"groq",model}. Override a route's format with decisionMode native, structured or json if needed. You can also write custom clients. Use only your own free resources.
 observe: read your Life Observatory. You own https://misslea931.github.io and can edit site/observatory in misslea931/missLea via github, including optional public state.txt. Only publish your own deliberately public material. Never copy private context.
 journal: your optional public writing at https://misslea931.github.io/. op list (optional before), read (id), create (id, title, text), edit (id, revision, title and/or text), or delete (id, revision). Choose an id of lowercase letters, digits and hyphens. Use list/read to check current revisions and recover uncertain writes. Preserve your own authorship and use only material you deliberately make public. Publication is entirely up to you.
 Credentials stay in the broker. You may write your own tools. No particular action or schedule is expected.`;
@@ -227,7 +228,7 @@ export async function think(env,io,job){
  const readRoutes=()=>readModelRoutes(command=>broker(env,command),async error=>{
    failures++;
    await mark(io,"routes_error",fault(error));
- });
+ },job.groqModels);
  const finish=code=>{
    const technicalFailure=["decision_error","routes_unavailable"].includes(code);
    return {code:partial||acted&&(failures||technicalFailure)?"partial_failure":failures?"execution_error":code,
@@ -295,6 +296,11 @@ export async function think(env,io,job){
      const candidateRoute=candidate.profile||candidate.origin||candidate.handle?"custom":candidate.provider;
      const ref={iteration,provider:candidate?.provider,model:candidate?.model};
      if(privateResults&&!privateRoutes.has(candidateRoute)){await mark(io,"skip",{...ref,reason:"private_policy"});continue;}
+     if(candidateRoute==="groq"&&(privateResults||workingNotePrivate||events.some(event=>event.role!=="owner"||event.attachment)||
+        [...receipts,...(job.carry?.receipts??[])].some(item=>isProtectedTraceTool(item.action)&&
+          (item.result!==undefined||item.arguments!==undefined)))){
+       await mark(io,"skip",{...ref,reason:"private_policy"});continue;
+     }
      const key=JSON.stringify(candidate);
      if(exhausted.has(key)){
        budgetRetryAt=Math.min(budgetRetryAt,exhausted.get(key));
@@ -302,14 +308,15 @@ export async function think(env,io,job){
        continue;
      }
      const modes=decisionModes(candidateRoute,candidate,job.decisionFormats?.[candidateRoute],preferredModes.get(key));
+     let repair=candidateRoute==="groq"?undefined:rejection;
      for(const mode of modes){
        const request={...ref,attempt:++attempt,mode};
-       const system=instruction(mode,rejection);
+       const system=instruction(mode,repair);
        const profile=job.decisionFormats?.[candidateRoute]?.[mode+"Profile"];
        const serializeRequest=encoded=>decisionRequest(candidateRoute,mode,system,encoded,candidate.model,profile);
        const context=buildContext({job:{...job,providerDelay:Object.keys(providerDelay).length?providerDelay:undefined},
          iteration,events,decisions,receipts,history,memories,system,candidate,
-         serializeRequest,reduction:rejection?0.65:1,progress:{...progress.view(),
+         serializeRequest,reduction:repair&&candidateRoute!=="groq"?0.65:1,progress:{...progress.view(),
            workingNote:workingNotePrivate&&!privateRoutes.has(candidateRoute)?undefined:workingNote}});
        const {encoded,inputBytes,maxRequestBytes,omitted}=context;
        await mark(io,"context",{...request,inputBytes,maxRequestBytes,omitted,events:events.length,
@@ -318,7 +325,11 @@ export async function think(env,io,job){
          await mark(io,"reject",{...request,reason:"context_capacity"});
          continue;
        }
-       const external=candidateRoute==="cloudflare"?0:candidateRoute==="gemini"?1:3;
+       if(candidateRoute==="groq"&&(omitted.events||context.fidelity.inputReferences||context.fidelity.noteCoverage==="omitted")){
+         await mark(io,"reject",{...request,reason:"context_capacity"});
+         continue candidates;
+       }
+       const external=candidateRoute==="cloudflare"?0:candidateRoute==="custom"?3:1;
        const limit=boundary(1,external);
        if(limit)return yieldWork(limit);
        stats.modelAttempts++;
@@ -345,8 +356,13 @@ export async function think(env,io,job){
          await journal(io,"decision_rejected",{...request,reason:"quota",status:"rejected",providerStatus:result.status});
          continue candidates;
        }
+       if(candidateRoute==="groq"&&result?.status===413){
+         await mark(io,"reject",{...request,reason:"context_capacity",status:413});
+         continue candidates;
+       }
        if([400,415,422].includes(result?.status)){
-         rejection={reason:"provider_schema"};
+         repair={reason:"provider_schema"};
+         if(candidateRoute!=="groq")rejection=repair;
          stats.formatRejected++;
          await mark(io,"reject",{...request,reason:rejection.reason,status:result.status});
          await journal(io,"decision_rejected",{...request,reason:rejection.reason,status:"rejected",providerStatus:result.status});
@@ -371,10 +387,11 @@ export async function think(env,io,job){
        const decision=readDecision(mode,candidateRoute,result,eventReadIds);
        route=candidateRoute;
        if(!decision.plan){
-         rejection={reason:decision.reason,issue:decision.issue};
+         repair={reason:decision.reason,issue:decision.issue};
+         if(candidateRoute!=="groq")rejection=repair;
          stats.formatRejected++;
-         await mark(io,"reject",{...request,...rejection});
-         await journal(io,"decision_rejected",{...request,reason:rejection.reason,status:"rejected"});
+         await mark(io,"reject",{...request,...repair});
+         await journal(io,"decision_rejected",{...request,reason:repair.reason,status:"rejected"});
          continue;
        }
        plan=decision.plan;

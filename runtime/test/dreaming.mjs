@@ -51,7 +51,7 @@ async function serveDreams(t,{bindings={},outboundService,routes}={}){
    d1Databases:{MEMORY_DB:"dreams"},bindings:{DEMO_ADMIN_TOKEN:"fixture-only",...bindings},
    ...(outboundService?{outboundService}:{}),
    durableObjects:{DreamFixture:{className:"DreamFixture",useSQLite:true},FirstDemo:{className:"HostFixture",useSQLite:true}},
-   serviceBindings:{AI:{name:"dreams",entrypoint:"ModelFixture"},
+   serviceBindings:{AI:{name:"dreams",entrypoint:"ModelFixture"},GROQ:{name:"dreams",entrypoint:"GroqFixture"},
      ...(routes?{BROKER:async()=>Response.json({value:routes})}:{})}
  }]}));
  t.after(()=>mf.dispose());
@@ -174,4 +174,20 @@ test("an independently approved Gemini route can consolidate after a primary fai
  assert.equal(interrupted.checkpoint.cursor,1);
  assert.deepEqual(interrupted.routing.map(row=>[row.route,row.code]),[["cloudflare","provider"]]);
  assert.equal(external.length,2);
+});
+
+test("Dreaming admits only the pinned Groq model and preserves source attribution on fallback",async t=>{
+ const model="openai/gpt-oss-120b";
+ const {db,dream,host,add}=await serveDreams(t,{
+   bindings:{GROQ_PRIVATE_VERIFIED:"yes",GROQ_MODELS:[model]},
+   routes:[{provider:"cloudflare"},{provider:"groq",model:"openai/gpt-oss-20b"}]
+ });
+ await add("groq-source");
+ await host.update({generation:1,outage:true});
+ const result=await dream.tick();
+ assert.equal(result.code,"consolidated",JSON.stringify(result));
+ assert.equal(result.route,"groq");
+ assert.equal(result.gates.groq.model,model);
+ assert.equal(result.gates.groq.passed,true);
+ assert.equal((await db.prepare("SELECT event_id FROM living_memory_sources WHERE memory_id='dream:groq-source'").first()).event_id,"groq-source");
 });

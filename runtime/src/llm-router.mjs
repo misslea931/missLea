@@ -2,37 +2,58 @@ import {requestBody} from "./context-builder.mjs";
 
 export const defaultGemma="@cf/google/gemma-4-26b-a4b-it";
 const defaults=[{provider:"cloudflare"},{provider:"gemini"}];
+export const supportedGroqModels=["openai/gpt-oss-120b","openai/gpt-oss-20b","qwen/qwen3.8-27b"];
 
-export function privateInferenceRoutes(env){
- return env.GEMINI_PRIVATE_FREE_VERIFIED==="yes"?["cloudflare","gemini"]:["cloudflare"];
+export function groqModels(env){
+ return env.GROQ&&env.GROQ_PRIVATE_VERIFIED==="yes"&&Array.isArray(env.GROQ_MODELS)?
+   [...new Set(env.GROQ_MODELS.filter(model=>supportedGroqModels.includes(model)))]:[];
 }
 
-export async function readModelRoutes(read,report=()=>{}){
+export function privateInferenceRoutes(env){
+ return ["cloudflare",...(env.GEMINI_PRIVATE_FREE_VERIFIED==="yes"?["gemini"]:[]),...(groqModels(env).length?["groq"]:[])];
+}
+
+export async function readModelRoutes(read,report=()=>{},groq=[]){
  let list;
  try{
    const cfg=await read({action:"config",op:"get",id:"models"});
    if(cfg.error)throw Error();
    list=cfg.value;
  }catch(error){await report(error);}
- return Array.isArray(list)?list.filter(candidate=>candidate&&typeof candidate==="object"&&!Array.isArray(candidate)&&
-   (candidate.origin||candidate.handle||candidate.profile||["cloudflare","gemini"].includes(candidate.provider))):defaults;
+ const routes=Array.isArray(list)?list.filter(candidate=>candidate&&typeof candidate==="object"&&!Array.isArray(candidate)&&
+   (candidate.origin||candidate.handle||candidate.profile||["cloudflare","gemini"].includes(candidate.provider)||
+     candidate.provider==="groq"&&groq.includes(candidate.model??groq[0]))):defaults;
+ const configuredGroq=routes.some(route=>route.provider==="groq"&&!route.origin&&!route.profile&&!route.handle);
+ return configuredGroq?routes:[...routes,...groq.map(model=>({provider:"groq",model}))];
 }
 
 export function dreamRoutes(env,configured=[]){
  // The editable foreground order can rank existing built-ins. It grants no
  // additional data-use rights and cannot replace the fixed Dreaming models.
  const admitted=privateInferenceRoutes(env);
- const catalog={cloudflare:{id:"cloudflare",model:defaultGemma,privateEvidence:admitted.includes("cloudflare")},
-   gemini:{id:"gemini",model:env.GEMINI_FREE_MODEL,privateEvidence:admitted.includes("gemini")}};
+ const groq=groqModels(env)[0];
+ const catalog={cloudflare:{id:"cloudflare",model:defaultGemma,privateEvidence:admitted.includes("cloudflare"),available:!!env.AI},
+   gemini:{id:"gemini",model:env.GEMINI_FREE_MODEL,privateEvidence:admitted.includes("gemini"),available:!!env.GEMINI_FREE_MODEL&&!!env.GEMINI_FREE_KEY},
+   ...(groq?{groq:{id:"groq",model:groq,privateEvidence:true,available:true}}:{})};
  const builtins=configured.filter(route=>!route.profile&&!route.origin&&!route.handle&&
    catalog[route.provider]&&(!route.model||route.model===catalog[route.provider].model));
- return [...new Set([...builtins,...defaults].map(route=>route.provider))]
-   .filter(id=>id==="cloudflare"?!!env.AI:!!env.GEMINI_FREE_MODEL&&!!env.GEMINI_FREE_KEY)
-   .map(id=>catalog[id]);
+ return [...new Set([...builtins,...defaults,...(groq?[{provider:"groq"}]:[])].map(route=>route.provider))]
+   .filter(id=>catalog[id].available)
+   .map(id=>({id,model:catalog[id].model,privateEvidence:catalog[id].privateEvidence}));
 }
 
 export async function infer(env,route,system,context,model,input,note=()=>{},signal){
  try{
+   if(route==="groq"){
+     const models=groqModels(env),name=model??models[0];
+     if(!models.includes(name))return {status:403,resource:"groq_admission"};
+     const body=input??requestBody(route,system,context,name);
+     // Keep Groq trace metadata separate from private prompt/response bodies.
+     note("request",{route,name,providerBytes:new TextEncoder().encode(JSON.stringify(body)).length},true);
+     const result=await env.GROQ.complete(name,body);
+     note("response",{route,name,status:result.status,usage:result.usage,hints:result.hints,resource:result.resource},true);
+     return result;
+   }
    if(route==="cloudflare"){
      const name=model||defaultGemma;
      const body=input??requestBody(route,system,context,model);

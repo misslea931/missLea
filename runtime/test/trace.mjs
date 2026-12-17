@@ -280,6 +280,23 @@ test("a transient ready route retries before another route's daily budget reset"
  assert.deepEqual(recovered.sends,[]);
 });
 
+test("Groq quota falls back with the same input and Gmail never reaches the Groq route",async()=>{
+ const model="openai/gpt-oss-120b";
+ const routes=[{provider:"groq",model},{provider:"cloudflare",decisionMode:"json"}];
+ const claimed={...owner,inputId:"telegram:8"};
+ const gmail={id:"mail:receipt",inputId:"external:mail:receipt",kind:"gmail",source:"external",data:{id:"receipt"}};
+ const settings={segment:segmentFixture(),groqModels:[model],privateInferenceRoutes:["cloudflare","groq"]};
+ const quota={mockProviderResponse:{status:429,retryAt:Date.now()+60_000,resource:"groq_local_quota"}};
+ const result=await play([quota,{actions:[]}],[],false,segmentChannel,[claimed],routes,settings);
+ assert.deepEqual(result.inputs.map(row=>row.provider),["groq","cloudflare"]);
+ assert.equal(result.inputs[0].body.response_format.type,"json_schema");
+ const events=result.inputs.map(({body})=>JSON.parse(body.messages[1].content).situation.newEvents);
+ assert.deepEqual(events[0],events[1]);
+ assert.equal(result.result.code,"no_action");
+ const privateWake=await play([{actions:[]}],[],false,segmentChannel,[claimed,gmail],routes,settings);
+ assert.deepEqual(privateWake.inputs.map(row=>row.provider),["cloudflare"]);
+});
+
 test("the earliest actual budget reset controls an all-quota segment",async()=>{
  const first=Date.now()+1_800_000,second=first+30_000;
  const quota=retryAt=>({mockProviderResponse:{status:429,retryAt}});

@@ -76,6 +76,7 @@ export function requestBody(route,system,context,model){
  }
  const messages=[{role:"system",content:system},{role:"user",content:context}];
  if(route==="custom")return {model,messages};
+ if(route==="groq")return {messages,response_format:{type:"json_object"},max_completion_tokens:1000};
  return {messages,response_format:{type:"json_object"},chat_template_kwargs:{enable_thinking:false}};
 }
 
@@ -253,8 +254,9 @@ function selectContext({job,iteration,events,decisions,receipts,history,memories
  // Measure the actual JSON body in UTF-8 bytes, including escaped context,
  // fixed instruction and provider framing. Also leave room for provider tokens.
  const configured=candidate.contextBytes;
- const maximum=Number.isSafeInteger(configured)?Math.max(8000,Math.min(48000,configured)):
-   route==="gemini"?32000:24000;
+ const maxForRoute=route==="groq"?13200:48000;
+ const maximum=Number.isSafeInteger(configured)?Math.max(8000,Math.min(maxForRoute,configured)):
+   route==="groq"?maxForRoute:route==="gemini"?32000:24000;
  const ceiling=maximum-768;
  const serialize=serializeRequest??(encoded=>requestBody(route,system,encoded,candidate.model));
  const previous=job.carry??{decisions:[],receipts:[]};

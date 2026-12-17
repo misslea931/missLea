@@ -52,6 +52,7 @@ const profiles={typed:projection("typed"),compact:projection("compact")};
 export function decisionModes(route,candidate,verified,preferredMode){
  if(candidate.decisionMode==="native")return ["native","structured","json"];
  if(candidate.decisionMode==="structured")return ["structured","json"];
+ if(route==="groq")return candidate.decisionMode==="json"?["json"]:["structured","json"];
  if(candidate.decisionMode==="json"||!known[route]||candidate.model&&candidate.model!==known[route])return ["json","json"];
  const modes=["native","structured"].filter(mode=>verified?.[mode]!==false);
  modes.sort((a,b)=>Number(verified?.[b]===true)-Number(verified?.[a]===true));
@@ -78,7 +79,7 @@ export function wireInstruction(mode,failure){
 
 export function decisionRequest(route,mode,system,context,model,profile="typed"){
  const body=requestBody(route,system,context,model);
- const schema=profile==="compact"?profiles.compact:profiles.typed;
+ const schema=profile==="compact"||route==="groq"?profiles.compact:profiles.typed;
  if(route==="gemini"){
    if(mode==="native"){
      delete body.generationConfig.responseMimeType;
@@ -147,12 +148,13 @@ export async function decisionProbe(route,invoke){
    const run=async profile=>{
      const body=decisionRequest(route,mode,system,context,undefined,profile);
      if(route==="gemini")body.generationConfig.maxOutputTokens=600;
+     else if(route==="groq")body.max_completion_tokens=600;
      else body.max_tokens=600;
      try{return await invoke(route,body);}
      catch{return {status:503};}
    };
    let profile="typed",result=await run(profile);
-   if([400,415,422].includes(result?.status)){
+   if(route!=="groq"&&[400,415,422].includes(result?.status)){
      profile="compact";
      result=await run(profile);
    }

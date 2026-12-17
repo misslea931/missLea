@@ -1,4 +1,4 @@
-import {infer,privateInferenceRoutes} from "./llm-router.mjs";
+import {groqModels,infer,privateInferenceRoutes} from "./llm-router.mjs";
 export {infer} from "./llm-router.mjs";
 import {archive,traceName,setupArchive,purge,append,readArchive,reader,recorder,scrub,derivePrivateKey} from "./trace.mjs";
 import {enqueue,publish} from "./publish.mjs";
@@ -141,7 +141,7 @@ class Channel extends RpcTarget{
    this.#note("trace_read",{wake});
    return archive(this.#host.env).traceRead(wake);
  }
- stats={calls:{gemma:0,gemini:0,otherCF:0,otherGoogle:0},tokens:0,reported:0,sent:0};
+ stats={calls:{gemma:0,gemini:0,otherCF:0,otherGoogle:0,groq:0},tokens:0,reported:0,sent:0};
  observe(){return this.#host.observe();}
  async help(d){
    if(!await this.#host.reserve(this.#sequence,"help",this.#token))return {error:"expired"};
@@ -239,11 +239,12 @@ class Channel extends RpcTarget{
    }catch{return {ok:false,uncertain:true};}
  }
  async model(route,system="",context="",model,input){
-   if(!["cloudflare","gemini"].includes(route)||typeof system!=="string"||typeof context!=="string")return {};
+   if(!["cloudflare","gemini","groq"].includes(route)||typeof system!=="string"||typeof context!=="string")return {};
+   if(route==="groq"&&!groqModels(this.#host.env).includes(model??groqModels(this.#host.env)[0]))return {status:403};
    const priced=route==="cloudflare"&&(!model||model===gemmaModel);
    const cap=Number.isSafeInteger(input?.max_tokens)&&input.max_tokens>0?Math.min(input.max_tokens,32768):4096;
    const estimate=priced?gemmaNeurons(Math.ceil(bytes.encode(JSON.stringify(input??requestBody(route,system,context,model))).length/2),cap):0;
-   const name=model==="list"?null:route==="cloudflare"?(!model||model===gemmaModel?"gemma":"otherCF"):
+   const name=model==="list"?null:route==="groq"?"groq":route==="cloudflare"?(!model||model===gemmaModel?"gemma":"otherCF"):
      (!model||model===this.#host.env.GEMINI_FREE_MODEL?"gemini":"otherGoogle");
    const reserved=await this.#host.reserveInference(this.#sequence,this.#token,route,estimate,name);
    if(!reserved?.day)return reserved||{};
@@ -479,7 +480,8 @@ export class FirstDemo extends DurableObject {
    return {allowed:!active&&(!queued||state.mode==="listening")&&["active","listening","agent_paused"].includes(state.mode)&&
       (nextAt===null||nextAt-now>=90000),nextAt,queued,active,generation:state.sequence+(state.segmentGeneration??0),
       cloudflareCalls:state.daily.date===new Date(now).toISOString().slice(0,10)?state.daily.cloudflare??0:0,
-      geminiCalls:state.daily.date===new Date(now).toISOString().slice(0,10)?state.daily.gemini??0:0};
+      geminiCalls:state.daily.date===new Date(now).toISOString().slice(0,10)?state.daily.gemini??0:0,
+      groqCalls:state.daily.date===new Date(now).toISOString().slice(0,10)?state.daily.groq??0:0};
  }
  async dreamCommit(basis,selections,token){
    if(!matches(token,this.env.DEMO_ADMIN_TOKEN))return {status:"deferred"};
@@ -898,6 +900,7 @@ export class FirstDemo extends DurableObject {
    const {token,expires,logicalStartAt,job:current}=job;
    current.decisionFormats=await this.decisionFormatHints();
    current.privateInferenceRoutes=privateInferenceRoutes(this.env);
+   current.groqModels=groqModels(this.env);
    let r;
    let timedOut=false;
    const note=recorder(this.ctx,this.env,wake,current.now,current.segment.index);
@@ -1118,6 +1121,19 @@ export class FirstDemo extends DurableObject {
      })
    )]));
  }
+ async testGroqBinding(){
+   if(this.isArchive())return {ready:false,reason:"scope"};
+   const state=await this.ctx.storage.get(key);
+   if(!state||state.pending?.running||state.nextAt!=null&&state.nextAt-Date.now()<60_000)return {ready:false,reason:"foreground"};
+   const model=groqModels(this.env)[0];
+   if(!model)return {ready:false,reason:"unconfigured"};
+   const system="Return a JSON object with the key ok set to true.",context="Synthetic broker transport check.";
+   const input={...requestBody("groq",system,context,model),max_completion_tokens:256};
+   const result=await infer(this.env,"groq",system,context,model,input);
+   let ready=false;
+   try{ready=JSON.parse(result.raw)?.ok===true;}catch{}
+   return {ready,model,status:result.status??(ready?200:502),retryAt:result.retryAt};
+ }
  async testLiveWakePolicy(){
    const person=Number(this.env.TELEGRAM_OWNER_ID);
    if(!Number.isSafeInteger(person))return {ready:false};
@@ -1193,6 +1209,7 @@ export default {async fetch(req,env){
  }
  if(req.method!=="POST")return json({},405);
  if(path==="/core-evaluate")return json(await stub.evaluateDecisionFormats());
+ if(path==="/groq-binding-check")return json(await stub.testGroqBinding());
  if(path==="/core-wake-preview")return json(await stub.testLiveWakePolicy());
  if(path==="/core-recheck-parked"){
    let expected;
