@@ -72,6 +72,14 @@ export function setupLifecycle(sql){
  sql.exec(`CREATE TABLE IF NOT EXISTS execution_scope_notes (
    wake INTEGER NOT NULL, scope TEXT NOT NULL, sealed BLOB NOT NULL, PRIMARY KEY(wake,scope)
  )`);
+ sql.exec(`CREATE TABLE IF NOT EXISTS execution_decision_contexts (
+   wake INTEGER NOT NULL, iteration INTEGER NOT NULL, context TEXT NOT NULL, scope TEXT NOT NULL, restricted INTEGER NOT NULL,
+   PRIMARY KEY(wake,iteration), FOREIGN KEY(wake,iteration) REFERENCES execution_decisions(wake,iteration) ON DELETE CASCADE
+ )`);
+ sql.exec("CREATE INDEX IF NOT EXISTS execution_decision_context_key ON execution_decision_contexts(context,wake,iteration)");
+ sql.exec(`CREATE TABLE IF NOT EXISTS execution_context_notes (
+   context TEXT NOT NULL, restricted INTEGER NOT NULL, sealed BLOB NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(context,restricted)
+ )`);
  sql.exec("CREATE INDEX IF NOT EXISTS execution_actions_wake ON execution_actions(wake,state)");
  sql.exec("CREATE INDEX IF NOT EXISTS execution_actions_dispatching ON execution_actions(id) WHERE state='dispatching'");
  sql.exec("CREATE INDEX IF NOT EXISTS execution_actions_staged ON execution_actions(wake) WHERE state='staged'");
@@ -346,22 +354,25 @@ export async function expandWork(sql,key,sequence,rows){
    if(content?.private)continue;
    if(intent){
      row.arguments=JSON.parse(await openIntentJson(key,row.id,intent));
-     row.privateArguments=!content;
+     row.privateArguments=!content&&row.providerRestricted!==false;
    }
    if(content)row.result=content.value;
  }
 }
 
-export function persistDecision(sql,env,sequence,iteration,route,actions,visibleIds,now,quietIds=visibleIds,sealed,controls,note,scope,isolated=false){
+export function persistDecision(sql,env,sequence,iteration,route,actions,visibleIds,now,quietIds=visibleIds,sealed,controls,note,scope,isolated=false,context){
  if(!Number.isSafeInteger(iteration)||iteration<1||!Array.isArray(actions)||!Array.isArray(visibleIds)||!Array.isArray(quietIds))return false;
  if(sealed!==undefined&&(!Array.isArray(sealed)||sealed.length!==actions.length||
    actions.some((action,index)=>action?.action!=="none"&&!(sealed[index] instanceof Uint8Array))))return false;
  const inserted=sql.exec("INSERT OR IGNORE INTO execution_decisions VALUES(?,?,?,?,?)",
    sequence,iteration,routeName(route),actions.length,now).rowsWritten;
  if(!inserted)return false;
+ const restricted=Number(controls?.privatePlan===true);
+ if(context&&scope)sql.exec("INSERT INTO execution_decision_contexts VALUES(?,?,?,?,?)",sequence,iteration,context,scope,restricted);
  if(note instanceof Uint8Array){
    if(scope)sql.exec("INSERT OR REPLACE INTO execution_scope_notes VALUES(?,?,?)",sequence,scope,note);
-   if(!isolated)sql.exec("INSERT OR REPLACE INTO execution_note VALUES(1,?)",note);
+   if(context&&scope)sql.exec("INSERT OR REPLACE INTO execution_context_notes VALUES(?,?,?,?)",context,restricted,note,now);
+   else if(!isolated)sql.exec("INSERT OR REPLACE INTO execution_note VALUES(1,?)",note);
  }
  if(controls&&typeof controls==="object"){
    const afterMs=Number.isSafeInteger(controls.afterMs)&&controls.afterMs>=0?controls.afterMs:undefined;
@@ -435,9 +446,11 @@ export async function sealWorkingNote(key,note,privateNote=false){
  return typeof note==="string"&&encoder.encode(note).byteLength<=4096?
    sealJson(key,"working-note",JSON.stringify({text:note,private:privateNote===true})):null;
 }
-export async function readWorkingNote(sql,key,sequence,scope,isolated=false){
+export async function readWorkingNote(sql,key,sequence,scope,isolated=false,context,restricted=false){
  const scoped=scope?first(sql,"SELECT sealed FROM execution_scope_notes WHERE wake=? AND scope=?",sequence,scope):null;
- const row=scoped??(isolated?null:first(sql,"SELECT sealed FROM execution_note WHERE id=1"));
+ const conversational=context?first(sql,`SELECT sealed FROM execution_context_notes WHERE context=? AND restricted<=?
+   ORDER BY updated_at DESC,restricted DESC LIMIT 1`,context,Number(restricted)):null;
+ const row=scoped??conversational??(isolated?null:first(sql,"SELECT sealed FROM execution_note WHERE id=1"));
  if(!row)return undefined;
  const value=JSON.parse(await openJson(key,"working-note",row.sealed));
  return typeof value==="string"?{text:value,private:true}:value;
@@ -479,27 +492,45 @@ export async function resumeExecution(sql,key,sequence){
    actionCount:planned.length,steps,dispatched}};
 }
 
-export function lastWork(sql,sequence){
- const unfinished=sqlRows(sql,`SELECT * FROM execution_actions WHERE wake<? AND closed_at IS NULL
-   AND state IN ('planned','uncertain','partial') ORDER BY ordinal DESC LIMIT ?`,sequence,page/2+1);
- const receipts=sqlRows(sql,`SELECT * FROM execution_actions WHERE wake<? AND closed_at IS NULL
-   AND state IN ('confirmed','failed','rejected','superseded') ORDER BY ordinal DESC LIMIT ?`,sequence,page/2+1);
- const recentDelivery=first(sql,`SELECT * FROM execution_actions WHERE wake<? AND closed_at IS NULL
-   AND state='confirmed' AND action IN ('reply','send') ORDER BY ordinal DESC LIMIT 1`,sequence);
- const decisions=sqlRows(sql,`SELECT wake,iteration,route,actions,at FROM execution_decisions
-   WHERE wake<? ORDER BY wake DESC,iteration DESC LIMIT 4`,sequence).reverse();
+export function lastWork(sql,sequence,context,scope,restricted=false){
+ const joined="LEFT JOIN execution_decision_contexts c USING(wake,iteration)";
+ const bounds=context?`((c.context=? AND c.restricted<=? AND (a.wake<? OR a.wake=? AND c.scope<>?))
+   OR (?='background' AND c.context IS NULL AND a.wake<?))`:"a.wake<?";
+ const params=context?[context,Number(restricted),sequence,sequence,scope,context,sequence]:[sequence];
+ const browse=`SELECT a.*,c.restricted providerRestricted FROM execution_actions a ${joined}
+   WHERE ${bounds} AND a.closed_at IS NULL`;
+ const unfinished=sqlRows(sql,`${browse}
+   AND state IN ('planned','uncertain','partial') ORDER BY ordinal DESC LIMIT ?`,...params,page/2+1);
+ const receipts=sqlRows(sql,`${browse}
+   AND state IN ('confirmed','failed','rejected','superseded') ORDER BY ordinal DESC LIMIT ?`,...params,page/2+1);
+ const recentDelivery=first(sql,`${browse} AND state='confirmed' AND action IN ('reply','send') ORDER BY ordinal DESC LIMIT 1`,...params);
+ const decisions=sqlRows(sql,`SELECT a.wake,a.iteration,a.route,a.actions,a.at FROM execution_decisions a ${joined}
+   WHERE ${bounds} ORDER BY a.wake DESC,a.iteration DESC LIMIT 4`,...params).reverse();
  const important=recentDelivery?[recentDelivery,...receipts.filter(row=>row.id!==recentDelivery.id)]:receipts;
  const selected=[...unfinished.slice(0,page/2),...important.slice(0,page/2)].sort((a,b)=>a.ordinal-b.ordinal);
- return {decisions,receipts:selected.map(actionView),more:unfinished.length>page/2||receipts.length>page/2};
+ return {decisions,receipts:selected.map(row=>({...actionView(row),providerRestricted:row.providerRestricted===0?false:undefined})),
+   more:unfinished.length>page/2||receipts.length>page/2};
 }
 
-export function inspectWork(sql,sequence,d,now){
+export function inspectWork(sql,sequence,d,now,context){
  if(d?.op==="list"){
    const before=d.before;
    if(before!==undefined&&(!Number.isSafeInteger(before)||before<1))return {error:"work_arguments"};
-   const rows=sqlRows(sql,`SELECT * FROM execution_actions WHERE wake<=? AND ordinal<? AND closed_at IS NULL
+   const rows=context?sqlRows(sql,`SELECT a.* FROM execution_actions a
+     LEFT JOIN execution_decision_contexts c USING(wake,iteration) WHERE wake<=? AND ordinal<? AND closed_at IS NULL
+     AND (c.context=? OR (?='background' AND c.context IS NULL)) ORDER BY ordinal DESC LIMIT ?`,
+     sequence,before??Number.MAX_SAFE_INTEGER,context,context,page+1):
+     sqlRows(sql,`SELECT * FROM execution_actions WHERE wake<=? AND ordinal<? AND closed_at IS NULL
      ORDER BY ordinal DESC LIMIT ?`,sequence,before??Number.MAX_SAFE_INTEGER,page+1);
-   return {items:rows.slice(0,page).map(actionView),before:rows.length>page?rows[page-1].ordinal:null};
+   const items=rows.slice(0,page).map(row=>{
+     const item=actionView(row);
+     if(!context)return item;
+     // Listing is navigational. Exact arguments and results keep independent
+     // provenance checks on reads, including results too large to seal.
+     const {intent,receipt,...reference}=item;
+     return {...reference,error:receipt?.error};
+   });
+   return {items,before:rows.length>page?rows[page-1].ordinal:null};
  }
  if(!validId(d?.id))return {error:"work_arguments"};
  const row=first(sql,"SELECT * FROM execution_actions WHERE id=? AND wake<=?",d.id,sequence);
@@ -525,6 +556,8 @@ export function retireLifecycle(sql,now){
  sql.exec(`DELETE FROM execution_scope_notes WHERE (wake,scope) IN (SELECT wake,scope FROM execution_scope_notes
    WHERE wake NOT IN (SELECT wake FROM execution_continuations) AND wake NOT IN (SELECT wake FROM execution_scopes)
    AND wake NOT IN (SELECT lease FROM execution_inputs WHERE lease IS NOT NULL) LIMIT 50)`);
+ sql.exec(`DELETE FROM execution_context_notes WHERE (context,restricted) IN (SELECT context,restricted FROM execution_context_notes
+   WHERE updated_at<? ORDER BY updated_at LIMIT 50)`,now-30*day);
  sql.exec(`DELETE FROM execution_decisions WHERE (wake,iteration) IN
    (SELECT wake,iteration FROM execution_decisions WHERE at<? ORDER BY at LIMIT 50)`,now-14*day);
  sql.exec(`DELETE FROM execution_actions WHERE ordinal IN (SELECT ordinal FROM execution_actions

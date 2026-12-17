@@ -113,7 +113,8 @@ export async function searchMemory(db,options={}){
  const content=options.wholeRecords?"m.content AS content,0 AS partial":"substr(m.content,1,?) AS content,length(m.content)>? AS partial";
  const previewArgs=options.wholeRecords?[]:[preview,preview];
  const limit=limitOf(options.limit,cap);
- const match=terms(typeof options.query==="string"?options.query:"");
+ const match=[...new Set([options.query,options.continuityQuery].filter(value=>typeof value==="string")
+   .flatMap(value=>terms(value).split(" OR ")).filter(Boolean))].join(" OR ");
  const excluded=JSON.stringify((options.excludeSourceIds??[]).slice(0,64));
  const q=`WITH lexical AS (
    ${match?`SELECT seq,1+min(1,-score) AS relevance FROM (

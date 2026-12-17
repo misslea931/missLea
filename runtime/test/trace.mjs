@@ -601,6 +601,38 @@ test("the Journal audit pattern retains original tool values and exposes provide
  assert.deepEqual([fidelity.wholeResults,fidelity.resultReferences,fidelity.noteCoverage],[1,1,"whole"]);
 });
 
+test("the Groq budget preserves a fitting active input, earlier open work, and a whole recollection",()=>{
+ const text="Continue the previous request. "+"Details on how I want to handle it. ".repeat(12);
+ const events=currentEvents([{...owner,inputId:"telegram:8",text,delivery:{state:"pending"}}]);
+ const workingNote="Continue evaluating what should be saved.";
+ const receipt={actionId:"90:1:0",iteration:1,index:0,action:"reply",state:"confirmed",result:{ok:true,sent:1}};
+ const input={job:{sequence:90,segment:{index:2}},iteration:2,events,decisions:[],receipts:[receipt],
+   history:[],memories:[],candidate:{provider:"groq"},progress:{workingNote}};
+ const tight=buildContext({...input,system:"Fixed tool catalog. ".repeat(550)});
+ assert.ok(tight.inputBytes<=tight.maxRequestBytes);
+ assert.equal(tight.fidelity.inputReferences,0);
+ assert.equal(JSON.parse(tight.encoded).situation.pendingEvents[0].text,text);
+ assert.equal(JSON.parse(tight.encoded).work.progress.workingNote,workingNote);
+
+ const assignment="Choose what is worth retaining from our discussions and store it.";
+ const history=historyContext([
+   {seq:1,update_id:3,role:"owner",workOpen:1,replyStatus:"confirmed",text:assignment},
+   ...Array.from({length:18},(_,index)=>({seq:2+index,role:"lea",text:"Other discussion ".repeat(280)+index})),
+   {seq:20,update_id:7,role:"owner",workOpen:1,replyStatus:"confirmed",text:"Decide for yourself."},
+   {seq:21,role:"lea",text:"I will consider it."}
+ ],events);
+ const memory={id:"dream:relevant",revision:2,text:"The owner prefers direct answers that retain context."};
+ const huge={id:"dream:oversized",revision:1,text:"Larger recollection. ".repeat(2800)};
+ const built=buildContext({...input,history,memories:[huge,memory],system:"Fixed tool catalog. ".repeat(475)});
+ const {situation,history:{pastDialogue},memory:{recollections}}=JSON.parse(built.encoded);
+ assert.ok(built.inputBytes<=built.maxRequestBytes);
+ assert.equal(situation.pendingEvents[0].text,text);
+ assert.deepEqual(pastDialogue.filter(row=>[1,20,21].includes(row.dialogSeq)).map(row=>row.text),
+   [assignment,"Decide for yourself.","I will consider it."]);
+ assert.equal(pastDialogue.find(row=>row.dialogSeq===1).workOpen,true);
+ assert.deepEqual(recollections.find(row=>row.id===memory.id),memory);
+});
+
 test("calibration shares exact text while retaining action and dialogue identities",()=>{
  const text="  Заметка 🌙\n".repeat(42);
  const action={action:"reply",event_id:"telegram:8",text};

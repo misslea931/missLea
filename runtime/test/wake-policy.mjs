@@ -140,7 +140,8 @@ test("route-only alarms back off durably and discard a check after input leaves 
 });
 
 async function serveWakeFixture(t,segments=false,outboundService){
- const fixture=segments==="privacy"?["inference-scopes","PrivacyFixture"]:segments?["segments","SegmentFixture"]:["wake","WakeFixture"];
+ const fixture=segments==="continuity"?["inference-scopes","ContinuityFixture"]:segments==="privacy"?
+   ["inference-scopes","PrivacyFixture"]:segments?["segments","SegmentFixture"]:["wake","WakeFixture"];
  const bundled=await build({entryPoints:[fileURLToPath(new URL(`fixtures/${fixture[0]}.mjs`,import.meta.url))],
    bundle:true,external:["cloudflare:workers"],format:"esm",write:false,platform:"browser"});
  const token="test-token";
@@ -242,6 +243,71 @@ test("Workerd resumes a parked legacy wake and Groq handles the independent owne
  assert.deepEqual(mail.context.situation.pendingEvents.map(event=>event.inputId),["external:mail:a","external:mail:b"]);
  assert.equal(sends,1);
  assert.equal((await db.prepare("SELECT count(*) n FROM experience_stream WHERE kind='input_accepted'").first()).n,3);
+});
+
+test("Workerd retains answered but open work across independent Telegram inputs, models and wakes",async t=>{
+ const first="Сохрани важное из недавних разговоров о формате итогов и сама выбери форму.";
+ const reply="Поняла, поручение про формат итогов остаётся открытым.";
+ const note="Незавершённое намерение: выбрать и сохранить правило для итогов.";
+ const memory="В итогах владелец ценит принятые решения и открытые пункты.";
+ const restricted="Restricted workspace memory marker";
+ const sent=[];
+ const {host,post,db}=await serveWakeFixture(t,"continuity",async request=>{
+   assert.match(request.url,/api\.telegram\.org/);
+   sent.push((await request.json()).text);
+   return Response.json({ok:true,result:{message_id:sent.length}});
+ });
+ await host.openWork(reply,note);
+ const now=new Date().toISOString();
+ const insert=db.prepare(`INSERT INTO living_memory (id,kind,content,strength,confidence,significance,accessibility,stability,created_at,updated_at,sensitivity)
+   VALUES (?,'fact',?,0.8,0.8,0.8,0.8,0.8,?,?,?)`);
+ await db.batch([insert.bind("permitted-fact",memory,now,now,"private"),insert.bind("workspace-fact",restricted,now,now,"restricted")]);
+ await host.startMail();
+ const parked=await waitForStatus(host,s=>s.execution?.running===false&&s.lifecycle.leased===2);
+ await post(181,42,first);
+ await waitForStatus(host,s=>s.replies===1&&s.execution?.running===false);
+ await post(182,42,"Выбери форму сама.");
+ const sameWake=await waitForStatus(host,s=>s.replies===2&&s.execution?.running===false);
+ assert.equal(sameWake.sequence,parked.sequence);
+ assert.equal(sameWake.lifecycle.leased,2);
+ assert.equal(sameWake.lifecycle.pending,4);
+ assert.equal(sameWake.nextAt,parked.nextAt);
+
+ const activeIds=context=>[...context.situation.newEvents,...context.situation.pendingEvents].map(event=>event.inputId);
+ const readText=(context,row)=>row?.text??context.content?.[row?.textRef]??context.privateContent?.[row?.textRef];
+ const assertContinuity=context=>{
+   const history=context.history.pastDialogue;
+   const earlier=history.find(row=>row.inputId==="telegram:181");
+   assert.equal(readText(context,earlier),first);
+   assert.equal(earlier.workOpen,true);
+   assert.equal(earlier.replyStatus,"confirmed");
+   assert.ok(history.some(row=>row.role==="lea"&&readText(context,row)===reply));
+   assert.equal(context.work.progress?.workingNote,note);
+   assert.ok(context.work.previous.actions.some(row=>row.action==="reply"&&row.state==="confirmed"));
+   assert.equal(readText(context,context.memory.recollections.find(row=>row.id==="permitted-fact")),memory);
+   assert.doesNotMatch(JSON.stringify(context),/mail-private|thread-private|Restricted workspace memory marker/);
+ };
+
+ const switched=(await host.requests()).find(row=>row.model==="openai/gpt-oss-20b"&&activeIds(row.context).includes("telegram:182"));
+ assert.ok(switched,"fallback model received the new input");
+ assert.deepEqual(activeIds(switched.context),["telegram:182"]);
+ assertContinuity(switched.context);
+
+ await host.restoreCloudflare();
+ await waitForStatus(host,s=>!s.hasInFlight&&s.lifecycle.pending===2);
+ const mail=(await host.requests()).find(row=>row.route==="cloudflare");
+ assert.deepEqual(mail.context.situation.pendingEvents.map(event=>event.inputId),["external:mail:a","external:mail:b"]);
+ assert.ok(!JSON.stringify(mail.context).includes(note));
+
+ await host.exhaustCloudflare();
+ await post(183,42,"Как продвигается открытое поручение?");
+ const next=await waitForStatus(host,s=>s.replies===3&&s.execution?.running===false);
+ assert.equal(next.sequence,parked.sequence+1);
+ const later=(await host.requests()).find(row=>activeIds(row.context).includes("telegram:183"));
+ assert.equal(later.model,"openai/gpt-oss-120b");
+ assert.deepEqual(activeIds(later.context),["telegram:183"]);
+ assertContinuity(later.context);
+ assert.deepEqual(sent,[reply,reply,reply]);
 });
 
 test("Workerd rechecks unavailable routing while listening and uses the policy in force at retry",async t=>{

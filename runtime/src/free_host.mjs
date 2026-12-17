@@ -22,6 +22,9 @@ export {Dreaming};
 
 const instance="first-goal-free-v1",key="demo-v1-state";
 const dialogRestricted="CASE WHEN role='lea' THEN coalesce(dialog_provenance.restricted,1) ELSE 0 END";
+const dialogPeer=`coalesce(json_extract(updates.payload,'$.message.chat.id'),json_extract(updates.payload,'$.business_message.chat.id'),
+ json_extract(updates.payload,'$.edited_message.chat.id'),json_extract(updates.payload,'$.edited_business_message.chat.id'),
+ json_extract(updates.payload,'$.callback_query.message.chat.id'),wake_replies.chat_id)`;
 const formatKey="core-decision-formats-v1";
 const intentKey=env=>derivePrivateKey(env.DEMO_ADMIN_TOKEN,"misslea-execution-intents-v1","ledger/aes-v1");
 const idle=7200000;
@@ -45,6 +48,19 @@ const liveSegment=(state,sequence,token)=>!!sequence&&state?.pending?.sequence==
 const providerWait=reason=>["provider_budget","provider_unavailable"].includes(reason);
 const scopeTime=(pending,scope)=>pending.scopeTimes?.[scope.id]??0;
 const emptyScope={id:"background",messages:[]};
+
+function conversationFor(messages,scope){
+ const first=messages[0];
+ if(!first)return null;
+ const chats=messages.map(({update})=>(update?.message??update?.business_message??update?.edited_message??
+   update?.edited_business_message??update?.callback_query?.message)?.chat?.id);
+ if(Number.isSafeInteger(chats[0])&&messages.every((message,index)=>(message.source??"telegram")==="telegram"&&chats[index]===chats[0]))
+   return "peer:telegram:"+chats[0];
+ const thread=first.data?.thread;
+ if(workspaceEvent(first)&&typeof thread==="string"&&thread&&messages.every(message=>message.kind===first.kind&&message.data?.thread===thread))
+   return first.kind+":thread:"+thread;
+ return scope;
+}
 
 function chooseInferenceScope(sql,pending,messages,triggers,now,resuming){
  const scopes=inferenceScopes(messages),previous=pending.scope;
@@ -170,13 +186,14 @@ async function sendPart(env,text){
 }
 // RPC grants methods, never an environment or a credential.
 class Channel extends RpcTarget{
- #host;#sequence;#token;#key;#watch;#scope;#isolated;#inputIds;#workspace;#privatePlan;
+ #host;#sequence;#token;#key;#watch;#scope;#isolated;#inputIds;#workspace;#privatePlan;#conversation;
  #note;
  constructor(host,sequence,note=()=>{},token,watch,job){
    super();this.#host=host;this.#sequence=sequence;this.#note=note;this.#token=token;
    this.#watch=watch;
    this.#scope=job?.scope;
    this.#isolated=job?.isolated;
+   this.#conversation=job?.conversation;
    this.#inputIds=job?new Set(job.messages.map(message=>message.inputId)):undefined;
    this.#workspace=job?.messages.some(workspaceEvent);
  }
@@ -217,7 +234,7 @@ class Channel extends RpcTarget{
  }
  ping(){return true;}
  memoryHealth(){return this.#host.memoryHealth();}
- contextHistory(before,limit){return this.#host.contextHistory(before,limit);}
+ contextHistory(before,limit){return this.#host.contextHistory(before,limit,this.#conversation,this.#inputIds?[...this.#inputIds]:[]);}
  contextMemory(query,limit,options){return this.#host.contextMemory(query,limit,options);}
  async experience(filters){return this.#host.channelExperience(this.#sequence,filters,this.#token);}
  async experienceEvent(kind,data){return this.#host.channelEvent(this.#sequence,kind,data,this.#token);}
@@ -225,14 +242,15 @@ class Channel extends RpcTarget{
  async memorySql(statement,args){return this.#host.channelSql(this.#sequence,statement,args,this.#token);}
  async beginDecision(iteration,route,actions,visibleIds,quietIds,controls){
    if(!Array.isArray(actions)||!await this.#host.channelActive(this.#sequence,this.#token))return false;
+   const restricted=this.#workspace||controls?.privatePlan===true;
    const sealed=actions.some(action=>action?.action!=="none")?
      await sealIntents(await this.#intentKey(),this.#sequence,iteration,actions):undefined;
    const note=typeof controls?.workingNote==="string"?
-     await sealWorkingNote(await this.#intentKey(),controls.workingNote,controls.privateNote):undefined;
+     await sealWorkingNote(await this.#intentKey(),controls.workingNote,restricted||controls.privateNote===true):undefined;
    if(note===null)return false;
-   this.#privatePlan=controls?.privatePlan===true;
+   this.#privatePlan=restricted;
    return this.#execute(sql=>persistDecision(sql,this.#host.env,this.#sequence,iteration,route,actions,visibleIds,
-     Date.now(),quietIds,sealed,controls,note,this.#scope,this.#isolated));
+     Date.now(),quietIds,sealed,controls&&{...controls,privatePlan:this.#privatePlan},note,this.#scope,this.#isolated,this.#conversation));
  }
  async beginAction(id){
    return this.#execute(sql=>startAction(sql,this.#sequence,id,Date.now()));
@@ -265,10 +283,12 @@ class Channel extends RpcTarget{
  }
  async executionWork(d){
    const view=await this.#execute(sql=>{
-     const result=inspectWork(sql,this.#sequence,d,Date.now());
+     const result=inspectWork(sql,this.#sequence,d,Date.now(),this.#conversation);
      const sealed=d?.op==="read"&&result.item?readSealedIntent(sql,this.#sequence,d.id):null;
      const sealedResult=d?.op==="read"&&result.item?readSealedResult(sql,this.#sequence,d.id):null;
-     return {result,sealed,sealedResult};
+     const origin=result.item&&sql.exec("SELECT restricted FROM execution_decision_contexts WHERE wake=? AND iteration=?",
+       result.item.wake,result.item.iteration).toArray()[0];
+     return {result,sealed,sealedResult,privateIntent:origin?.restricted!==0};
    });
    if(!view)return {error:"expired"};
    if(!view.sealed&&!view.sealedResult)return view.result;
@@ -279,12 +299,12 @@ class Channel extends RpcTarget{
        const original=view.sealed?JSON.parse(await openIntentJson(key,d.id,view.sealed)):undefined;
        const page=pageWork(JSON.stringify({arguments:original,result:content?.value}),d.offset);
        if(!await this.#host.channelActive(this.#sequence,this.#token))return {error:"expired"};
-       return page.error?page:{workExact:page,privateContext:content?.private!==false,...view.result};
+       return page.error?page:{workExact:page,privateContext:view.privateIntent||content?.private!==false,...view.result};
      }
      const intentExact=await openIntent(key,d.id,view.sealed,d.offset);
      if(!await this.#host.channelActive(this.#sequence,this.#token))return {error:"expired"};
      if(intentExact.error)return intentExact;
-     return {intentExact,...view.result};
+     return {intentExact,privateContext:view.privateIntent,...view.result};
    }catch{return {error:"intent_unavailable"};}
  }
  async telegram(method,body,files){
@@ -389,12 +409,25 @@ export class FirstDemo extends DurableObject {
      FROM dialog LEFT JOIN updates USING(update_id) LEFT JOIN dialog_provenance USING(seq) WHERE dialog.seq<? ORDER BY dialog.seq DESC LIMIT ?`,
      Number.isSafeInteger(before)?before:Number.MAX_SAFE_INTEGER,Math.max(1,Math.min(100,Number.isSafeInteger(limit)?limit:40))).toArray().reverse();
  }
- contextHistory(before,limit){
+ contextHistory(before,limit,conversation,activeIds=[]){
+   const end=Number.isSafeInteger(before)?before:Number.MAX_SAFE_INTEGER;
+   const count=Math.max(1,Math.min(40,Number.isSafeInteger(limit)?limit:18));
+   if(conversation?.startsWith("peer:telegram:")){
+     const peer=Number(conversation.slice("peer:telegram:".length)),owner=Number(this.env.TELEGRAM_OWNER_ID);
+     if(Number.isSafeInteger(peer))return this.sql.exec(`SELECT dialog.seq,update_id,role,text,at,wake_replies.status replyStatus,
+       ${dialogRestricted} AS providerRestricted,
+       EXISTS(SELECT 1 FROM execution_inputs WHERE dialog_seq=dialog.seq AND settled_at IS NULL) AS workOpen
+       FROM dialog LEFT JOIN updates USING(update_id) LEFT JOIN wake_replies USING(update_id) LEFT JOIN dialog_provenance USING(seq)
+       WHERE length(text)>0 AND dialog.seq<? AND dialog.seq<=coalesce((SELECT max(dialog_seq) FROM execution_inputs
+         WHERE id IN (SELECT value FROM json_each(?))),?)
+       AND (CASE WHEN role='lea' THEN ? ELSE ${dialogPeer} END)=?
+       ORDER BY dialog.seq DESC LIMIT ?`,end,JSON.stringify(activeIds),end,owner,peer,count).toArray().reverse();
+   }
    return this.sql.exec(`SELECT dialog.seq,update_id,role,text,at,wake_replies.status replyStatus,${dialogRestricted} AS providerRestricted
      FROM dialog LEFT JOIN wake_replies USING(update_id) LEFT JOIN dialog_provenance USING(seq) WHERE waiting=0 AND length(text)>0 AND dialog.seq<?
      AND NOT EXISTS(SELECT 1 FROM execution_inputs WHERE dialog_seq=dialog.seq AND settled_at IS NULL)
      ORDER BY dialog.seq DESC LIMIT ?`,
-     Number.isSafeInteger(before)?before:Number.MAX_SAFE_INTEGER,Math.max(1,Math.min(40,Number.isSafeInteger(limit)?limit:18))).toArray().reverse();
+     end,count).toArray().reverse();
  }
  journal(kind,data,now=Date.now()){
    try{return experienceEvent(this.sql,kind,data,now,this.experiencePressure);}catch{
@@ -954,6 +987,9 @@ export class FirstDemo extends DurableObject {
      const {selected,otherAt,due}=chooseInferenceScope(this.sql,pending,claimed,s.wakeEventIds,now,resuming);
      if(!selected){scheduleWake(s,due,"continuation");return null;}
      const messages=selected.messages;
+     const scopeContexts=pending.scopeContexts??={};
+     const conversation=conversationFor(messages,selected.id)??scopeContexts[selected.id]??selected.id;
+     scopeContexts[selected.id]=conversation;
      const isolated=otherAt!==null||pending.finishedInputIds?.length>0||Object.keys(pending.scopeTimes??{}).length>0;
      const triggerEventIds=s.wakeEventIds.filter(id=>messages.some(item=>item.inputId===id));
      s.interrupt=false;
@@ -971,8 +1007,8 @@ export class FirstDemo extends DurableObject {
      if(!resuming)this.journal("wake_started",{wake:sequence,cause:pending.cause,count:messages.length,wakeTrigger:trigger.cause,
        alarmDueAt:trigger.dueAt,coalesced:trigger.coalesced},now);
      return {token,expires,logicalStartAt:pending.startedAt,job:{sequence,now,messages,wake:pending.cause,trigger,segment,
-       scope:selected.id,isolated,otherAt,freshRemaining,
-       carry:isolated?{decisions:[],receipts:[]}:lastWork(this.sql,sequence)}};
+       scope:selected.id,conversation,isolated,otherAt,freshRemaining,
+       carry:lastWork(this.sql,sequence,conversation,selected.id,messages.some(workspaceEvent))}};
    });
    if(!job)return;
    if(job.routeChecks)return this.#retryWakeRoutes(job.routeChecks);
@@ -995,9 +1031,11 @@ export class FirstDemo extends DurableObject {
    if(current.segment.index>1)watch.arm(expires);
    try{
      if(current.segment.index>1||current.carry.receipts.length||this.sql.exec(`SELECT 1 FROM execution_note
-       UNION ALL SELECT 1 FROM execution_continuations WHERE wake<? AND checkpoint IS NOT NULL LIMIT 1`,current.sequence).toArray().length){
+       UNION ALL SELECT 1 FROM execution_context_notes WHERE context=?
+       UNION ALL SELECT 1 FROM execution_continuations WHERE wake<? AND checkpoint IS NOT NULL LIMIT 1`,current.conversation,current.sequence).toArray().length){
        const privateKey=await intentKey(this.env);
-       const working=await readWorkingNote(this.sql,privateKey,current.sequence,current.scope,current.isolated&&current.scope!=="legacy");
+       const working=await readWorkingNote(this.sql,privateKey,current.sequence,current.scope,
+         current.conversation!=="background"&&current.scope!=="legacy",current.conversation,current.messages.some(workspaceEvent));
        current.workingNote=working?.text;
        current.workingNotePrivate=working?.private===true;
        if(current.segment.index>1)current.resume=await resumeExecution(this.sql,privateKey,current.sequence);
@@ -1048,6 +1086,7 @@ export class FirstDemo extends DurableObject {
          if(r.code==="acted")p.acted=true;
          p.lastScopeRoute=r.route??p.lastScopeRoute;
          delete p.scopeTimes?.[p.scope];
+         delete p.scopeContexts?.[p.scope];
          switchExecutionScope(this.sql,current.sequence,p.scope,null);
          p.scope=null;p.scopeIds=[];
          delayUntil=Math.max(now,current.otherAt);
