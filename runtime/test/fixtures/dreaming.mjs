@@ -12,11 +12,16 @@ export class HostFixture extends DurableObject{
    await this.ctx.storage.put("state",state);
  }
  async testGate(){return (await this.ctx.storage.get("state"))?.wrongGate===true;}
+ async privateFailure(){
+   const state=await this.ctx.storage.get("state");
+   if(state?.wakeOnFailure)await this.update({busy:true,generation:state.generation+1});
+   return !!state?.outage;
+ }
  async dreamAdmission(token){
    if(token!==this.env.DEMO_ADMIN_TOKEN)throw Error("scope");
    const state=await this.ctx.storage.get("state")??{};
    return {allowed:!state.busy&&!state.queued,active:!!state.busy,queued:state.queued||0,
-     generation:state.generation??1,nextAt:null,cloudflareCalls:0};
+     generation:state.generation??1,nextAt:null,cloudflareCalls:state.cloudflareCalls??0,geminiCalls:state.geminiCalls??0};
  }
  async dreamSources(refs,token){
    if(token!==this.env.DEMO_ADMIN_TOKEN)throw Error("scope");
@@ -42,6 +47,7 @@ export class ModelFixture extends WorkerEntrypoint{
    const rows=JSON.parse(body.messages[1].content).evidence;
    const host=this.env.FirstDemo.getByName("first-goal-free-v1");
    if(rows.length===gateFixture.rows.length)return {response:JSON.stringify({keep:await host.testGate()?[]:gateFixture.keep}),usage:{total_tokens:500}};
+   if(await host.privateFailure())throw Error("fixture provider unavailable");
    if(rows.some(row=>row.type==="owner_report")){
      const toggle=await host.dreamAdmission(this.env.DEMO_ADMIN_TOKEN);
      if(toggle.generation===2)await host.update({generation:3,busy:true});

@@ -1,3 +1,4 @@
+import {readModelRoutes} from "./llm-router.mjs";
 // This whole ES module can be replaced by its own running instance.
 import {WorkerEntrypoint} from "cloudflare:workers";
 import {buildContext,checkContextFidelity,currentEvents,historyContext,recallQuery,receiptReference,requestBody,resolveReply,workReceipt} from "./context-builder.mjs";
@@ -222,13 +223,10 @@ export async function think(env,io,job){
  };
  let routes;
  const exhausted=new Map();
- const readRoutes=async()=>{
-   let list;
-   try{const cfg=await broker(env,{action:"config",op:"get",id:"models"});if(cfg.error)throw Error();list=cfg.value;}catch(e){failures++;await mark(io,"routes_error",fault(e));}
-   return Array.isArray(list)?list.filter(candidate=>object(candidate)&&
-      (candidate.origin||candidate.handle||candidate.profile||["cloudflare","gemini"].includes(candidate.provider))):
-     [{provider:"cloudflare"},{provider:"gemini"}];
- };
+ const readRoutes=()=>readModelRoutes(command=>broker(env,command),async error=>{
+   failures++;
+   await mark(io,"routes_error",fault(error));
+ });
  const finish=code=>{
    const technicalFailure=["decision_error","routes_unavailable"].includes(code);
    return {code:partial||acted&&(failures||technicalFailure)?"partial_failure":failures?"execution_error":code,

@@ -1,9 +1,10 @@
+import {defaultGemma,dreamRoutes,infer,readModelRoutes} from "./llm-router.mjs";
 import {DurableObject} from "cloudflare:workers";
 import {dreamMemoryStatements,memoryMaintenance,memoryPolicy} from "./living-memory.mjs";
 import {adaptiveBatch,addWakeStats,collectEvidence,gateFixture,groundedContent,holdAge,maxBatch,maxSelections,nextUtcDay,parseSelection,policyVersion,proposalPrompt,scoreSelection,wakeWindow} from "./dream-policy.mjs";
 
 export const dreamName="memory-v1";
-export const dreamModel="@cf/google/gemma-4-26b-a4b-it";
+export const dreamModel=defaultGemma;
 const minute=60_000, hour=60*minute;
 const leaseTime=100_000, providerTime=30_000, outputLimit=128;
 const maxCalls=6;
@@ -27,29 +28,24 @@ function clampUsage(value){return Number.isSafeInteger(value)&&value>=0?value:0;
 async function ask(env,route,evidence){
  const prompt=proposalPrompt(evidence);
  if(!prompt)return {code:"input_budget"};
- let timer;
- const run=async()=>{
-   if(route==="cloudflare"){
-     const v=await env.AI.run(dreamModel,{
-       messages:[{role:"system",content:prompt.system},{role:"user",content:prompt.context}],
-       response_format:{type:"json_object"},chat_template_kwargs:{enable_thinking:false},temperature:0,max_tokens:outputLimit
-     });
-     return {code:"ok",raw:v.response??v.choices?.[0]?.message?.content,usage:clampUsage(v.usage?.total_tokens)};
-   }
-   const url="https://generativelanguage.googleapis.com/v1beta/models/"+encodeURIComponent(env.GEMINI_FREE_MODEL)+":generateContent";
-   const r=await fetch(url,{method:"POST",redirect:"manual",signal:AbortSignal.timeout(providerTime),
-     headers:{"content-type":"application/json","x-goog-api-key":env.GEMINI_FREE_KEY},body:JSON.stringify({
-       systemInstruction:{parts:[{text:prompt.system}]},contents:[{role:"user",parts:[{text:prompt.context}]}],
-       generationConfig:{responseMimeType:"application/json",maxOutputTokens:256,thinkingConfig:{thinkingLevel:"MINIMAL"}}
-     })});
-   if(!r.ok)return {code:r.status===429?"quota":"provider",providerStatus:r.status};
-   const v=await r.json();
-   return {code:"ok",raw:v.candidates?.[0]?.content?.parts?.filter(p=>!p.thought).map(p=>p.text).join(""),usage:clampUsage(v.usageMetadata?.totalTokenCount)};
+ const body=route==="cloudflare"?{
+   messages:[{role:"system",content:prompt.system},{role:"user",content:prompt.context}],
+   response_format:{type:"json_object"},chat_template_kwargs:{enable_thinking:false},temperature:0,max_tokens:outputLimit
+ }:{
+   systemInstruction:{parts:[{text:prompt.system}]},contents:[{role:"user",parts:[{text:prompt.context}]}],
+   generationConfig:{responseMimeType:"application/json",maxOutputTokens:256,thinkingConfig:{thinkingLevel:"MINIMAL"}}
  };
+ let timer;
+ const controller=new AbortController();
  try{
-   return await Promise.race([run(),new Promise(resolve=>{timer=setTimeout(()=>resolve({code:"timeout"}),providerTime);})]);
- }catch(e){return {code:e?.status===429?"quota":"provider"};}
- finally{clearTimeout(timer);}
+   const call=infer(env,route,prompt.system,prompt.context,route==="cloudflare"?dreamModel:env.GEMINI_FREE_MODEL,
+     body,undefined,controller.signal);
+   return await Promise.race([call.then(v=>v.status?{
+     code:v.status===429?"quota":"provider",providerStatus:v.status
+   }:{code:"ok",raw:v.raw,usage:clampUsage(v.usage)}),new Promise(resolve=>{
+     timer=setTimeout(()=>{resolve({code:"timeout"});controller.abort();},providerTime);
+   })]);
+ }finally{clearTimeout(timer);}
 }
 
 // The foreground actor calls this only under its admission fence. D1 still checks
@@ -142,7 +138,8 @@ export class Dreaming extends DurableObject {
    const tokens=Math.max(0,(budget?.tokens??0)-(baseline?.tokens??0));
    const cycle={at:lease.start,endedAt:result.endedAt,next:result.next??null,code:result.code,calls,tokens,
      ...(Number.isSafeInteger(result.pending)?{pending:result.pending}:{}),
-     ...(Number.isSafeInteger(result.lastYield)?{retained:result.lastYield}:{})};
+     ...(Number.isSafeInteger(result.lastYield)?{retained:result.lastYield}:{}),
+     ...(result.route?{route:result.route}:{}),...(result.routing?{routing:result.routing}:{})};
    await store.put("cycle-log-v1",{total:prior.total+1,interruptions:prior.interruptions+(result.code==="interrupted"?1:0),
      calls:prior.calls+calls,tokens:prior.tokens+tokens,recent:[cycle,...prior.recent].slice(0,40)});
  }
@@ -189,6 +186,46 @@ export class Dreaming extends DurableObject {
      return {cloudflare,gemini};
    }finally{await this.finish(lease,null);}
  }
+ async select(start,eligible,admission,stats,routes,routing){
+   const cooling=await this.ctx.storage.get("provider-cooldowns")??{};
+   const deferred=[];
+   const wait=(route,code,next,providerStatus)=>{
+     routing.push({route,code,retryAt:next,...(providerStatus?{providerStatus}:{})});
+     deferred.push({code,next});
+   };
+   const stillIdle=async()=>{
+     const current=await host(this.env).dreamAdmission(this.env.DEMO_ADMIN_TOKEN);
+     return current.generation===admission.generation&&wakeWindow(stats,current,Date.now()).canStart?current:null;
+   };
+   for(const {id,privateEvidence} of routes){
+     if(!privateEvidence){routing.push({route:id,code:"private_policy"});continue;}
+     const now=Date.now();
+     if(cooling[id]?.until>now){wait(id,"provider_cooldown",cooling[id].until);continue;}
+     const current=await stillIdle();
+     if(!current)return {next:Date.now()+3*minute,code:"foreground"};
+     if((current[id+"Calls"]??0)>=wakeGuardCalls){wait(id,"foreground_model_use",nextUtcDay(now));continue;}
+     if(Date.now()+providerTime+1000>=start+leaseTime){wait(id,"cycle_budget",Date.now()+20_000);break;}
+     const gate=await this.check(id);
+     if(!gate.passed){wait(id,"quality_gate_"+gate.code,gate.validUntil??Date.now()+retryQuality,gate.providerStatus);continue;}
+     const ready=await stillIdle();
+     if(!ready)return {next:Date.now()+3*minute,code:"foreground"};
+     if((ready[id+"Calls"]??0)>=wakeGuardCalls){wait(id,"foreground_model_use",nextUtcDay(Date.now()));continue;}
+     if(Date.now()+providerTime+1000>=start+leaseTime){wait(id,"cycle_budget",Date.now()+20_000);break;}
+     const response=await this.call(id,eligible);
+     const keep=response.code==="ok"?parseSelection(response.raw,eligible):null;
+     if(keep){routing.push({route:id,code:"selected"});return {route:id,keep};}
+     const code=response.code==="ok"?"proposal_rejected":response.code;
+     const next=["quota","local_budget"].includes(code)?nextUtcDay(Date.now()):Date.now()+(code==="proposal_rejected"?hour:30*minute);
+     if(code!=="local_budget"){
+       cooling[id]={until:next,code};
+       await this.ctx.storage.put("provider-cooldowns",cooling);
+     }
+     wait(id,code,next,response.providerStatus);
+     if(code==="local_budget")break;
+   }
+   if(!deferred.length)return {next:start+hour,code:"no_private_route"};
+   return deferred.reduce((earliest,route)=>route.next<earliest.next?route:earliest);
+ }
  async work(start){
    const storage=this.ctx.storage,db=this.env.MEMORY_DB;
    const [policy,admission,stats,prior,pendingDelivery]=await Promise.all([memoryPolicy(db),host(this.env).dreamAdmission(this.env.DEMO_ADMIN_TOKEN),
@@ -228,39 +265,29 @@ export class Dreaming extends DurableObject {
      return {next:Math.max(start+20_000,batch[0].at+holdAge),code:"accumulating",...stat};
    }
    if(window.busyHour&&age<2*holdAge)return {next:start+12*minute,code:"waiting_for_quiet_hour",...stat};
-   if((admission.cloudflareCalls??0)>=wakeGuardCalls)return {next:nextUtcDay(start),code:"foreground_model_use",...stat};
    const refs=batch.filter(x=>x.kind==="input_accepted"&&x.source_ref).map(x=>x.source_ref);
    const owners=refs.length?await host(this.env).dreamSources(refs,this.env.DEMO_ADMIN_TOKEN):{};
    const {rows:eligible,sources,through}=collectEvidence(batch,owners??{});
    const lease=await begin(db,cp.cursor);
    if(!lease)return {next:start+3*minute,code:"conflict",...stat};
    const basis={...lease,hostGeneration:admission.generation,after:cp.cursor,through,processed:batch.filter(row=>row.sequence<=through).length};
-   let selections=[];
+   let selections=[],route;
+   const routing=[];
    if(eligible.length){
-     const gate=await this.check("cloudflare");
-     if(!gate.passed)return {next:Math.min(gate.validUntil??start+hour,start+retryQuality),code:"quality_gate_"+gate.code,...stat};
-     const gates=await storage.get("gates");
-     if(this.env.GEMINI_FREE_MODEL&&this.env.GEMINI_FREE_KEY&&gates?.gemini?.version!==policyVersion){
-       const gap=await host(this.env).dreamAdmission(this.env.DEMO_ADMIN_TOKEN);
-       if(gap.generation!==basis.hostGeneration||!wakeWindow(stats,gap,Date.now()).canStart)return {next:Date.now()+3*minute,code:"foreground",...stat};
-       const secondary=await this.check("gemini");
-       if(secondary.code==="local_budget")return {next:nextUtcDay(start),code:"local_budget",...stat};
-       return {next:Date.now()+20_000,code:"secondary_gate_checked",...stat};
-     }
-     const ready=await host(this.env).dreamAdmission(this.env.DEMO_ADMIN_TOKEN);
-     if(ready.generation!==basis.hostGeneration||!wakeWindow(stats,ready,Date.now()).canStart)return {next:Date.now()+3*minute,code:"foreground",...stat};
-     const response=await this.call("cloudflare",eligible);
-     if(response.code!=="ok"){
-       const next=["quota","local_budget"].includes(response.code)?nextUtcDay(start):start+30*minute;
-       return {next,code:response.code,...stat};
-     }
-     const keep=parseSelection(response.raw,eligible);
-     if(!keep)return {next:start+hour,code:"proposal_rejected",...stat};
-     selections=keep.map(id=>({sourceId:sources.get(id).id,content:groundedContent(eligible.find(row=>row.id===id))}));
+     const configured=await readModelRoutes(async command=>{
+       const response=await this.env.BROKER.fetch("https://broker.internal/",{method:"POST",body:JSON.stringify(command),
+         signal:AbortSignal.timeout(3000)});
+       if(!response.ok)throw Error("router_unavailable");
+       return response.json();
+     });
+     const result=await this.select(start,eligible,admission,stats,dreamRoutes(this.env,configured),routing);
+     if(!result.keep)return {...result,...stat,routing,route:null};
+     route=result.route;
+     selections=result.keep.map(id=>({sourceId:sources.get(id).id,content:groundedContent(eligible.find(row=>row.id===id))}));
    }
    const committed=await host(this.env).dreamCommit(basis,selections,this.env.DEMO_ADMIN_TOKEN);
-   if(!committed?.committed)return {next:Date.now()+3*minute,code:"commit_deferred",...stat};
-   return {next:Date.now()+4*minute,code:"consolidated",...stat,lastYield:committed.retained,lastCommit:Date.now()};
+   if(!committed?.committed)return {next:Date.now()+3*minute,code:"commit_deferred",...stat,route:route??null,routing};
+   return {next:Date.now()+4*minute,code:"consolidated",...stat,route:route??null,routing,lastYield:committed.retained,lastCommit:Date.now()};
  }
  async alarm(){
    const start=Date.now(),lease=await this.claim(start,true);
@@ -269,6 +296,6 @@ export class Dreaming extends DurableObject {
    try{outcome=await this.work(start);}
    catch(e){outcome={next:Date.now()+30*minute,code:"error",errorType:e?.name??"Error"};}
    const {next,...status}=outcome;
-   await this.finish(lease,next,{errorType:null,...status,at:start,durationMs:Date.now()-start});
+   await this.finish(lease,next,{errorType:null,route:null,routing:[],...status,at:start,durationMs:Date.now()-start});
  }
 }

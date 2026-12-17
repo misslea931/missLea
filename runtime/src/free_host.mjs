@@ -1,3 +1,5 @@
+import {infer} from "./llm-router.mjs";
+export {infer} from "./llm-router.mjs";
 import {archive,traceName,setupArchive,purge,append,readArchive,reader,recorder,scrub,derivePrivateKey} from "./trace.mjs";
 import {enqueue,publish} from "./publish.mjs";
 import {snapshot,setup,metrics,memory,reading} from "./observatory.mjs";
@@ -109,42 +111,6 @@ export async function telegram(env,method,body={},files=[]){
 }
 async function sendPart(env,text){
  return telegram(env,"sendMessage",{chat_id:env.TELEGRAM_OWNER_ID,text,link_preview_options:{is_disabled:true}});
-}
-export async function infer(env,route,system,context,model,input,note=()=>{}){
- try{
-   if(route==="cloudflare"){
-     const name=model||"@cf/google/gemma-4-26b-a4b-it";
-     const body=input??requestBody(route,system,context,model);
-     note("request",{route,name,body},true);
-     const v=await env.AI.run(name,body);
-     note("response",{route,raw:v?.response??v?.choices?.[0]?.message?.content,usage:v?.usage,
-       toolCalls:v?.tool_calls??v?.choices?.[0]?.message?.tool_calls,
-       finish:v?.choices?.[0]?.finish_reason},true);
-     return {usage:v?.usage?.total_tokens,raw:v?.response??v?.choices?.[0]?.message?.content,...(input?{data:v}:{})};
-   }
-   if(route==="gemini"){
-     const url="https://generativelanguage.googleapis.com/v1beta/models";
-     const key={"x-goog-api-key":env.GEMINI_FREE_KEY};
-     if(model==="list"){
-       note("request",{route,name:model,input},true);
-       const r=await fetch(url+(input?.pageToken?"?pageToken="+encodeURIComponent(input.pageToken):""),{headers:key,redirect:"manual"});
-       return {status:r.status,data:r.ok?await r.json():null};
-     }
-     const body=input??requestBody(route,system,context,model);
-     note("request",{route,name:model||env.GEMINI_FREE_MODEL,body},true);
-     const r=await fetch(url+"/"+encodeURIComponent(model||env.GEMINI_FREE_MODEL)+":generateContent",{
-       method:"POST",headers:{"content-type":"application/json","x-goog-api-key":env.GEMINI_FREE_KEY},
-       body:JSON.stringify(body),redirect:"manual"});
-     if(!r.ok){note("response",{route,status:r.status},true);return {status:r.status};}
-     const v=await r.json();
-     note("response",{route,parts:v?.candidates?.[0]?.content?.parts?.filter(p=>!p.thought),usage:v?.usageMetadata,finish:v?.candidates?.[0]?.finishReason},true);
-     return {usage:v?.usageMetadata?.totalTokenCount,...(input?{data:v}:{}),raw:v?.candidates?.[0]?.content?.parts?.filter(p=>!p.thought).map(p=>p.text).join("")};
-   }
- }catch(e){
-   note("provider_error",{route,type:e?.name,status:e?.status},true);
-   return {status:[400,401,403,415,422,429].includes(e?.status)?e.status:503};
- }
- return {status:400};
 }
 // RPC grants methods, never an environment or a credential.
 class Channel extends RpcTarget{
@@ -512,7 +478,8 @@ export class FirstDemo extends DurableObject {
    const active=state.pending?.running??!!state.pending;
    return {allowed:!active&&(!queued||state.mode==="listening")&&["active","listening","agent_paused"].includes(state.mode)&&
       (nextAt===null||nextAt-now>=90000),nextAt,queued,active,generation:state.sequence+(state.segmentGeneration??0),
-     cloudflareCalls:state.daily.date===new Date(now).toISOString().slice(0,10)?state.daily.cloudflare??0:0};
+      cloudflareCalls:state.daily.date===new Date(now).toISOString().slice(0,10)?state.daily.cloudflare??0:0,
+      geminiCalls:state.daily.date===new Date(now).toISOString().slice(0,10)?state.daily.gemini??0:0};
  }
  async dreamCommit(basis,selections,token){
    if(!matches(token,this.env.DEMO_ADMIN_TOKEN))return {status:"deferred"};

@@ -329,7 +329,7 @@ export const nodes=[
     "owner": "hybrid",
     "status": "verified",
     "subtitle": "Workers AI and Gemini",
-    "detail": "Editable route order and model IDs, OpenAI-compatible profiles and custom JavaScript clients. A quota response skips that route for the rest of the seed wake.",
+    "detail": "Foreground decision routing uses editable priorities and clients. Dreaming shares the built-in router and checks provider privacy, quality, free capacity and foreground priority before using a route.",
     "tags": [
       "Fallback",
       "JSON"

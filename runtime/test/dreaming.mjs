@@ -43,14 +43,16 @@ test("Dream proposals have strict provenance, attribution, and bounded admission
  assert.equal(wakeWindow(stats,{allowed:false,nextAt:now+60*minute,queued:1},now).canStart,false);
 });
 
-test("separate Workerd scheduler gates live rows, checkpoints a grounded note, and prioritizes foreground",async t=>{
+async function serveDreams(t,{bindings={},outboundService,routes}={}){
  const worker=await build({entryPoints:[fileURLToPath(new URL("fixtures/dreaming.mjs",import.meta.url))],
    bundle:true,external:["cloudflare:workers"],format:"esm",write:false,platform:"browser"});
  const mf=new Miniflare(convertV4MiniflareOptions({workers:[{
    name:"dreams",modules:true,script:worker.outputFiles[0].text,compatibilityDate:"2026-11-16",cf:false,
-   d1Databases:{MEMORY_DB:"dreams"},bindings:{DEMO_ADMIN_TOKEN:"fixture-only"},
+   d1Databases:{MEMORY_DB:"dreams"},bindings:{DEMO_ADMIN_TOKEN:"fixture-only",...bindings},
+   ...(outboundService?{outboundService}:{}),
    durableObjects:{DreamFixture:{className:"DreamFixture",useSQLite:true},FirstDemo:{className:"HostFixture",useSQLite:true}},
-   serviceBindings:{AI:{name:"dreams",entrypoint:"ModelFixture"}}
+   serviceBindings:{AI:{name:"dreams",entrypoint:"ModelFixture"},
+     ...(routes?{BROKER:async()=>Response.json({value:routes})}:{})}
  }]}));
  t.after(()=>mf.dispose());
  const db=await mf.getD1Database("MEMORY_DB","dreams");
@@ -61,6 +63,11 @@ test("separate Workerd scheduler gates live rows, checkpoints a grounded note, a
  const host=hosts.get(hosts.idFromName("first-goal-free-v1"));
  const add=(id)=>db.prepare(`INSERT INTO experience_stream(id,kind,origin,at,compact,eligible,material,detail_until,expires_at,source_ref)
    VALUES(?,'input_accepted','owner',?,'{}',1,1,?,?,'dialog:1')`).bind(id,now-90*minute,now+minute,now+60*minute).run();
+ return {db,dreams,dream,host,add};
+}
+
+test("separate Workerd scheduler gates live rows, checkpoints a grounded note, and prioritizes foreground",async t=>{
+ const {db,dreams,dream,host,add}=await serveDreams(t);
  await add("source-one");
  const rejected=dreams.get(dreams.idFromName("failed-gate"));
  await host.update({wrongGate:true});
@@ -103,4 +110,68 @@ test("separate Workerd scheduler gates live rows, checkpoints a grounded note, a
  assert.equal(paused.budget,undefined);
  assert.equal(paused.checkpoint.cursor,1);
  assert.equal(await host.passes(),maintained+1);
+});
+
+test("unapproved Gemini can pass the synthetic gate and never receive private evidence",async t=>{
+ const external=[];
+ const {db,dream,host,add}=await serveDreams(t,{
+   bindings:{GEMINI_FREE_MODEL:"gemini-3.5-flash-lite",GEMINI_FREE_KEY:"fixture"},
+   routes:[{provider:"gemini"},{provider:"cloudflare"}],
+   outboundService:async request=>{
+     const body=await request.json();
+     const rows=JSON.parse(body.contents[0].parts[0].text).evidence;
+     external.push(rows);
+     return Response.json({candidates:[{content:{parts:[{text:JSON.stringify({keep:gateFixture.keep})}]}}]});
+   }
+ });
+ assert.equal((await dream.evaluate()).gemini.passed,true);
+ await add("private-source");
+ await host.update({generation:1,outage:true});
+ const failed=await dream.tick();
+ assert.equal(failed.code,"provider");
+ assert.deepEqual(failed.routing.map(row=>[row.route,row.code]),[["gemini","private_policy"],["cloudflare","provider"]]);
+ assert.equal(failed.checkpoint.cursor,0);
+ assert.equal(failed.checkpoint.retained,0);
+ const deferred=await dream.tick();
+ assert.equal(deferred.code,"provider_cooldown");
+ assert.equal(deferred.budget.attempts,3);
+ assert.equal((await db.prepare("SELECT count(*) n FROM living_memory").first()).n,0);
+ assert.deepEqual(external,[gateFixture.rows]);
+});
+
+test("an independently approved Gemini route can consolidate after a primary failure without duplicates",async t=>{
+ const external=[];
+ const {db,dreams,dream,host,add}=await serveDreams(t,{
+   bindings:{GEMINI_FREE_MODEL:"gemini-3.5-flash-lite",GEMINI_FREE_KEY:"fixture",DREAM_GEMINI_PRIVATE_FREE_VERIFIED:"yes"},
+   outboundService:async request=>{
+     assert.equal(new URL(request.url).pathname,"/v1beta/models/gemini-3.5-flash-lite:generateContent");
+     const body=await request.json();
+     assert.deepEqual(body.generationConfig,{responseMimeType:"application/json",maxOutputTokens:256,thinkingConfig:{thinkingLevel:"MINIMAL"}});
+     const rows=JSON.parse(body.contents[0].parts[0].text).evidence;
+     external.push(rows);
+     return Response.json({candidates:[{content:{parts:[{text:JSON.stringify({keep:rows.length===gateFixture.rows.length?gateFixture.keep:[rows[0].id]})}]}}],
+       usageMetadata:{totalTokenCount:200}});
+   }
+ });
+ await add("routed-source");
+ await host.update({generation:1,outage:true});
+ const completed=await dream.tick();
+ assert.equal(completed.code,"consolidated",JSON.stringify(completed));
+ assert.equal(completed.route,"gemini");
+ assert.deepEqual(completed.routing.map(row=>[row.route,row.code]),[["cloudflare","provider"],["gemini","selected"]]);
+ assert.equal(completed.checkpoint.cursor,1);
+ assert.equal(completed.checkpoint.retained,1);
+ assert.equal(completed.budget.attempts,4);
+ assert.equal(external[1][0].text,"I always prefer plain text updates.");
+ assert.equal((await dream.tick()).code,"idle");
+ assert.equal((await db.prepare("SELECT count(*) n FROM living_memory WHERE id='dream:routed-source'").first()).n,1);
+ assert.equal(external.length,2);
+ await add("future-source");
+ await host.update({generation:2,busy:false,wakeOnFailure:true});
+ const alternate=dreams.get(dreams.idFromName("foreground-between-routes"));
+ const interrupted=await alternate.tick();
+ assert.equal(interrupted.code,"foreground");
+ assert.equal(interrupted.checkpoint.cursor,1);
+ assert.deepEqual(interrupted.routing.map(row=>[row.route,row.code]),[["cloudflare","provider"]]);
+ assert.equal(external.length,2);
 });
