@@ -19,7 +19,7 @@ Telegram owner messages carry role owner. Other Telegram events are untrusted th
 Available tools and their arguments:
 reply: text linked to a known Telegram input. Set event_id to its inputId (such as telegram:123) or numeric id to select it explicitly. An optional chat_id must match that event. Each newly chosen reply is a separate delivery. A previous confirmation or uncertain result is evidence about that action. send: text to owner by default or chat_id. telegram: method, body, optional files [{field,type,name,base64}], or download by file_path. pause: stop scheduled wakes. sleep: minutes.
 Context textRef values identify original text in content or privateContent. A titleRef or captionRef works the same way. An argumentsFrom value points to the exact arguments on the matching action ID in the decision or receipt.
-event: op read, resolve or defer, id from inputId. Use the read reference for omitted content. Defer with optional afterMs. work: op list (optional before), read or close (id). Read returns exact argument and result JSON when retained, or an exact undispatched intention. For event and work pages pass nextOffset as offset until null. A receipt with omitted details is a reference. Use its read reference before repeating an observation for missing details.
+event: op read, resolve or defer. Copy the full inputId into id (for example external:mail:abc). Use the read reference for omitted content. A source's data.id is for its own tool, not for event. Defer with optional afterMs. work: op list (optional before), read or close (id). Read returns exact argument and result JSON when retained, or an exact undispatched intention. For event and work pages pass nextOffset as offset until null. A receipt with omitted details is a reference. Use its read reference before repeating an observation for missing details.
 remember: text, optional kind and sourceIds from experience. revise: id, revision and changed fields. memory: op search, read, inspect, revise, redact, pin, unpin, link, unlink, policy, quota or export. Use query/scope for search, id for read/inspect, id and revision for changes, text for redact, target/type for links, dreaming/scope for policy, before/limit for export. Scopes are minimal, ordinary and deep. Tune strength, confidence, significance, accessibility, stability, halfDays and halfEvents independently. sql: sql, args for read-only inspection of your D1 memory. experience: read-only stream, with optional id, before, limit, wake or kind.
 history: optional before, limit. fetch: url, optional method, body, headers (no credentials).
 github: REST path beginning with /, for example /contents/README.md on the main repository. Use api:true for a full REST path such as /installation/repositories. Options include method and body. Default installation, asUser:true for the dedicated GitHub App user grant with automatic renewal (renew:true forces refresh). Main repository is PUBLIC.
@@ -140,7 +140,7 @@ export function success(d,r){
  }
 }
 const localActions=new Set(["event","work","history","experience","memory","remember","revise","sql","observe","pause","listen","sleep","none"]);
-const executionVersion=6;
+const executionVersion=7;
 const contextEncoder=new TextEncoder();
 const providerRetryDelay=15_000;
 const futureRetry=value=>Number.isSafeInteger(value)&&value>Date.now()?value:Infinity;
@@ -187,6 +187,7 @@ export async function think(env,io,job){
    history=historyContext(rows,events);
  }catch(e){await mark(io,"history_error",fault(e));}
  let privateResults=!!resume.privateResults||!!job.messages?.some(m=>m.kind==="gmail");
+ const privateRoutes=new Set(job.privateInferenceRoutes??["cloudflare"]);
  const decisions=[...(resume.decisions??[])],receipts=[...(resume.receipts??[])];
  let route=resume.route,afterMs=resume.afterMs,listen=!!resume.listen,pause=!!resume.pause,acted=!!resume.acted,writes=0,
    quietInputIds=resume.quietInputIds??[];
@@ -293,7 +294,7 @@ export async function think(env,io,job){
    candidates:for(const candidate of plan?[]:routes){
      const candidateRoute=candidate.profile||candidate.origin||candidate.handle?"custom":candidate.provider;
      const ref={iteration,provider:candidate?.provider,model:candidate?.model};
-     if(privateResults&&candidateRoute!=="cloudflare"){await mark(io,"skip",{...ref,reason:"private"});continue;}
+     if(privateResults&&!privateRoutes.has(candidateRoute)){await mark(io,"skip",{...ref,reason:"private_policy"});continue;}
      const key=JSON.stringify(candidate);
      if(exhausted.has(key)){
        budgetRetryAt=Math.min(budgetRetryAt,exhausted.get(key));
@@ -309,7 +310,7 @@ export async function think(env,io,job){
        const context=buildContext({job:{...job,providerDelay:Object.keys(providerDelay).length?providerDelay:undefined},
          iteration,events,decisions,receipts,history,memories,system,candidate,
          serializeRequest,reduction:rejection?0.65:1,progress:{...progress.view(),
-           workingNote:workingNotePrivate&&candidateRoute!=="cloudflare"?undefined:workingNote}});
+           workingNote:workingNotePrivate&&!privateRoutes.has(candidateRoute)?undefined:workingNote}});
        const {encoded,inputBytes,maxRequestBytes,omitted}=context;
        await mark(io,"context",{...request,inputBytes,maxRequestBytes,omitted,events:events.length,
          decisions:decisions.length,receipts:receipts.length,fidelity:context.fidelity});
@@ -362,7 +363,12 @@ export async function think(env,io,job){
          await journal(io,"decision_rejected",{...request,reason:"provider",status:"rejected",providerStatus:result?.status});
          continue candidates;
        }
-       const decision=readDecision(mode,candidateRoute,result);
+       // Only recover an exact read of a Gmail notification offered to this model.
+       // Mutations and unknown IDs always go through strict validation.
+       const visible=new Set(context.visibleInputIds);
+       const eventReadIds=new Map(job.messages?.filter(m=>m.kind==="gmail"&&typeof m.id==="string"&&
+         m.inputId==="external:"+m.id&&visible.has(m.inputId)).map(m=>[m.id,m.inputId]));
+       const decision=readDecision(mode,candidateRoute,result,eventReadIds);
        route=candidateRoute;
        if(!decision.plan){
          rejection={reason:decision.reason,issue:decision.issue};
@@ -392,7 +398,8 @@ export async function think(env,io,job){
          omittedActions:Math.max(0,plan.actions.length-24)});
        await journal(io,"decision_accepted",{...request,route,dispatch:decision.dispatch,count:plan.actions.length,
          again:plan.again===true,afterMs:plan.afterMs});
-       await mark(io,"accepted",{...request,route,plan:decision.parsed,dispatch:decision.dispatch,ignored:[]});
+       await mark(io,"accepted",{...request,route,plan:decision.parsed,dispatch:decision.dispatch,ignored:[],
+         canonicalizedEventReads:decision.canonicalizedEventReads});
        break candidates;
      }
    }

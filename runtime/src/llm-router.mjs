@@ -3,6 +3,10 @@ import {requestBody} from "./context-builder.mjs";
 export const defaultGemma="@cf/google/gemma-4-26b-a4b-it";
 const defaults=[{provider:"cloudflare"},{provider:"gemini"}];
 
+export function privateInferenceRoutes(env){
+ return env.GEMINI_PRIVATE_FREE_VERIFIED==="yes"?["cloudflare","gemini"]:["cloudflare"];
+}
+
 export async function readModelRoutes(read,report=()=>{}){
  let list;
  try{
@@ -17,8 +21,9 @@ export async function readModelRoutes(read,report=()=>{}){
 export function dreamRoutes(env,configured=[]){
  // The editable foreground order can rank existing built-ins. It grants no
  // additional data-use rights and cannot replace the fixed Dreaming models.
- const catalog={cloudflare:{id:"cloudflare",model:defaultGemma,privateEvidence:true},
-   gemini:{id:"gemini",model:env.GEMINI_FREE_MODEL,privateEvidence:env.DREAM_GEMINI_PRIVATE_FREE_VERIFIED==="yes"}};
+ const admitted=privateInferenceRoutes(env);
+ const catalog={cloudflare:{id:"cloudflare",model:defaultGemma,privateEvidence:admitted.includes("cloudflare")},
+   gemini:{id:"gemini",model:env.GEMINI_FREE_MODEL,privateEvidence:admitted.includes("gemini")}};
  const builtins=configured.filter(route=>!route.profile&&!route.origin&&!route.handle&&
    catalog[route.provider]&&(!route.model||route.model===catalog[route.provider].model));
  return [...new Set([...builtins,...defaults].map(route=>route.provider))]

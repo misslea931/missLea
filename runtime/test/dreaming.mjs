@@ -142,7 +142,7 @@ test("unapproved Gemini can pass the synthetic gate and never receive private ev
 test("an independently approved Gemini route can consolidate after a primary failure without duplicates",async t=>{
  const external=[];
  const {db,dreams,dream,host,add}=await serveDreams(t,{
-   bindings:{GEMINI_FREE_MODEL:"gemini-3.5-flash-lite",GEMINI_FREE_KEY:"fixture",DREAM_GEMINI_PRIVATE_FREE_VERIFIED:"yes"},
+   bindings:{GEMINI_FREE_MODEL:"gemini-3.5-flash-lite",GEMINI_FREE_KEY:"fixture",GEMINI_PRIVATE_FREE_VERIFIED:"yes"},
    outboundService:async request=>{
      assert.equal(new URL(request.url).pathname,"/v1beta/models/gemini-3.5-flash-lite:generateContent");
      const body=await request.json();

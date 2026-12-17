@@ -18,7 +18,7 @@ export function currentEvents(messages=[]){
    const id=e.id??e.update?.update_id??`unidentified:${index}`;
    const common={id,inputId:e.inputId,delivery:e.delivery,experienceId:e.experienceId,
      source,role:e.role??"external",observedAt:e.observedAt??e.at};
-   if(source!=="telegram")return {...common,kind:e.kind,text:e.text,data:e.data};
+   if(source!=="telegram")return {...common,id:undefined,kind:e.kind,text:e.text,data:e.data};
    const {kind,entry,message}=telegramBody(e.update);
    const chatId=message?.chat?.id;
    const owner=e.role==="owner";

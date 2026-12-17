@@ -65,6 +65,21 @@ test("audit decision mistakes identify the precise argument and reject the whole
  assert.equal(readDecision("native","gemini",reply("gemini",{actions:[],workingNote:""})).plan.workingNote,"");
 });
 
+test("a visible Gmail notification alias can only be used for an event read",()=>{
+ const aliases=new Map([["mail:fixture","external:mail:fixture"]]);
+ for(const mode of ["native","structured","json"]){
+   const decision=(op,id)=>{
+     const plan={actions:[{tool:"event",arguments:{op,id}}]};
+     return readDecision(mode,"cloudflare",mode==="native"?reply("cloudflare",plan):{raw:JSON.stringify(plan)},aliases);
+   };
+   assert.equal(decision("read","mail:fixture").plan.actions[0].id,"external:mail:fixture");
+   assert.equal(decision("read","external:mail:fixture").canonicalizedEventReads,undefined);
+   assert.equal(decision("read","mail:unknown").issue.code,"use_input_id");
+   assert.equal(decision("resolve","mail:fixture").issue.code,"use_input_id");
+   assert.equal(decision("defer","mail:fixture").issue.code,"use_input_id");
+ }
+});
+
 test("read refresh stays in scope and a proven working format leads the next decision",()=>{
  for(const action of [
    {action:"github",path:"/contents/README.md",fresh:true},

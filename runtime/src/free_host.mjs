@@ -1,4 +1,4 @@
-import {infer} from "./llm-router.mjs";
+import {infer,privateInferenceRoutes} from "./llm-router.mjs";
 export {infer} from "./llm-router.mjs";
 import {archive,traceName,setupArchive,purge,append,readArchive,reader,recorder,scrub,derivePrivateKey} from "./trace.mjs";
 import {enqueue,publish} from "./publish.mjs";
@@ -572,6 +572,7 @@ export class FirstDemo extends DurableObject {
    return {demo:instance,sourceSha:this.env.DEMO_SOURCE_SHA,status:mode==="active"&&physicalAlarm===null?"blocked":mode,
      mode,nextAt,physicalAlarm,expectedPhysicalAlarm,routingRetryAt,wakes,replies,replyAttempts,memoryWrites,sequence,recentWakes,lastOutcome,daily,
      lifecycle,wakeRouting:s.wakeRouting??null,nextCause:s.alarmCause??null,hasInFlight:!!s.pending,
+     privateInferenceRoutes:privateInferenceRoutes(this.env),
      execution:s.pending?.index?{segment:s.pending.index,running:s.pending.running,interruptions:s.pending.interruptions,
        yields:s.pending.yields,brokerOps:s.pending.brokerOps}:null,
      queuedEvents:lifecycle.pending-lifecycle.leased+s.queue.length+this.sql.exec("SELECT count(*) n FROM event_inbox").one().n+
@@ -896,6 +897,7 @@ export class FirstDemo extends DurableObject {
    if(job.routeChecks)return this.#retryWakeRoutes(job.routeChecks);
    const {token,expires,logicalStartAt,job:current}=job;
    current.decisionFormats=await this.decisionFormatHints();
+   current.privateInferenceRoutes=privateInferenceRoutes(this.env);
    let r;
    let timedOut=false;
    const note=recorder(this.ctx,this.env,wake,current.now,current.segment.index);

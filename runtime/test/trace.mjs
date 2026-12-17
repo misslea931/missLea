@@ -164,7 +164,7 @@ test("paged inputs and intentions are available only in the private decision con
    executionWork:async()=>({intentExact:{json:content},item:{id:"9:1:0"}})
  },[],[{provider:"cloudflare",decisionMode:"json"},{provider:"gemini",decisionMode:"json"}]);
  assert.deepEqual(isolated.inputs.map(request=>request.provider),["cloudflare","cloudflare"]);
- assert.ok(isolated.events.some(event=>event.kind==="skip"&&event.data.reason==="private"));
+ assert.ok(isolated.events.some(event=>event.kind==="skip"&&event.data.reason==="private_policy"));
 });
 test("reject ambiguous or malformed batches before any side effects",async()=>{
  const send={action:"reply",text:"hello"};
@@ -230,6 +230,32 @@ test("a format failure can use a structured replacement without executing its re
 const segmentFixture=(limits={})=>({index:1,startedAt:Date.now(),limits:{models:8,external:12,milliseconds:60_000,...limits}});
 const segmentChannel={beginSegment:async()=>true,segmentStatus:async()=>({interrupt:false}),checkpoint:async()=>true};
 const jsonRoute=[{provider:"cloudflare",decisionMode:"json"}];
+
+test("a mixed Telegram and Gmail segment falls back only to a private-capable route",async()=>{
+ const gmail={id:"mail:receipt",inputId:"external:mail:receipt",kind:"gmail",source:"external",
+   data:{id:"receipt",sender:"fixture@example.test"}};
+ const telegram={...owner,inputId:"telegram:8"};
+ const quota={mockProviderResponse:{status:429,retryAt:Date.now()+3_600_000,resource:"daily_neurons"}};
+ const routes=[...jsonRoute,{provider:"gemini",decisionMode:"json"}];
+ const reads=[];
+ const channel={...segmentChannel,readEvent:async command=>{
+   reads.push(command.id);
+   return {id:command.id,eventExact:{text:"Synthetic mail notification"}};
+ }};
+ const feed=[quota,{actions:[{action:"event",op:"read",id:"mail:receipt"}]}];
+ const denied=await play(feed.slice(),[],false,channel,[telegram,gmail],routes,{segment:segmentFixture()});
+ assert.deepEqual(denied.inputs.map(input=>input.provider),["cloudflare"]);
+ assert.equal(denied.result.continuationReason,"provider_budget");
+ assert.deepEqual(reads,[]);
+ const allowed=await play(feed.slice(),[],false,channel,[telegram,gmail],routes,
+   {segment:segmentFixture(),privateInferenceRoutes:["cloudflare","gemini"]});
+ assert.deepEqual(allowed.inputs.map(input=>input.provider),["cloudflare","gemini"]);
+ assert.equal(allowed.events.find(({kind})=>kind==="accepted").data.canonicalizedEventReads,1);
+ const call=allowed.events.find(({kind})=>kind==="tool_call").data.entry;
+ assert.deepEqual(call,{action:"event",op:"read",id:gmail.inputId});
+ assert.deepEqual(reads,[gmail.inputId]);
+ assert.equal(allowed.result.code,"acted");
+});
 
 test("a transient ready route retries before another route's daily budget reset",async()=>{
  const started=Date.now(),reset=started+3_600_000;

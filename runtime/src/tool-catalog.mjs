@@ -193,7 +193,7 @@ export function readJson(raw){
  }
  return {parsed:raw};
 }
-export function decode(raw,{wire=false}={}){
+export function decode(raw,{wire=false,eventReadIds}={}){
  const {parsed,reason}=readJson(raw);
  if(reason)return {reason};
  if(!object(parsed))return {reason:"shape"};
@@ -215,6 +215,14 @@ export function decode(raw,{wire=false}={}){
    if(keys.length!==1||!["reply","send","remember"].includes(key)||!text(command[key]))return {reason:"unrecognized"};
    actions=[{action:key,text:command[key]}];dispatch="shorthand";
  }
+ let canonicalizedEventReads=0;
+ if(eventReadIds?.size)actions=actions.map(entry=>{
+   if(entry?.action!=="event"||entry.op!=="read")return entry;
+   const id=eventReadIds.get(entry.id);
+   if(id===undefined)return entry;
+   canonicalizedEventReads++;
+   return {...entry,id};
+ });
  for(const [index,entry] of actions.entries()){
    const entryPath=dispatch==="array"?`actions[${index}]`:"";
    const problem=actionIssue(entry,wire?at(entryPath,"arguments"):entryPath,at(entryPath,wire?"tool":"action"));
@@ -222,5 +230,6 @@ export function decode(raw,{wire=false}={}){
  }
  const control=actions.filter(d=>["pause","listen","sleep"].includes(d.action));
  if(control.length+(afterMs!==undefined?1:0)>1||actions.length>1&&actions.some(d=>d.action==="none"))return {reason:"conflict"};
- return {parsed,dispatch,plan:{actions,afterMs,again,...(workingNote===undefined?{}:{workingNote})}};
+ return {parsed,dispatch,canonicalizedEventReads:canonicalizedEventReads||undefined,
+   plan:{actions,afterMs,again,...(workingNote===undefined?{}:{workingNote})}};
 }

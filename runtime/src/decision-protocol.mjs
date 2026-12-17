@@ -118,14 +118,14 @@ function structuredArguments(result){
  return readJson(result?.raw??result?.data?.choices?.[0]?.message?.content??result?.data?.response);
 }
 
-export function readDecision(mode,route,result){
+export function readDecision(mode,route,result,eventReadIds){
  const {parsed,reason}=mode==="native"?nativeArguments(route,result):structuredArguments(result);
  if(reason)return {reason};
  const shaped=envelope.safeParse(parsed);
  if(!shaped.success){
    // Keep the already defined flat actions and single-text aliases on the JSON
    // compatibility path. The schema modes require the declared envelope.
-   if(mode==="json")return decode(parsed);
+   if(mode==="json")return decode(parsed,{eventReadIds});
    const problem=shaped.error.issues[0];
    const path=problem.path.reduce((prefix,part)=>typeof part==="number"?`${prefix}[${part}]`:prefix?prefix+"."+part:String(part),"");
    const code=path==="workingNote"?"invalid_working_note":problem.code==="unrecognized_keys"?"unknown_field":
@@ -135,7 +135,7 @@ export function readDecision(mode,route,result){
  const shadow=shaped.data.actions.findIndex(row=>Object.hasOwn(row.arguments,"action"));
  if(shadow>=0)return {reason:"decision_schema",issue:{path:`actions[${shadow}].arguments.action`,code:"unknown_field"}};
  const {actions,...controls}=shaped.data;
- const checked=decode({...controls,actions:actions.map(({tool,arguments:args})=>({...args,action:tool}))},{wire:true});
+ const checked=decode({...controls,actions:actions.map(({tool,arguments:args})=>({...args,action:tool}))},{wire:true,eventReadIds});
  return checked.plan?{...checked,dispatch:mode}:checked;
 }
 

@@ -22,6 +22,10 @@ Technical continuations normally begin with a short delay. Repeated segments wit
 
 Provider deferrals are route-specific. A temporarily unavailable route can be tried again under backoff while a different route waits for a known quota reset. A release can recheck a single previously parked continuation only when its sequence, segment, and unchanged reset alarm match the pinned commissioning receipt.
 
+The host supplies the set of built-in providers allowed to receive a private decision context. A permitted fallback can process a mixed set of outstanding inputs, including a Gmail notification alongside a Telegram message. If none of the permitted routes is available, the continuation retains its inputs and work. An agent route preference does not change the host's data-use policy. The credential broker still handles secrets as opaque, origin-bound handles. Permission to process a context does not grant permission to disclose its contents to recipients or publish them.
+
+An external event exposes its canonical `inputId` for lifecycle operations. Gmail's own message ID stays inside the source data for Gmail tools. The runtime can bind an exact notification alias such as `mail:abc` to `external:mail:abc` for a read when the context presented that input. Unknown aliases and aliases on resolve or defer remain invalid.
+
 ## Context and progress
 
 The context builder selects original content or an explicit reference. It prioritizes trigger inputs, unresolved work, the most recent substantive result and delivery evidence. Inputs and dialogue retain their original text. Living Memory uses its existing ranking and returns whole selected records. An oversized item remains identifiable through `event read`, `work read`, `history`, or `memory read`. Execution status is metadata. Equivalent observations can refer to an identical result already present in the request.
