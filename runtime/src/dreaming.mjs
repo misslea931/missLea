@@ -1,7 +1,7 @@
 import {defaultGemma,dreamRoutes,groqModels,infer,readModelRoutes} from "./llm-router.mjs";
 import {DurableObject} from "cloudflare:workers";
 import {dreamMemoryStatements,memoryMaintenance,memoryPolicy} from "./living-memory.mjs";
-import {adaptiveBatch,addWakeStats,collectEvidence,gateFixture,groundedContent,holdAge,maxBatch,maxSelections,nextUtcDay,parseSelection,policyVersion,proposalPrompt,scoreSelection,wakeWindow} from "./dream-policy.mjs";
+import {adaptiveBatch,addWakeStats,collectEvidence,gateFixture,groundedContent,groqDreamRequest,holdAge,maxBatch,maxSelections,nextUtcDay,parseSelection,policyVersion,proposalPrompt,scoreSelection,wakeWindow} from "./dream-policy.mjs";
 
 export const dreamName="memory-v1";
 export const dreamModel=defaultGemma;
@@ -36,10 +36,7 @@ async function ask(env,route,evidence){
  const body=route==="cloudflare"?{
    messages:[{role:"system",content:prompt.system},{role:"user",content:prompt.context}],
    response_format:{type:"json_object"},chat_template_kwargs:{enable_thinking:false},temperature:0,max_tokens:outputLimit
- }:route==="groq"?{
-   messages:[{role:"system",content:prompt.system},{role:"user",content:prompt.context}],
-   response_format:{type:"json_object"},max_completion_tokens:600
- }:{
+ }:route==="groq"?groqDreamRequest(prompt):{
    systemInstruction:{parts:[{text:prompt.system}]},contents:[{role:"user",parts:[{text:prompt.context}]}],
    generationConfig:{responseMimeType:"application/json",maxOutputTokens:256,thinkingConfig:{thinkingLevel:"MINIMAL"}}
  };

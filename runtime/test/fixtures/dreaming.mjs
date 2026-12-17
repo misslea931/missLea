@@ -57,7 +57,7 @@ export class ModelFixture extends WorkerEntrypoint{
 }
 export class GroqFixture extends WorkerEntrypoint{
  async complete(model,body){
-   if(model!=="openai/gpt-oss-120b"||body.max_completion_tokens!==600)throw Error("invalid_model_budget");
+   if(model!=="openai/gpt-oss-120b"||body.max_completion_tokens!==1000||body.reasoning_effort!=="medium")throw Error("invalid_model_budget");
    const rows=JSON.parse(body.messages[1].content).evidence;
    return {raw:JSON.stringify({keep:rows.length===gateFixture.rows.length?gateFixture.keep:[rows[0].id]}),usage:100};
  }
