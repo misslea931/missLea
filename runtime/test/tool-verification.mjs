@@ -115,7 +115,12 @@ test("complete Living Memory operation sequence through Decision Protocol and re
 });
 
 test("incomplete navigation and GET request bodies are rejected before dispatch",()=>{
- for(const action of [{action:"browser",op:"newTab",id},{action:"fetch",url:origin,body:"fixture"},{action:"gmail",path:"messages",method:"GET",body:{fixture:true}}]){
+ const invalid=[{action:"browser",op:"newTab",id},{action:"browser",op:"go",id,url:"http://example.test"},
+   {action:"fetch",url:origin,body:"fixture"},{action:"gmail",path:"messages",method:"GET",body:{fixture:true}},
+   {action:"github",path:"/contents",body:{fixture:true}},{action:"cloudflare",path:"/queues",method:"HEAD",text},
+   {action:"worker",op:"api",path:"/settings",body:{fixture:true}},{action:"api",origin,path:"/",body:{fixture:true}},
+   {action:"secret",op:"use",id,path:"/",body:{fixture:true}}];
+ for(const action of invalid){
    const {action:tool,...args}=action;
    assert.equal(readDecision("json","cloudflare",{raw:JSON.stringify({actions:[{tool,arguments:args}]})}).plan,undefined);
  }

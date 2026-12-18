@@ -33,12 +33,14 @@ export async function verifyTools(phase,execute){
    await check("history",{action:"history",limit:1},Array.isArray);
    await check("observe",{action:"observe"},ok);
    await get("runtime.status","runtime","status",{},r=>Number.isSafeInteger(r?.fallbackMs));
-   await get("journal.list","journal","list",{},r=>Array.isArray(r?.entries));
+   const journal=await get("journal.list","journal","list",{},r=>Array.isArray(r?.entries));
+   if(typeof journal?.entries?.[0]?.id==="string")await get("journal.read","journal","read",{id:journal.entries[0].id},r=>r?.entry?.id===journal.entries[0].id);
    await get("config.list","config","list",{},r=>Array.isArray(value(r)));
    await get("secret.list","secret","list",{},r=>Array.isArray(value(r)));
    await get("infisical.list","infisical","list",{},r=>Array.isArray(value(r)));
    await check("github.read",{action:"github",path:"/branches/main"},r=>status(r)===200);
    await check("github.api",{action:"github",api:true,path:"/repos/misslea931/missLea"},r=>status(r)===200);
+   await check("github.userGrant",{action:"github",api:true,asUser:true,path:"/user"},r=>status(r)===200);
    await get("worker.list","worker","list",{},r=>Array.isArray(value(r)));
    await get("worker.source","worker","source",{},r=>typeof value(r)==="string"&&value(r).length>0);
    await get("worker.active","worker","active",{},r=>Array.isArray(value(r))&&value(r).length>0);
@@ -53,7 +55,18 @@ export async function verifyTools(phase,execute){
    await check("api.read",{action:"api",origin:"https://misslea931.github.io",path:"/missLea/",format:"text"},r=>status(r)===200);
    await get("gmail.grant","gmail","grant",{},r=>value(r)?.owner===true);
    await get("gmail.changes","gmail","changes",{},r=>typeof value(r)?.cursor==="string"&&Array.isArray(value(r)?.items));
-   await get("session.verify","session","verify",{},r=>value(r)==="verified");
+   const session=await get("session.verify","session","verify",{},r=>value(r)==="verified");
+   if(session?.error==="missing"){
+     try{
+       await get("session.open","session","open",{},r=>value(r)==="stored");
+       await get("session.openedVerify","session","verify",{},r=>value(r)==="verified");
+       await get("session.rotate","session","rotate",{},r=>value(r)==="stored");
+       await get("session.rotatedVerify","session","verify",{},r=>value(r)==="verified");
+     }finally{
+       await get("session.revoke","session","revoke",{},r=>value(r)==="closed");
+       await get("session.absent","session","verify",{},r=>r?.error==="missing");
+     }
+   }
    const sent=await check("gmail.sentQuery",{action:"gmail",path:"messages?maxResults=10&q=in%3Asent%20to%3Aowner%40example.com"},r=>status(r)===200);
    checks.placeholderSent={ok:status(sent)===200,count:Array.isArray(value(sent)?.data?.messages)?value(sent).data.messages.length:0};
    const sentId=value(sent)?.data?.messages?.[0]?.id;
@@ -65,7 +78,9 @@ export async function verifyTools(phase,execute){
    }
    for(const service of ["drive","b2"]){
      await get(service+".inspect","storage","inspect",{service},r=>value(r)==="available");
-     await get(service+".grant","storage","grant",{service},ok);
+     const grant=await get(service+".grant","storage","grant",{service},ok);
+     const bucket=value(grant)?.buckets?.[0]?.id;
+     if(service==="b2"&&typeof bucket==="string")await get("b2.api","storage","api",{service,path:"b2_list_file_names",data:{bucketId:bucket,maxFileCount:1}},r=>status(r)===200&&Array.isArray(value(r)?.data?.files));
    }
  }else if(phase==="storage"){
    const drive=(name,args,assertion)=>get(name,"storage","api",{service:"drive",...args},assertion);
@@ -145,7 +160,10 @@ export async function verifyTools(phase,execute){
          draft=found?.id;
        }
      }
-     if(draft)await check("gmail.draftDelete",{action:"gmail",path:"drafts/"+draft,method:"DELETE"},r=>status(r)===204);
+     if(draft){
+       await check("gmail.draftDelete",{action:"gmail",path:"drafts/"+draft,method:"DELETE"},r=>status(r)===204);
+       await check("gmail.draftAbsent",{action:"gmail",path:"drafts/"+draft},r=>status(r)===404);
+     }
    }
  }else if(phase==="credentials"){
    const secret=(name,op,args,assertion)=>get(name,"secret",op,{id,...args},assertion);
@@ -153,12 +171,15 @@ export async function verifyTools(phase,execute){
      await secret("secret.generate","generate",{origin:"https://misslea931.github.io"},r=>value(r)?.status==="stored");
      await secret("secret.describe","describe",{},r=>value(r)?.origin==="https://misslea931.github.io");
      await secret("secret.rotate","rotate",{},r=>value(r)?.status==="stored");
+     await get("secret.candidate","secret","generate",{id:id+"-candidate",origin:"https://misslea931.github.io"},r=>value(r)?.status==="stored");
+     await secret("secret.promote","promote",{candidate:id+"-candidate"},r=>value(r)?.swapped===true);
      await get("config.set","config","set",{id,value:{marker}},ok);
      await get("config.get","config","get",{id},r=>value(r)?.marker===marker);
    }finally{
      await get("config.delete","config","delete",{id},ok);
      await secret("secret.forget","forget",{},ok);
-     await check("credentials.cleanup",{action:"inventory"},r=>Array.isArray(value(r)?.handles)&&Array.isArray(value(r)?.config)&&!value(r).handles.includes(id)&&!value(r).config.includes(id));
+     await get("secret.candidateCleanup","secret","forget",{id:id+"-candidate"},ok);
+     await check("credentials.cleanup",{action:"inventory"},r=>Array.isArray(value(r)?.handles)&&Array.isArray(value(r)?.config)&&!value(r).handles.includes(id)&&!value(r).handles.includes(id+"-candidate")&&!value(r).config.includes(id));
    }
  }else if(phase==="management"){
    const worker=(name,op,args,assertion)=>get(name,"worker",op,{name:id,...args},assertion);
@@ -222,7 +243,11 @@ export async function verifyTools(phase,execute){
      if(value(opened)?.status==="open"){
        await browser("browser.go","go",{url:"https://misslea931.github.io/missLea/"},r=>!!value(r)?.view?.text);
        await browser("browser.read","read",{},ok);
-       await browser("browser.tabs","tabs",{},ok);
+       await browser("browser.tabs","tabs",{},r=>Array.isArray(value(r))&&value(r).length>=1);
+       await browser("browser.newTab","newTab",{url:"https://misslea931.github.io/missLea/"},r=>!!value(r)?.view?.text);
+       await browser("browser.twoTabs","tabs",{},r=>Array.isArray(value(r))&&value(r).length>=2);
+       await browser("browser.click","click",{selector:"#search"},r=>value(r)?.clicked===true);
+       await browser("browser.press","press",{key:"Escape"},r=>value(r)?.pressed===true);
        await browser("browser.fill","fill",{selector:"#search",text:"Cloudflare"},r=>value(r)?.filled===true);
        await browser("browser.status","status",{},ok);
        await browser("browser.save","save",{},ok);
@@ -231,6 +256,7 @@ export async function verifyTools(phase,execute){
    }finally{
      await browser("browser.close","close",{},ok);
      await browser("browser.forgetProfile","forgetProfile",{},ok);
+     await browser("browser.absent","status",{},r=>value(r)?.status==="missing");
    }
  }
  return checks;

@@ -35,6 +35,10 @@ export const text=x=>typeof x==="string"&&x.trim().length>0;
 export const int=Number.isSafeInteger;
 const delay=x=>int(x)&&x>=0&&Number.isFinite(new Date(Date.now()+x).getTime());
 const githubPath=path=>text(path)&&path.startsWith("/")&&!/[\\#\r\n]/.test(path);
+const httpsUrl=value=>text(value)&&URL.canParse(value)&&new URL(value).protocol==="https:"&&
+  !new URL(value).username&&!new URL(value).password;
+const readHasBody=(d,fields=["body","text","base64"])=>
+  ["GET","HEAD"].includes((d.method??"GET").toUpperCase())&&fields.some(key=>key in d);
 
 const str=z.string(),bool=z.boolean(),number=z.number(),integer=z.int(),json=z.unknown();
 const strings=z.array(str),list=z.array(json),record=z.looseObject({});
@@ -143,8 +147,7 @@ function valid(d){
  case "sql":return text(d.sql)&&(!("args" in d)||Array.isArray(d.args));
  case "sleep":return Number.isFinite(d.minutes)&&delay(d.minutes*60000);
  case "telegram":return text(d.method)&&/^[a-z][a-z0-9]*$/i.test(d.method)&&(!("body" in d)||object(d.body));
- case "fetch":return text(d.url)&&URL.canParse(d.url)&&new URL(d.url).protocol==="https:"&&
-   (!("body" in d)||!["GET","HEAD"].includes((d.method??"GET").toUpperCase()));
+ case "fetch":return httpsUrl(d.url)&&!readHasBody(d,["body"]);
  case "patch":return text(d.find)&&typeof d.replacement==="string";
  case "help":return d.op==="request"?text(d.text):d.op==="list"||text(d.id);
  case "runtime":{
@@ -152,26 +155,28 @@ function valid(d){
    return d.op==="status"?!keys.length:keys.length>0&&keys.every(k=>delay(d[k])||d[k]===null);
  }
  case "worker":return d.op==="deploy"?text(d.source):["restore","compatible"].includes(d.op)?text(d.version):
-   d.op==="visibility"?"public" in d:["account","api"].includes(d.op)?text(d.path):true;
+   d.op==="visibility"?"public" in d:["account","api"].includes(d.op)?text(d.path)&&!readHasBody(d):true;
  case "model":return [!!(d.profile||d.origin||d.handle),["cloudflare","gemini","groq"].includes(d.provider)].filter(Boolean).length===1;
  case "config":return (d.op==="list"||text(d.id))&&("value" in d)===(d.op==="set");
  case "backup":return (d.op==="list"||text(d.id))&&(d.op!=="import"||text(d.archive))&&
    (!("keys" in d)||Array.isArray(d.keys)&&d.keys.every(text));
  case "secret":return (d.op==="list"||text(d.id))&&(d.op!=="generate"||text(d.origin))&&
    (d.op!=="promote"||text(d.candidate))&&(d.op!=="acquire"||text(d.field))&&
-   (!["acquire","use","revoke"].includes(d.op)||text(d.path));
+   (!["acquire","use","revoke"].includes(d.op)||text(d.path)&&!readHasBody(d,["body"]));
  case "infisical":return d.op==="list"||text(d.name)&&(!["create","update","restore"].includes(d.op)||text(d.id));
- case "browser":return (d.op==="list"||text(d.id))&&(!["go","newTab"].includes(d.op)||text(d.url))&&
+ case "browser":return (d.op==="list"||text(d.id))&&(!["go","newTab"].includes(d.op)||httpsUrl(d.url))&&
+   (!("url" in d)||httpsUrl(d.url))&&
    (!["click","fill"].includes(d.op)||text(d.selector))&&(d.op!=="press"||text(d.key))&&
    (d.op!=="fill"||text(d.handle)!==(typeof d.text==="string"));
  case "storage":return ["drive","b2"].includes(d.service)&&(d.op!=="save"||"data" in d)&&
    (d.op!=="api"||text(d.path))&&(d.op!=="delete"||text(d.fileId))&&
    (d.service==="b2"||!["read","delete","list"].includes(d.op));
- case "api":return !!(d.profile||d.origin||d.handle)&&["body","text","base64"].filter(k=>k in d).length<=1;
- case "github":return githubPath(d.path);
- case "cloudflare":return text(d.path);
+ case "api":return !!(d.profile||d.origin||d.handle)&&["body","text","base64"].filter(k=>k in d).length<=1&&
+   (d.profile&&!("method" in d)||!readHasBody(d));
+ case "github":return githubPath(d.path)&&!readHasBody(d);
+ case "cloudflare":return text(d.path)&&!readHasBody(d);
  case "gmail":
-   if(!d.op)return !("body" in d)||!["GET","HEAD"].includes((d.method??"GET").toUpperCase());
+   if(!d.op)return !readHasBody(d,["body"]);
    if("path" in d||"method" in d||"body" in d)return false;
    if(["import","insert"].includes(d.op))return text(d.mimeFile);
    if(["send","draft"].includes(d.op))return text(d.mimeFile)?
