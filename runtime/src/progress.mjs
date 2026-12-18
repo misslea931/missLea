@@ -4,10 +4,13 @@ const successTtl=30_000;
 const notFoundTtl=15_000;
 const cacheBytes=24_000;
 const observationBytes=64_000;
-const counters=["observations","repeatedReads","reusedReads","unavailableReads"];
+const evidenceLimit=512;
+const effectLimit=128;
+const counters=["observations","repeatedReads","reusedReads","unavailableReads","repeatedEffects","communicationContinuations","selfObservations"];
 const hexDigest=/^[0-9a-f]{64}$/;
 const operationName=/^[a-z][a-z0-9_]{0,31}$/i;
-const readKinds=["reused","changed","unchanged","known_failure","unavailable"];
+const readKinds=["reused","changed","unchanged","known_failure","unavailable","self_observation"];
+const effectKinds=["effect","repeated_effect","communication_continuation"];
 const responseStatus=result=>result?.value?.status??result?.status;
 const methodOf=action=>String(action.method??"GET").toUpperCase();
 const hasBody=action=>["body","text","base64","data"].some(key=>Object.hasOwn(action,key));
@@ -32,6 +35,9 @@ export function isObservation(action){
    action.op==="policy"&&!["scope","dreaming"].some(key=>Object.hasOwn(action,key));
  case "journal":case "work":return ["list","read"].includes(action.op);
  case "event":return ["list","read"].includes(action.op);
+ case "secret":case "infisical":return ["list","describe"].includes(action.op);
+ case "storage":return ["list","read","inspect","grant"].includes(action.op)||action.op==="api"&&methodOf(action)==="GET"&&!action.upload&&!hasBody(action);
+ case "gmail":return ["grant","parts","fileRead","changes"].includes(action.op)||!action.op&&methodOf(action)==="GET"&&!hasBody(action);
  case "runtime":return action.op==="status";
  case "config":return ["list","get"].includes(action.op);
  case "fetch":return ["GET","HEAD"].includes(methodOf(action))&&!hasBody(action);
@@ -72,6 +78,33 @@ function observationValue(action,result){
  return result;
 }
 
+// Experience contains the activity of reading Experience itself. Within the
+// current wake its execution bookkeeping is still available to the agent, but
+// its arrival cannot establish independent evidence of work advancing.
+function evidenceRows(action,result,wake,ownDialogue){
+ if(action.action==="experience"&&Array.isArray(result?.items)){
+   return result.items.filter(row=>!Number.isSafeInteger(wake)||row.wake!==wake||["input_accepted","external_action"].includes(row.kind))
+     .map(row=>Number.isSafeInteger(row.sequence)?row.sequence:row.id).filter(id=>id!=null).map(id=>"experience:"+id);
+ }
+ if(action.action==="history"&&Array.isArray(result)&&result.every(row=>Number.isSafeInteger(row?.seq))){
+   return result.filter(row=>!ownDialogue.has(row.seq)).map(row=>"dialog:"+row.seq);
+ }
+ return null;
+}
+
+function communication(action,target,scope,defaultTarget,defaultPeer){
+ const identifier=value=>String(value??scope).replace(/^telegram:(\d+)$/,"$1");
+ if(["reply","send"].includes(action.action)){
+   const peer=action.chat_id??defaultPeer??"owner";
+   const event=target?.id??action.event_id??defaultTarget??scope;
+   return {peer:String(peer),event:identifier(event),text:action.text};
+ }
+ if(action.action==="telegram"&&/^send/i.test(action.method)&&action.body?.chat_id!=null){
+   return {peer:String(action.body.chat_id),event:identifier(defaultTarget),text:action.body.text??action.body.caption??canonical(action.body)};
+ }
+ return null;
+}
+
 async function digest(text){
  const data=new Uint8Array(await crypto.subtle.digest("SHA-256",encoder.encode(text)));
  return Array.from(data,byte=>byte.toString(16).padStart(2,"0")).join("");
@@ -81,32 +114,48 @@ function counter(value){
  return Number.isSafeInteger(value)&&value>=0?Math.min(value,1_000_000_000):0;
 }
 
-function add(map,key,value){
+function add(map,key,value,limit=historyLimit){
  map.delete(key);
  map.set(key,value);
- if(map.size>historyLimit)map.delete(map.keys().next().value);
+ if(map.size>limit)map.delete(map.keys().next().value);
 }
 
 function readSummary({action,operation,kind,status}={}){
- if(typeof action!=="string"||!operationName.test(action)||!readKinds.includes(kind))return null;
+ if(typeof action!=="string"||!operationName.test(action)||![...readKinds,...effectKinds].includes(kind))return null;
  return {action,operation:typeof operation==="string"&&operationName.test(operation)?operation:undefined,kind,
    ...(Number.isInteger(status)&&status>=100&&status<=599?{status}:{})};
 }
 
 export function createProgress(saved={},options={}){
  const now=options.now??Date.now;
- const cache=new Map(), outcomes=new Map();
+ const cache=new Map(), outcomes=new Map(),evidence=new Map(),effects=new Map(),communications=new Map(),ownDialogue=new Map();
+ const scope=String(options.scope??saved?.scope??"background");
+ const sameScope=saved?.scope===scope;
+ let generation=sameScope?counter(saved?.generation):0;
+ for(const name of sameScope&&Array.isArray(saved?.evidence)?saved.evidence.slice(-evidenceLimit):[])
+   if(typeof name==="string"&&hexDigest.test(name))add(evidence,name,true,evidenceLimit);
+ if(sameScope){
+   for(const name of Array.isArray(saved?.effects)?saved.effects.slice(-effectLimit):[])
+     if(typeof name==="string"&&hexDigest.test(name))add(effects,name,true,effectLimit);
+   for(const [key,value] of (Array.isArray(saved?.communications)?saved.communications:[]).filter(pair=>Array.isArray(pair)&&pair.length===2).slice(-effectLimit))
+     if(typeof key==="string"&&hexDigest.test(key)&&Number.isSafeInteger(value)&&value>=0)add(communications,key,value,effectLimit);
+ }
+ for(const seq of sameScope&&Array.isArray(saved?.ownDialogue)?saved.ownDialogue.slice(-evidenceLimit):[])
+   if(Number.isSafeInteger(seq)&&seq>=0)add(ownDialogue,seq,true,evidenceLimit);
  const recent=Array.isArray(saved?.recentReads)?saved.recentReads.slice(-4)
    .map(item=>item&&readSummary(item)).filter(Boolean):[];
+ const recentEffects=Array.isArray(saved?.recentEffects)?saved.recentEffects.slice(-4)
+   .map(item=>item&&readSummary(item)).filter(Boolean):[];
  let advanced=false;
- let withoutProgress=counter(saved?.withoutProgress);
+ let withoutProgress=sameScope?counter(saved?.withoutProgress):0;
  const counts=Object.fromEntries(counters.map(key=>[key,counter(saved?.[key])]));
- for(const pair of Array.isArray(saved?.outcomes)?saved.outcomes.slice(-historyLimit):[]){
+ for(const pair of (sameScope||saved?.scope===undefined)&&Array.isArray(saved?.outcomes)?saved.outcomes.slice(-historyLimit):[]){
    if(Array.isArray(pair)&&pair.every(part=>typeof part==="string"&&hexDigest.test(part))&&pair.length===2){
      add(outcomes,pair[0],pair[1]);
    }
  }
- const view=()=>({withoutProgress,...counts,recentReads:recent.slice()});
+ const view=()=>({withoutProgress,...counts,recentReads:recent.slice(),recentEffects:recentEffects.slice()});
+ const advance=()=>{advanced=true;generation++;};
 
  function lookup(action){
    if(action?.fresh===true)return null;
@@ -117,11 +166,37 @@ export function createProgress(saved={},options={}){
    return {result:cached.result,ageMs};
  }
 
- async function record(action,result,{ok,reused=false}={}){
+ async function record(action,result,{ok,reused=false,target}={}){
    const stableRead=isObservation(action);
    if(!stableRead){
-     if(ok)advanced=true;
-     return {kind:ok?"effect":"none",stableRead};
+     if(!ok)return {kind:"none",stableRead};
+     for(const row of result?.receipts??[])
+       if(Number.isSafeInteger(row.dialogSeq))add(ownDialogue,row.dialogSeq,true,evidenceLimit);
+     const delivery=communication(action,target,scope,options.defaultTarget,options.defaultPeer);
+     const {fresh,...command}=action;
+     const fingerprint=await digest(canonical(delivery??command));
+     const repeated=effects.has(fingerprint);
+     add(effects,fingerprint,true,effectLimit);
+     let kind;
+     if(delivery){
+       const key=await digest(canonical({peer:delivery.peer,event:delivery.event}));
+       if(communications.get(key)===generation){
+         kind=repeated?"repeated_effect":"communication_continuation";
+       }else{
+         kind="effect";
+         // One delivered communication can advance the work at this point in
+         // its evidence history. The delivery itself does not create another
+         // independent evidence revision. Further messages are unrestricted.
+         advanced=true;
+         add(communications,key,generation,effectLimit);
+       }
+     }else if(repeated)kind="repeated_effect";
+     else{kind="effect";advance();}
+     if(kind==="repeated_effect")counts.repeatedEffects++;
+     if(kind==="communication_continuation")counts.communicationContinuations++;
+     recentEffects.push(readSummary({action:action.action,operation:action.op,kind,status:responseStatus(result)}));
+     if(recentEffects.length>4)recentEffects.shift();
+     return {kind,stableRead};
    }
    counts.observations++;
    const reusableKey=readKey(action);
@@ -138,12 +213,22 @@ export function createProgress(saved={},options={}){
      // Keep the entire fingerprint for bounded results. Large results are never
      // reused from the cache or declared unchanged from a partial comparison.
      const signature=value&&value.length<=observationBytes&&await digest(value);
-     const unchanged=!!signature&&outcomes.get(key)===signature;
+     const rows=evidenceRows(action,result,options.wake,ownDialogue);
+     let novel=false;
+     if(ok&&rows!==null){
+       for(const row of rows){
+         const id=await digest(row);
+         if(!evidence.has(id))novel=true;
+         add(evidence,id,true,evidenceLimit);
+       }
+     }
+     const unchanged=rows!==null?!novel:!!signature&&outcomes.get(key)===signature;
      if(signature)add(outcomes,key,signature);
      else outcomes.delete(key);
      if(unchanged)counts.repeatedReads++;
-     if(ok&&!unchanged)advanced=true;
-     kind=unchanged?"unchanged":knownFailure?"known_failure":"changed";
+     if(ok&&!unchanged)advance();
+     kind=ok&&rows?.length===0?"self_observation":unchanged?"unchanged":knownFailure?"known_failure":"changed";
+     if(kind==="self_observation")counts.selfObservations++;
      if(reusableKey){
        cache.delete(reusableKey);
        const full=canonical(result);
@@ -169,7 +254,8 @@ export function createProgress(saved={},options={}){
      advanced=false;
      return view();
    },
-   snapshot:()=>({...view(),outcomes:[...outcomes]}),
+   snapshot:()=>({...view(),scope,generation,outcomes:[...outcomes],evidence:[...evidence.keys()],effects:[...effects.keys()],
+     communications:[...communications],ownDialogue:[...ownDialogue.keys()]}),
    view
  };
 }

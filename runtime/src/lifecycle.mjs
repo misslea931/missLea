@@ -139,7 +139,26 @@ export function recoverSegment(sql,sequence,now){
    updated_at=? WHERE wake=? AND state='dispatching'`,now,sequence);
 }
 
+// Earlier releases used the final wake outcome as the status of unfinished
+// inputs. A confirmed reply or an accepted decision for the input gives us
+// evidence of prior work, not evidence that the owner's intent was fulfilled.
+// Earlier final-wake classifications without matching evidence are ambiguous.
+// Preserve these records as reviewable work without inventing fulfillment;
+// fresh and explicitly deferred/resumed inputs retain their eligibility.
+export function classifyPriorInputs(sql){
+ return sql.exec(`UPDATE execution_inputs AS i
+   SET outcome='held_review_'||outcome||CASE WHEN
+     EXISTS(SELECT 1 FROM dialog JOIN wake_replies USING(update_id)
+       WHERE dialog.seq=i.dialog_seq AND wake_replies.status IN ('confirmed','uncertain'))
+     OR EXISTS(SELECT 1 FROM execution_decision_contexts c WHERE c.scope=i.id)
+   THEN '' ELSE '_unverified' END
+   WHERE i.source='telegram' AND i.settled_at IS NULL AND i.lease IS NULL AND i.attempts>0
+   AND i.outcome IN ('acted','no_action','partial_failure','execution_error')
+   AND EXISTS(SELECT 1 FROM dialog WHERE dialog.seq=i.dialog_seq AND role='owner')`).rowsWritten;
+}
+
 export function claimInputs(sql,sequence,now,legacy=[],resuming=false,finished=[]){
+ classifyPriorInputs(sql);
  for(const row of sqlRows(sql,"SELECT seq,update_id,at FROM dialog WHERE waiting=1 ORDER BY seq LIMIT ?",page)){
    accept(sql,"telegram",row.update_id,row.seq,null,row.at);
    sql.exec("UPDATE dialog SET waiting=0 WHERE seq=?",row.seq);
@@ -188,8 +207,10 @@ export function lifecycleCounts(sql,now=Date.now()){
  const count=first(sql,`SELECT count(*) pending,
    coalesce(sum(lease IS NOT NULL),0) leased,
    coalesce(sum(next_at>?),0) deferred,
-   coalesce(sum(recovered IS NOT NULL),0) recovered
-   FROM execution_inputs WHERE settled_at IS NULL`,now);
+   coalesce(sum(recovered IS NOT NULL),0) recovered,
+   coalesce(sum(coalesce(outcome,'') LIKE 'held%'),0) held,
+   coalesce(sum(lease IS NULL AND next_at<=? AND coalesce(outcome,'') NOT LIKE 'held%'),0) ready
+   FROM execution_inputs WHERE settled_at IS NULL`,now,now);
  const uncertain=first(sql,"SELECT count(*) n FROM execution_actions WHERE state='uncertain' AND closed_at IS NULL").n;
  return {...count,uncertain};
 }
@@ -233,8 +254,9 @@ export function settleInput(sql,sequence,id,op,afterMs,now,related=false){
 export function readInput(sql,sequence,id,offset=0,now=Date.now(),related=false){
  if(!validInputId(id))return {error:"event_arguments"};
  if(!validOffset(offset))return {error:"event_offset"};
- const row=first(sql,`SELECT * FROM execution_inputs
-   WHERE id=? AND settled_at IS NULL AND (? OR lease=? AND visible>0 AND next_at<=?)`,id,Number(related),sequence,now);
+ const row=first(sql,`SELECT * FROM execution_inputs WHERE id=? AND
+   ((settled_at IS NULL AND (? OR lease=? AND visible>0 AND next_at<=?))
+   OR (? AND source='telegram' AND dialog_seq IS NOT NULL))`,id,Number(related),sequence,now,Number(related));
  if(!row)return {error:"event_not_current"};
  const event=hydrate(sql,row);
  if(!event)return {error:"event_missing"};
@@ -257,8 +279,9 @@ export function finishInputScope(sql,sequence,code,result,now,scopeIds=null){
        WHERE update_id=? AND sequence=? AND status='open'`,Number(id.slice(9)),sequence);
    }
  }
- if(result?.holdReason||result?.holdOpen===true&&quiet){
-   const status=result.holdReason==="protocol"?"held_protocol":result.holdReason==="no_progress"?"held_no_progress":"held";
+ if(result?.holdReason||result?.holdOpen===true){
+   const status=result.holdReason==="protocol"?"held_protocol":result.holdReason==="no_progress"?"held_no_progress":
+     code==="partial_failure"||code==="execution_error"?"held_"+code:"held";
    // A terminal empty or successful plan releases the execution lease; it
    // cannot assert that an open Telegram request has been fulfilled.
    sql.exec(`UPDATE execution_inputs SET lease=NULL,visible=0,outcome=? WHERE lease=? AND settled_at IS NULL AND visible>=0
@@ -267,21 +290,40 @@ export function finishInputScope(sql,sequence,code,result,now,scopeIds=null){
      AND (? IS NULL OR id IN (SELECT value FROM json_each(?)))`,
      status,sequence,Number(!!result.holdReason),scopeIds?1:null,JSON.stringify(scopeIds));
  }
- sql.exec(`UPDATE execution_inputs SET lease=NULL,visible=0,outcome=CASE WHEN visible=-1 THEN 'deferred' ELSE ? END
+ const outcome=Number.isFinite(result?.afterMs)?"scheduled":result?.listen?"listening":result?.pause?"agent_pause":code;
+ const terminalWork=quiet||code==="partial_failure"||code==="execution_error";
+ sql.exec(`UPDATE execution_inputs SET lease=NULL,visible=0,
+   outcome=CASE WHEN visible=-1 THEN 'deferred' WHEN visible=0 AND ? THEN outcome ELSE ? END
    WHERE lease=? AND settled_at IS NULL AND (? IS NULL OR id IN (SELECT value FROM json_each(?)))`,
-   code,sequence,scopeIds?1:null,JSON.stringify(scopeIds));
+   Number(terminalWork),outcome,sequence,scopeIds?1:null,JSON.stringify(scopeIds));
 }
 
-export function supersedeScope(sql,sequence,scope,now){
- const row=first(sql,"SELECT plan_iteration FROM execution_scopes WHERE wake=? AND scope=?",sequence,scope);
+export function supersedeScope(sql,sequence,scope,now,active=false){
+ const row=active?first(sql,"SELECT plan_iteration FROM execution_continuations WHERE wake=?",sequence):
+   first(sql,"SELECT plan_iteration FROM execution_scopes WHERE wake=? AND scope=?",sequence,scope);
  if(Number.isSafeInteger(row?.plan_iteration))sql.exec(`UPDATE execution_actions SET state='superseded',updated_at=?
    WHERE wake=? AND iteration=? AND state IN ('planned','staged')`,now,sequence,row.plan_iteration);
- sql.exec("UPDATE execution_scopes SET checkpoint=NULL,plan_iteration=NULL,controls=NULL,updated_at=? WHERE wake=? AND scope=?",
+ if(active)sql.exec("UPDATE execution_continuations SET checkpoint=NULL,plan_iteration=NULL,controls=NULL,updated_at=? WHERE wake=?",
+   now,sequence);
+ else sql.exec("UPDATE execution_scopes SET checkpoint=NULL,plan_iteration=NULL,controls=NULL,updated_at=? WHERE wake=? AND scope=?",
    now,sequence,scope);
 }
 
-export function finishLifecycle(sql,sequence,code,result,now){
- finishInputScope(sql,sequence,code,result,now);
+export function finishLifecycle(sql,sequence,code,result,now,scopeIds=null,parked=[]){
+ finishInputScope(sql,sequence,code,result,now,scopeIds);
+ // A deliberate wake control may terminate while other inputs are parked or
+ // simply awaiting their first decision. Their outcome belongs to their own
+ // scope, not the last scope that happened to finish the logical wake.
+ // Preserve independently observed provider deferrals if a global clock
+ // decision ends this wake. Unrelated inputs are eligible on their own time;
+ // their disposition was never decided by the final scope.
+ for(const {id,nextAt} of parked){
+   if(validInputId(id)&&Number.isSafeInteger(nextAt)&&nextAt>now)
+     sql.exec("UPDATE execution_inputs SET next_at=max(next_at,?) WHERE id=? AND lease=? AND settled_at IS NULL",nextAt,id,sequence);
+ }
+ if(scopeIds)sql.exec(`UPDATE execution_inputs SET lease=NULL,visible=0,
+   outcome=CASE WHEN visible=-1 THEN 'deferred' ELSE outcome END
+   WHERE lease=? AND settled_at IS NULL`,sequence);
  sql.exec("UPDATE execution_actions SET state='uncertain',updated_at=? WHERE wake=? AND state='dispatching'",now,sequence);
  const staged=sqlRows(sql,"SELECT id,action,intent FROM execution_actions WHERE wake=? AND state='staged' ORDER BY ordinal DESC",sequence);
  const applied=staged.find(row=>result?.pause?row.action==="pause":result?.listen?row.action==="listen":

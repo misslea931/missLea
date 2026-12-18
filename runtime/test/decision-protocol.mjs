@@ -171,11 +171,12 @@ test("capability probe validates actionable order and retries an unsupported sch
      if(calls.length===1)return {status:422};
      return mode==="native"?reply(route,mixed):{raw:JSON.stringify(mixed)};
    });
-   assert.deepEqual(calls,[["native",true],["native",false],["structured",true]]);
+   const startsCompact=route==="cloudflare";
+   assert.deepEqual(calls,[["native",!startsCompact],["native",startsCompact],["structured",!startsCompact]]);
    assert.equal(checked.native,true);
-   assert.equal(checked.nativeProfile,"compact");
+   assert.equal(checked.nativeProfile,startsCompact?"typed":"compact");
    assert.equal(checked.structured,true);
-   assert.equal(checked.structuredProfile,"typed");
+   assert.equal(checked.structuredProfile,startsCompact?"compact":"typed");
  }
 });
 

@@ -90,20 +90,21 @@ export function flushExperience(host){
  return host.experienceDelivery=pending;
 }
 
-export async function readExperience(host,{before,id,wake,kind,limit}={}){
+export async function readExperience(host,{before,id,wake,kind,limit,material}={}){
  const max=Math.min(30,Math.max(1,number(limit)??12));
  const clauses=["expires_at>?"],args=[Date.now()];
  if(number(before)){clauses.push("sequence<?");args.push(before);}
  if(opaque(id)){clauses.push("id=?");args.push(id);}
  if(number(wake)){clauses.push("wake=?");args.push(wake);}
  if(typeof kind==="string"&&Object.hasOwn(priority,kind)){clauses.push("kind=?");args.push(kind);}
+ if(typeof material==="boolean"){clauses.push("material=?");args.push(Number(material));}
  const {results}=await host.env.MEMORY_DB.prepare(`SELECT * FROM experience_stream WHERE ${clauses.join(" AND ")}
    ORDER BY sequence DESC LIMIT ?`).bind(...args,max+1).all();
  const items=results.slice(0,max).map(r=>{
    const fine=r.detail_until>Date.now();
    const source=fine&&r.source_ref?host.experienceDialog(r.source_ref):null;
    return {id:r.id,version:1,sequence:r.sequence,kind:r.kind,wake:r.wake,iteration:r.iteration,causalId:r.causal_id,
-     origin:r.origin,at:r.at,retainedUntil:r.expires_at,detail:JSON.parse(fine&&r.detail||r.compact),...(source?{source}:{})};
+     origin:r.origin,at:r.at,material:r.material===1,retainedUntil:r.expires_at,detail:JSON.parse(fine&&r.detail||r.compact),...(source?{source}:{})};
  });
  return {items,before:results.length>max?items.at(-1).sequence:null};
 }

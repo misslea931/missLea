@@ -29,6 +29,12 @@ export class PrivacyFixture extends Fixture{
        }
        if(id==="telegram:204")return JSON.stringify({actions:[{tool:"event",arguments:{op:"list"}},
          {tool:"event",arguments:{op:"resume",id:"telegram:203"}}]});
+       if(id==="telegram:205"){
+         const attempted=requests.some(request=>[...request.context.situation.newEvents,...request.context.situation.pendingEvents]
+           .some(event=>event.inputId===id));
+         return JSON.stringify({actions:[{tool:"event",arguments:{op:"cancel",id:"telegram:304",
+           relatedIds:[attempted?"telegram:305":"telegram:306"]}}],again:!attempted});
+       }
      }
      if(replay&&events[0]?.inputId?.startsWith("telegram:")){
        const eventId=events[0].inputId;
@@ -82,6 +88,36 @@ export class ContinuityFixture extends PrivacyFixture{
  openWork(reply,workingNote){return this.ctx.storage.put("fixture-open-work",{reply,workingNote});}
 }
 export class ReliabilityFixture extends PrivacyFixture{
- constructor(ctx,env){super(ctx,env,true,true);}
+ constructor(ctx,env){super(ctx,{DEMO_SOURCE_SHA:"f".repeat(40),...env},true,true);}
+ async seedIntentAudit(){
+   return this.mutate((s,now)=>{
+     const fixture=[
+       [301,"Send the letter.",42,"owner","partial_failure",false,"confirmed"],
+       [302,"Send another test letter.",42,"owner","cancelled",true,"confirmed"],
+       [303,"Cancel the letter and create a document.",42,"owner","held",false,"open"],
+       [304,"A related old task.",42,"owner","held",false,"confirmed"],
+       [305,"Another related task.",42,"owner","held",false,"open"],
+       [306,"An independent chat task.",43,"telegram","held",false,"open"]
+     ];
+     for(const [id,text,peer,role,outcome,settled,reply] of fixture){
+       const at=now-120000+id;
+       this.sql.exec("INSERT INTO dialog(seq,update_id,role,text,at,waiting) VALUES(?,?,?,?,?,0)",id,id,role,text,at);
+       this.sql.exec("INSERT INTO updates VALUES(?,?)",id,JSON.stringify({update_id:id,message:{text,chat:{id:peer}}}));
+       this.sql.exec("INSERT INTO wake_replies VALUES(?,?,?,?)",id,92,peer,reply);
+       this.sql.exec(`INSERT INTO execution_inputs(id,source,event_id,dialog_seq,received_at,attempts,settled_at,outcome)
+         VALUES(?,'telegram',?,?,?,?,?,?)`,"telegram:"+id,String(id),id,at,2,settled?at+10:null,outcome);
+     }
+     this.sql.exec("INSERT INTO execution_decisions VALUES(92,77,'groq',2,?)",now-1000);
+     this.sql.exec("INSERT INTO execution_decision_contexts VALUES(92,77,'peer:telegram:42','telegram:301',0)");
+     this.sql.exec(`INSERT INTO execution_actions(id,wake,iteration,position,action,state,receipt,updated_at)
+       VALUES('92:77:1',92,77,1,'gmail','confirmed',?,?)`,JSON.stringify({state:"confirmed",result:{status:200}}),now-1000);
+     s.sequence=93;s.wakes=93;
+     return true;
+   });
+ }
+ intentAuditState(){
+   return {inputs:this.sql.exec("SELECT id,outcome,settled_at FROM execution_inputs ORDER BY ordinal").toArray(),
+     effect:this.sql.exec("SELECT id,state,receipt FROM execution_actions WHERE id='92:77:1'").toArray()[0]};
+ }
 }
 export default worker;

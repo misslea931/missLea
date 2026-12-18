@@ -44,6 +44,10 @@ test("matrix has every documented fixed level including conditional preview; no 
    assert.equal(new Set(prepared.map(t=>t.initialContextSha256)).size,1);
    for(const t of prepared)assert.ok(Object.values(t.context.omitted).every(n=>n===0),`${s.id}/${arm} omits initial context`);
  }
+ for(const s of cases){
+   const prepared=Object.keys(arms).map(arm=>prepareTrial(s.id,high,arm));
+   assert.equal(new Set(prepared.map(t=>t.initialContextSha256)).size,1,`${s.id} changes evidence between formats`);
+ }
 });
 
 test("fresh state and actual/reserved counters are explicit in the offline simulator",async()=>{

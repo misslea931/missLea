@@ -78,6 +78,7 @@ export function decisionModes(route,candidate,verified,preferredMode){
 
 const guidance={
  use_input_id:"Use the complete inputId from the situation, for example telegram:123. For a Telegram reply, set event_id to its inputId or numeric id.",
+ use_memory_id:"Use the stored memory record id from memory.recollections, memoryMatches, or a memory search result. To read an execution receipt actionId, use work read instead.",
  github_rest_path:"Use a GitHub REST path, for example /contents/README.md. For repository metadata use api:true and /repos/misslea931/missLea.",
  invalid_working_note:'Use nonblank text up to 600 characters for workingNote. Use "" to clear it.',
  fresh_requires_read:"Supply fresh only for supported repeated reads.",
@@ -87,6 +88,7 @@ const guidance={
  gmail_arguments:"Use op with its named arguments, or a REST path with method/body.",
  attachment_or_part:"Supply a Gmail attachment ID or part ID.",
  drive_api_operation:"For Google Drive listing, reading or deletion use storage service drive, op api and a relative Drive v3 path.",
+ drive_multipart_arguments:"A Drive multipart upload uses upload:true, path files?uploadType=multipart (or files/ID?uploadType=multipart), body metadata object and exactly one text or base64 content, with POST/PATCH as appropriate. Other Drive calls use one payload source.",
  handle_or_text:"Provide one text value or one opaque broker handle.",
  profile_origin_or_handle:"Supply a configured profile, HTTPS origin or opaque broker handle."
 };
@@ -96,7 +98,11 @@ export function wireInstruction(mode,failure){
  const detail=issue?" "+issue.path+" ("+issue.code+"). "+(guidance[issue.code]??"Check the declared type and operation."):"";
  const contract=tool&&Object.hasOwn(fields,tool)?"\nTool contract to use for correction: "+toolContractLine(tool):"";
  const repair=reason?" The preceding decision attempt was rejected before execution ("+reason+")."+detail+contract+" Submit a complete replacement decision.":"";
- return "\n"+output+' Use {"actions":[{"tool":"history","arguments":{"limit":5}}],"again":true} for an ordered decision. For silence submit {"actions":[]}. Optional workingNote records your current intent or progress. Use "" to clear it. Keys under arguments are the named tool arguments.'+repair;
+ return "\n"+output+' Use {"actions":[{"tool":"history","arguments":{"limit":5}}],"again":true} for an ordered decision. For silence submit {"actions":[]}. Optional workingNote records your current intent or progress. Use "" to clear it. Keys under arguments are the named tool arguments. A work actionId locates an execution receipt (work read), while memory read uses the stored record id, including those in memoryMatches.'+repair;
+}
+
+export function decisionProfile(route,mode,verified){
+ return verified?.[mode+"Profile"]??(route==="cloudflare"||route==="groq"?"compact":"typed");
 }
 
 export function decisionRequest(route,mode,system,context,model,profile="typed"){
@@ -142,14 +148,14 @@ function structuredArguments(result){
  return readJson(result?.raw??result?.data?.choices?.[0]?.message?.content??result?.data?.response);
 }
 
-export function readDecision(mode,route,result,eventReadIds){
+export function readDecision(mode,route,result,eventReadIds,references){
  const {parsed,reason}=mode==="native"?nativeArguments(route,result):structuredArguments(result);
  if(reason)return {reason};
  const shaped=envelope.safeParse(parsed);
  if(!shaped.success){
    // Keep the already defined flat actions and single-text aliases on the JSON
    // compatibility path. The schema modes require the declared envelope.
-   if(mode==="json")return decode(parsed,{eventReadIds});
+   if(mode==="json")return decode(parsed,{eventReadIds,references});
    const problem=shaped.error.issues[0];
    const path=problem.path.reduce((prefix,part)=>typeof part==="number"?`${prefix}[${part}]`:prefix?prefix+"."+part:String(part),"");
    const code=path==="workingNote"?"invalid_working_note":problem.code==="unrecognized_keys"?"unknown_field":
@@ -166,7 +172,7 @@ export function readDecision(mode,route,result,eventReadIds){
      ...actionDiagnostic({...args,action:tool})};
  }
  const {actions,...controls}=shaped.data;
- const checked=decode({...controls,actions:actions.map(({tool,arguments:args})=>({...args,action:tool}))},{wire:true,eventReadIds});
+ const checked=decode({...controls,actions:actions.map(({tool,arguments:args})=>({...args,action:tool}))},{wire:true,eventReadIds,references});
  return checked.plan?{...checked,dispatch:mode}:checked;
 }
 
@@ -190,9 +196,9 @@ export async function decisionProbe(route,invoke){
      try{return await invoke(route,body);}
      catch{return {status:503};}
    };
-   let profile=route==="groq"?"compact":"typed",result=await run(profile);
+   let profile=decisionProfile(route,mode),result=await run(profile);
    if(mode!=="json"&&route!=="groq"&&[400,415,422].includes(result?.status)){
-     profile="compact";
+     profile=profile==="compact"?"typed":"compact";
      result=await run(profile);
    }
    const {plan,reason,issue}=readDecision(mode,route,result);

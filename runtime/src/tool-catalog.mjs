@@ -5,8 +5,8 @@ import {isContinuityRead} from "./progress.mjs";
 
 // Decision boundary. Validate the entire batch before performing any effects.
 export const fields={
- none:"",pause:"",listen:"",sleep:"minutes",history:"before limit",observe:"",inventory:"",event:"op id afterMs offset before limit",work:"op id before offset",journal:"op id before title text revision fresh",
- reply:"text chat_id event_id",send:"text chat_id",...memoryFields,memory:memoryFields.memory+" fresh",sql:"sql args",experience:"id before limit wake kind",
+ none:"",pause:"",listen:"",sleep:"minutes",history:"before limit",observe:"",inventory:"",event:"op id relatedIds afterMs offset before limit",work:"op id before offset",journal:"op id before title text revision fresh",
+ reply:"text chat_id event_id",send:"text chat_id",...memoryFields,memory:memoryFields.memory+" fresh",sql:"sql args",experience:"id before limit wake kind material",
  telegram:"method body files",fetch:"url method body headers",patch:"find replacement",
  runtime:"op fallbackMs retryMs mailMs",help:"op id text url session",
  github:"path api method body accept format select asUser renew upload contentType text base64 fresh",worker:"op name path method body format select text base64 source version public modules bindings flags date migrations query contentType upload",
@@ -45,11 +45,11 @@ const allowed=(...values)=>z.enum(values);
 const sourceIdPattern=/^(telegram:[0-9]+|external:[^\s]{1,200})$/;
 const workIdPattern=/^[0-9]+:[0-9]+:[0-9]+$/;
 const globals=Object.fromEntries([
- [bool,"api asUser renew replace form totp public upload fresh dreaming"],
+ [bool,"api asUser renew replace form totp public upload fresh dreaming material"],
  [integer,"afterMs offset revision before limit wake keepAlive tab index since afterTombstone afterEventTombstone"],
  [number,"minutes strength confidence significance accessibility stability weight halfDays halfEvents"],
  [optionalTime,"fallbackMs retryMs mailMs observedAt validFrom validUntil"],
- [strings,"keys sourceIds"],[list,"args files modules bindings flags"],[record,"headers"]
+ [strings,"keys sourceIds relatedIds"],[list,"args files modules bindings flags"],[record,"headers"]
 ].flatMap(([schema,names])=>names.split(" ").map(name=>[name,schema])));
 const anyTypes=new Set("body data value input capture fields migrations select query message attachment part base64 cursor account".split(" "));
 const types={
@@ -109,20 +109,28 @@ function typeIssue(error,path,args){
  return issue(key?at(path,key):path,key&&!Object.hasOwn(args,key)?"required":problem.code==="invalid_value"?"invalid_value":"invalid_type");
 }
 
+function driveMultipart(d){
+ return d.action==="storage"&&d.service==="drive"&&d.op==="api"&&d.upload===true&&typeof d.path==="string"&&
+   new URLSearchParams(d.path.split("?")[1]).get("uploadType")==="multipart"&&object(d.body)&&
+   (typeof d.text==="string"&&!("base64" in d)||typeof d.base64==="string"&&!("text" in d))&&!("data" in d);
+}
+
 function valid(d){
  const a=d.action;
  if(Object.hasOwn(operations,a)&&!(a==="gmail"&&d.op===undefined&&text(d.path))&&
     !operations[a].split(" ").includes(d.op))return false;
  for(const k of ["method","path","id","name","url","handle","profile","origin"])if(k in d&&!text(d[k]))return false;
  if(["github","cloudflare","storage","worker","api"].includes(a)&&
-    ["body","text","base64","data"].filter(k=>k in d).length>1)return false;
+    ["body","text","base64","data"].filter(k=>k in d).length>1&&!driveMultipart(d))return false;
  switch(a){
  case "journal":{const {fresh,...args}=d;return validJournalAction(args);}
- case "event":return d.op==="list"?!("id" in d)&&!("offset" in d)&&!("afterMs" in d)&&
+ case "event":return (!("relatedIds" in d)||d.op==="cancel"&&Array.isArray(d.relatedIds)&&
+   d.relatedIds.length>=1&&d.relatedIds.length<=15&&d.relatedIds.every(id=>sourceIdPattern.test(id)&&id!==d.id)&&
+   new Set(d.relatedIds).size===d.relatedIds.length)&&(d.op==="list"?!("id" in d)&&!("offset" in d)&&!("afterMs" in d)&&
    (!("before" in d)||int(d.before)&&d.before>0)&&(!("limit" in d)||int(d.limit)&&d.limit>=1&&d.limit<=16):
    !("before" in d)&&!("limit" in d)&&text(d.id)&&sourceIdPattern.test(d.id)&&(
    d.op==="read"&&!("afterMs" in d)&&(!("offset" in d)||int(d.offset)&&d.offset>=0)||
-   !("offset" in d)&&(["resolve","cancel","resume"].includes(d.op)&&!("afterMs" in d)||d.op==="defer"&&(!("afterMs" in d)||delay(d.afterMs))));
+   !("offset" in d)&&(["resolve","cancel","resume"].includes(d.op)&&!("afterMs" in d)||d.op==="defer"&&(!("afterMs" in d)||delay(d.afterMs)))));
  case "work":return d.op==="list"&&!("id" in d)&&!("offset" in d)&&(!("before" in d)||int(d.before)&&d.before>0)||
    ["read","close"].includes(d.op)&&text(d.id)&&workIdPattern.test(d.id)&&!("before" in d)&&
    (!("offset" in d)||d.op==="read"&&int(d.offset)&&d.offset>=0);
@@ -205,17 +213,22 @@ function operationIssue(d,path){
  }
  if(d.action==="storage"&&d.service==="drive"&&["list","read","delete"].includes(d.op))
    return issue(at(path,"op"),"drive_api_operation");
+ if(d.action==="storage"&&d.service==="drive"&&["body","text","base64","data"].filter(k=>k in d).length>1)
+   return issue(at(path,"body"),"drive_multipart_arguments");
  if(d.action==="browser"&&d.op==="fill")return issue(at(path,"handle"),"handle_or_text");
  if(d.action==="api"&&!d.profile&&!d.origin&&!d.handle)return issue(at(path,"origin"),"profile_origin_or_handle");
  return null;
 }
-function actionIssue(d,path,toolPath){
+function actionIssue(d,path,toolPath,references){
  if(!object(d))return issue(path,"invalid_action_shape");
  const {action,...args}=d;
  if(typeof action!=="string"||!Object.hasOwn(argumentSchemas,action))return issue(toolPath,"unknown_tool");
  if(action==="github"&&!githubPath(args.path))return issue(at(path,"path"),"github_rest_path");
  if(action==="event"&&typeof args.id!=="undefined"&&!(typeof args.id==="string"&&sourceIdPattern.test(args.id)))
    return issue(at(path,"id"),"use_input_id");
+ if(["memory","revise"].includes(action)&&typeof args.id==="string"&&workIdPattern.test(args.id)&&
+    (!references||references.work?.has(args.id)&&!references.memories?.has(args.id)))
+   return issue(at(path,"id"),"use_memory_id");
  const checked=argumentSchemas[action].safeParse(args);
  if(!checked.success)return typeIssue(checked.error,path,args);
  if(Object.hasOwn(args,"fresh")&&!isContinuityRead(d))return issue(at(path,"fresh"),"fresh_requires_read");
@@ -223,7 +236,7 @@ function actionIssue(d,path,toolPath){
  const specific=operationIssue(d,path);
  if(specific)return specific;
  if(action==="event"){
-   const key=["offset","afterMs","before","limit","id"].find(name=>Object.hasOwn(args,name))??"op";
+   const key=["relatedIds","offset","afterMs","before","limit","id"].find(name=>Object.hasOwn(args,name))??"op";
    return issue(at(path,key),"event_arguments");
  }
  if(action==="work"){
@@ -262,7 +275,7 @@ export function readJson(raw){
  }
  return {parsed:raw};
 }
-export function decode(raw,{wire=false,eventReadIds}={}){
+export function decode(raw,{wire=false,eventReadIds,references}={}){
  const {parsed,reason}=readJson(raw);
  if(reason)return {reason};
  if(!object(parsed))return {reason:"shape"};
@@ -302,7 +315,7 @@ export function decode(raw,{wire=false,eventReadIds}={}){
  });
  for(const [index,entry] of actions.entries()){
    const entryPath=dispatch==="array"?`actions[${index}]`:"";
-   const problem=actionIssue(entry,wire?at(entryPath,"arguments"):entryPath,at(entryPath,wire?"tool":"action"));
+   const problem=actionIssue(entry,wire?at(entryPath,"arguments"):entryPath,at(entryPath,wire?"tool":"action"),references);
    if(problem)return {reason:problem.code==="github_rest_path"?"github_rest_path":"invalid_action",issue:problem,...actionDiagnostic(entry)};
  }
  const control=actions.filter(d=>["pause","listen","sleep"].includes(d.action));

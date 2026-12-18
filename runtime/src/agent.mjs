@@ -1,10 +1,10 @@
 import {readModelRoutes} from "./llm-router.mjs";
 // This whole ES module can be replaced by its own running instance.
 import {WorkerEntrypoint} from "cloudflare:workers";
-import {buildContext,checkContextFidelity,contextCoverage,currentEvents,historyContext,recallQuery,receiptReference,requestBody,resolveReply,workReceipt} from "./context-builder.mjs";
+import {buildContext,checkContextFidelity,contextCoverage,currentEvents,decisionReferences,historyContext,recallQuery,receiptReference,requestBody,resolveReply,workReceipt} from "./context-builder.mjs";
 import {runJournal} from "./journal.mjs";
 import {decode,int,object,text} from "./tool-catalog.mjs";
-import {decisionModes,decisionRequest,readDecision,wireInstruction} from "./decision-protocol.mjs";
+import {decisionModes,decisionProfile,decisionRequest,readDecision,wireInstruction} from "./decision-protocol.mjs";
 import {evaluateWakePolicy,probeWakePolicy,routeEvent} from "./wake-policy.mjs";
 import {createProgress,isObservation} from "./progress.mjs";
 import {allowedInference,protectInference,workspaceEvent,workspaceTool} from "./inference-policy.mjs";
@@ -184,7 +184,10 @@ export async function think(env,io,job){
  let completedPlan=!!resume.completedPlan,lastReceipt=resume.lastReceipt;
  let resuming=resume.pendingPlan;
  const preferredModes=new Map(Object.entries(resume.preferredModes??{}));
- const progress=createProgress(resume.progress??{...job.previousProgress,withoutProgress:0});
+ const progress=createProgress(resume.progress??{...job.previousProgress,withoutProgress:0},
+   {wake:job.sequence,scope:JSON.stringify([job.scope??"background",historyRevision]),
+     defaultTarget:events.length===1?events[0].inputId??events[0].id:undefined,
+     defaultPeer:events.find(event=>event.role==="owner")?.reply?.chatId});
  let memories;
  const checkpoint=()=>{
    if(!segment)return true;
@@ -282,7 +285,9 @@ export async function think(env,io,job){
    }
    let attempt=0,formatExhausted=0;
    const personal=!!(events.length||history.length||memories.length||decisions.length||receipts.length||
-     workingNote||job.carry?.receipts.length||job.carry?.decisions.length);
+     workingNote||job.openWork?.length||job.carry?.receipts.length||job.carry?.decisions.length);
+   const contextJob={...job,providerDelay:Object.keys(providerDelay).length?{...providerDelay}:undefined};
+   const evidenceSystem=instruction("json");
    candidates:for(const candidate of plan?[]:routes){
      const candidateRoute=candidate.profile||candidate.origin||candidate.handle?"custom":candidate.provider;
      const ref={iteration,provider:candidate?.provider,model:candidate?.model};
@@ -319,9 +324,9 @@ export async function think(env,io,job){
        const mode=modes[modeIndex];
        const request={...ref,attempt:++attempt,mode};
        const system=instruction(mode,repair);
-       const profile=job.decisionFormats?.[candidateRoute]?.[mode+"Profile"];
+       const profile=decisionProfile(candidateRoute,mode,verifiedFormats);
        const serializeRequest=encoded=>decisionRequest(candidateRoute,mode,system,encoded,candidate.model,profile);
-       const context=buildContext({job:{...job,providerDelay:Object.keys(providerDelay).length?providerDelay:undefined},
+       const context=buildContext({job:contextJob,evidenceSystem,restrictedContext:privateResults,
          iteration,events,decisions,receipts,
          history:privateResults?history:history.filter(row=>!row.providerRestricted),
          memories:privateResults?memories:memories.filter(row=>!row.providerRestricted),system,
@@ -329,7 +334,8 @@ export async function think(env,io,job){
          serializeRequest,progress:{...progress.view(),
            workingNote:workingNotePrivate&&!privateResults?undefined:workingNote}});
        const {encoded,inputBytes,maxRequestBytes,omitted}=context;
-       await mark(io,"context",{...request,inputBytes,maxRequestBytes,omitted,events:events.length,
+       await mark(io,"context",{...request,inputBytes,maxRequestBytes,evidenceCeiling:context.evidenceCeiling,
+         wireOverhead:context.wireOverhead,capacityLimited:context.capacityLimited,omitted,events:events.length,
          decisions:decisions.length,receipts:receipts.length,fidelity:context.fidelity,coverage:contextCoverage(encoded)});
        if(inputBytes>maxRequestBytes){
          await mark(io,"reject",{...request,reason:"context_capacity"});
@@ -358,7 +364,14 @@ export async function think(env,io,job){
        }
        if(candidateRoute==="groq"&&(result?.status===413||result?.errorCode==="context_length_exceeded"||result?.errorCode==="context_capacity")){
          await mark(io,"reject",{...request,reason:"context_capacity",status:result.status??413});
-         const currentCap=contextCaps.get(key)??candidate.contextBytes??24000;
+         const smaller=modes.findIndex((other,index)=>index>modeIndex&&other==="json");
+         if(mode!=="json"&&smaller>=0){
+           modes.splice(smaller,1);
+           modes.splice(modeIndex+1,0,"json");
+           await mark(io,"format_fallback",{...request,nextMode:"json",reason:"context_capacity"});
+           continue;
+         }
+         const currentCap=contextCaps.get(key)??candidate.contextBytes??(context.maxRequestBytes+768);
          const reduced=Math.max(8000,Math.floor(currentCap*0.7));
          if(reduced<currentCap){
            contextCaps.set(key,reduced);
@@ -410,7 +423,7 @@ export async function think(env,io,job){
        const visible=new Set(context.visibleInputIds);
        const eventReadIds=new Map(job.messages?.filter(m=>m.kind==="gmail"&&typeof m.id==="string"&&
          m.inputId==="external:"+m.id&&visible.has(m.inputId)).map(m=>[m.id,m.inputId]));
-       const decision=readDecision(mode,candidateRoute,result,eventReadIds);
+       const decision=readDecision(mode,candidateRoute,result,eventReadIds,decisionReferences(encoded));
        route=candidateRoute;
        if(!decision.plan){
          rememberRepair(decision,mode);
@@ -534,15 +547,15 @@ export async function think(env,io,job){
      receipt.result=original;
      receipt.arguments=d;
      const material=ok&&result?.already!==true;
-     const observed=await progress.record(d,result,{ok:material,reused:!!hit}).catch(()=>({kind:"none"}));
+     const observed=await progress.record(effective,result,{ok:material&&!control,reused:!!hit,target:binding.target}).catch(()=>({kind:"none"}));
      receipt.observation=observed;
      receipts.push(receipt);
      lastReceipt=step;
      if(hit){stats.reusedReads++;await mark(io,"read_reused",{...step,ageMs:hit.ageMs});}
      if(["reused","unchanged"].includes(observed.kind))stats.repeatedReads++;
      if(observed.kind==="unavailable")stats.unavailableReads++;
-     if(observed.kind==="changed")iterationMaterial=true;
-     if(material&&!control&&!isObservation(d)){iterationMaterial=true;progress.invalidate();memories=undefined;}
+     if(["changed","effect"].includes(observed.kind))iterationMaterial=true;
+     if(material&&!control&&!isObservation(d)){progress.invalidate();memories=undefined;}
      if(thrown){
        failures++;
        await journal(io,"action_result",{...entry,status:receipt.state,reason:receipt.error});
@@ -550,7 +563,7 @@ export async function think(env,io,job){
      }else{
        if(ok&&!control&&result?.already!==true)acted=true;
        else{
-         if(!control)failures++;
+         if(!ok&&!control)failures++;
          if(result?.sent>0||result?.notified===false)partial=true;
        }
        if(d.action==="model")custom(d,result);

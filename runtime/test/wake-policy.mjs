@@ -341,6 +341,50 @@ test("Workerd cancels stale #91-style work, holds an empty decision and explicit
  for(const name of ["cancel","resume","resolve","list"])assert.ok(operations.includes(name));
 });
 
+test("Workerd reconciles the audited old letter without replaying it and atomically cancels related work",async t=>{
+ const sent=[];
+ const {host,post,archive}=await serveWakeFixture(t,"reliability",async request=>{
+   sent.push((await request.json()).text);
+   return Response.json({ok:true,result:{message_id:sent.length}});
+ });
+ await host.seedIntentAudit();
+ const plain=value=>JSON.parse(JSON.stringify(value));
+ const snapshot=await host.status(),old=plain(await host.intentAuditState());
+ const ref=async(id,text)=>({id:"telegram:"+id,sha256:Array.from(new Uint8Array(
+   await crypto.subtle.digest("SHA-256",new TextEncoder().encode(text))),byte=>byte.toString(16).padStart(2,"0")).join("")});
+ const request={source:snapshot.sourceSha,sequence:snapshot.sequence,segment:null,expectedAt:snapshot.physicalAlarm,
+   cancellation:{target:await ref(301,"Send the letter."),precedent:await ref(302,"Send another test letter."),
+     witness:await ref(303,"Cancel the letter and create a document."),effect:"92:77:1"}};
+ assert.equal((await host.reconcileIntents({...request,expectedAt:request.expectedAt+1})).ok,false);
+ const invalid={...request,cancellation:{...request.cancellation,witness:await ref(303,"Different evidence.")}};
+ assert.equal((await host.reconcileIntents(invalid)).ok,false);
+ assert.deepEqual(plain(await host.intentAuditState()),old);
+ assert.deepEqual(plain(await host.reconcileIntents(request)),{ok:true,classifications:1,cancelled:1,idempotent:false,nextAt:snapshot.nextAt});
+ assert.equal((await host.reconcileIntents(request)).idempotent,true);
+ const after=await host.status(),repaired=plain(await host.intentAuditState());
+ assert.equal(after.physicalAlarm,snapshot.physicalAlarm);
+ assert.deepEqual(repaired.effect,old.effect);
+ assert.equal(repaired.inputs.find(input=>input.id==="telegram:301").outcome,"cancelled");
+ assert.equal(repaired.inputs.find(input=>input.id==="telegram:303").outcome,"held");
+ assert.equal(after.lifecycle.pending,snapshot.lifecycle.pending-1);
+ assert.deepEqual(sent,[]);
+ // The first attempt includes a foreign conversation and must have no effects.
+ // The replacement explicitly selects the two authorized related inputs.
+ assert.equal((await (await post(205,42,"Cancel the related old work.")).json()).accepted,true);
+ await waitForStatus(host,s=>s.wakes===94&&!s.hasInFlight);
+ const final=plain(await host.intentAuditState());
+ assert.equal(final.inputs.find(input=>input.id==="telegram:304").outcome,"cancelled");
+ assert.equal(final.inputs.find(input=>input.id==="telegram:305").outcome,"cancelled");
+ assert.equal(final.inputs.find(input=>input.id==="telegram:306").outcome,"held");
+ assert.deepEqual(sent,[]);
+ const record=await archive.traceRead(94);
+ const results=record.events.filter(e=>e.kind==="agent"&&e.data.kind==="tool_result").map(e=>e.data.data);
+ assert.equal(results[0].receipt.result.error,"event_not_current");
+ assert.equal(results[1].receipt.result.status,"cancelled");
+ const contexts=await host.requests();
+ assert.ok(contexts[0].context.history.pastDialogue.some(row=>row.inputId==="telegram:301"&&row.workState==="cancelled"));
+});
+
 test("Workerd rechecks unavailable routing while listening and uses the policy in force at retry",async t=>{
  const {host,post,token}=await serveWakeFixture(t);
  await host.listenFixture();

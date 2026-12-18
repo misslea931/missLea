@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import {DatabaseSync} from "node:sqlite";
 import {buildContext,currentEvents} from "../src/context-builder.mjs";
 import {createProgress,isContinuityRead,isObservation,readKey} from "../src/progress.mjs";
+import {readExperience} from "../src/experience.mjs";
 
 const github={action:"github",path:"/contents/README.md"};
 const journal={action:"journal",op:"list"};
@@ -73,6 +75,83 @@ test("new execution segments preserve progress fingerprints while refreshing res
  assert.equal(next.finishIteration().withoutProgress,0);
  await next.record({action:"reply"},{ok:true},{ok:true});
  assert.equal(next.finishIteration().withoutProgress,0);
+});
+
+test("continued owner communication preserves delivery while only new evidence advances a work episode",async()=>{
+ const options={scope:"telegram:23/owner-revision-1",wake:92,defaultTarget:"telegram:23",defaultPeer:42};
+ let progress=createProgress({},options);
+ const reply={action:"reply",event_id:"telegram:23",text:"There were temporary provider difficulties."};
+ const delivered=seq=>({ok:true,sent:1,receipts:[{dialogSeq:seq}]});
+ assert.equal((await progress.record(reply,delivered(10),{ok:true})).kind,"effect");
+ assert.equal(progress.finishIteration().withoutProgress,0);
+ assert.equal((await progress.record({...reply,event_id:23},delivered(11),{ok:true})).kind,"repeated_effect");
+ assert.equal(progress.finishIteration().withoutProgress,1);
+ progress=createProgress(JSON.parse(JSON.stringify(progress.snapshot())),options);
+ assert.equal((await progress.record({action:"send",text:"The service delayed the replies."},delivered(12),{ok:true})).kind,"communication_continuation");
+ assert.equal(progress.finishIteration().withoutProgress,2);
+ assert.equal((await progress.record({action:"history"},[{seq:10,role:"lea"},{seq:11,role:"lea"},{seq:12,role:"lea"}],{ok:true})).kind,"self_observation");
+ assert.equal(progress.finishIteration().withoutProgress,3);
+ assert.equal((await progress.record({action:"history"},[{seq:9,role:"owner"},{seq:12,role:"lea"}],{ok:true})).kind,"changed");
+ assert.equal(progress.finishIteration().withoutProgress,0);
+ // New independently obtained evidence permits another meaningful message,
+ // even identical wording. A new owner intent is a different episode too.
+ assert.equal((await progress.record(reply,delivered(13),{ok:true})).kind,"effect");
+ const independent=createProgress(progress.snapshot(),{...options,scope:"telegram:23/owner-revision-2"});
+ assert.equal((await independent.record(reply,delivered(14),{ok:true})).kind,"effect");
+ assert.ok(!JSON.stringify(progress.snapshot()).includes(reply.text));
+});
+
+test("Experience reads detect independent evidence rather than their own changing telemetry",async()=>{
+ const options={scope:"telegram:33",wake:92};
+ let progress=createProgress({},options);
+ const action={action:"experience",limit:20};
+ const record=(id,kind,wake=92)=>({id,kind,wake});
+ const prior=record("prior-effect","action_result",91);
+ assert.equal((await progress.record(action,{items:[prior,record("first","decision_accepted")]},{ok:true})).kind,"changed");
+ assert.equal(progress.finishIteration().withoutProgress,0);
+ for(let i=0;i<4;i++){
+   const outcome=await progress.record(action,{items:[record("attempt-"+i,"action_attempt"),record("result-"+i,"action_result"),prior]},{ok:true});
+   assert.equal(outcome.kind,"unchanged");
+   assert.equal(progress.finishIteration().withoutProgress,i+1);
+   progress=createProgress(JSON.parse(JSON.stringify(progress.snapshot())),options);
+ }
+ assert.equal((await progress.record(action,{items:[record("new-attempt","action_attempt")]},{ok:true})).kind,"self_observation");
+ assert.equal(progress.finishIteration().withoutProgress,5);
+ const input=record("new-independent-event","input_accepted");
+ assert.equal((await progress.record(action,{items:[input,record("another-attempt","action_attempt")]},{ok:true})).kind,"changed");
+ assert.equal(progress.finishIteration().withoutProgress,0);
+ assert.equal((await progress.record({...action,before:100},{items:[record("old-page","action_result",90)]},{ok:true})).kind,"changed");
+});
+
+test("Experience exposes its stored material distinction without removing telemetry",async()=>{
+ const db=new DatabaseSync(":memory:");
+ try{
+   db.exec(`CREATE TABLE experience_stream(sequence INTEGER PRIMARY KEY,id TEXT,kind TEXT,wake INTEGER,iteration INTEGER,causal_id TEXT,
+     origin TEXT,at INTEGER,material INTEGER,expires_at INTEGER,detail_until INTEGER,detail TEXT,compact TEXT,source_ref TEXT)`);
+   const now=Date.now();
+   const insert=db.prepare("INSERT INTO experience_stream(sequence,id,kind,material,expires_at,detail_until,compact) VALUES(?,?,?,?,?,?,?)");
+   insert.run(1,"owner-input","input_accepted",1,now+60000,now,"{}");
+   insert.run(2,"technical-read","action_attempt",0,now+60000,now,"{}");
+   const host={env:{MEMORY_DB:{prepare:sql=>({bind:(...args)=>({all:async()=>({results:db.prepare(sql).all(...args)})})})}},experienceDialog:()=>null};
+   assert.deepEqual((await readExperience(host)).items.map(item=>[item.id,item.material]),[["technical-read",false],["owner-input",true]]);
+   assert.deepEqual((await readExperience(host,{material:true})).items.map(item=>item.id),["owner-input"]);
+   assert.deepEqual((await readExperience(host,{material:false})).items.map(item=>item.id),["technical-read"]);
+ }finally{db.close();}
+});
+
+test("secret and storage metadata reads and duplicate mutations have durable outcome semantics",async()=>{
+ const progress=createProgress({}, {scope:"same-intent"});
+ const read={action:"secret",op:"describe",id:"origin-bound-handle"},description={value:{origin:"https://example.test",status:"stored"}};
+ assert.equal((await progress.record(read,description,{ok:true})).kind,"changed");
+ progress.finishIteration();
+ assert.equal((await progress.record(read,description,{ok:true})).kind,"unchanged");
+ assert.equal(progress.finishIteration().withoutProgress,1);
+ assert.ok(isObservation({action:"storage",service:"drive",op:"api",path:"files/fixture?alt=media"}));
+ const create={action:"storage",service:"drive",op:"api",method:"POST",path:"files",body:{name:"A"}};
+ assert.equal((await progress.record(create,{value:{status:200,data:{id:"first"}}},{ok:true})).kind,"effect");
+ assert.equal(progress.finishIteration().withoutProgress,0);
+ assert.equal((await progress.record(create,{value:{status:200,data:{id:"duplicate"}}},{ok:true})).kind,"repeated_effect");
+ assert.equal(progress.finishIteration().withoutProgress,1);
 });
 
 test("the initiating event and pending references survive large histories and repeated results",()=>{

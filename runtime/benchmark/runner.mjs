@@ -1,7 +1,7 @@
 import {createHash} from "node:crypto";
 import {registerHooks} from "node:module";
 import {setTimeout as delay} from "node:timers/promises";
-import {buildContext,currentEvents,resolveReply,workReceipt} from "../src/context-builder.mjs";
+import {buildContext,currentEvents,decisionReferences,resolveReply,workReceipt} from "../src/context-builder.mjs";
 import {readDecision,wireInstruction} from "../src/decision-protocol.mjs";
 import {toolContractInstruction} from "../src/tool-contract.mjs";
 import {fixtureEnvironment,executable} from "./environment.mjs";
@@ -31,9 +31,8 @@ function instruction(mode,repair){
 
 function contextFor(state,events,decisions,receipts,iteration,arm,repair){
  const system=instruction(arm.mode,repair);
- // Pick the largest serialization among the common providers so equivalent
- // states produce the same selected content at every reasoning level. Using
- // Groq's context policy is the common denominator for this comparison.
+ // The semantic frame is shared by all reasoning levels and experiment arms.
+ // Measure the largest actual provider envelope for hard transport admission.
  const representatives=matrix().filter(row=>row.model==="openai/gpt-oss-120b"&&row.reasoning==="high"||
    row.provider==="cloudflare"&&row.reasoning==="on"||row.provider==="gemini"&&row.reasoning==="high");
  const serializeRequest=encoded=>representatives.map(row=>makeBody(row,arm,system,encoded))
@@ -42,7 +41,7 @@ function contextFor(state,events,decisions,receipts,iteration,arm,repair){
    ordinal:message.id,inputId:message.inputId,source:message.source,role:message.role,workState:"pending",receivedAt:message.observedAt}));
  const context=buildContext({job:{sequence:10,now:epoch,carry:state.previous,wake:"telegram",openWork},
    iteration,events,decisions,receipts,history:state.history,memories:state.memories,system,
-   candidate:{provider:"groq",contextBytes:24000},serializeRequest,
+   candidate:{provider:"groq"},serializeRequest,evidenceSystem:instruction("json"),restrictedContext:false,
    progress:{workingNote:state.workingNote}});
  return {system,context};
 }
@@ -221,7 +220,7 @@ export async function runTrial({scenario,row,arm:armName="comparison",transport,
    }
    if(result.status>=400){reason="provider_error";break;}
    const eventReadIds=new Map(state.messages.filter(m=>m.kind==="gmail").map(m=>[m.id,m.inputId]));
-   const parsed=readDecision(arm.mode,row.provider,result,eventReadIds);
+   const parsed=readDecision(arm.mode,row.provider,result,eventReadIds,decisionReferences(context.encoded));
    if(!parsed.plan){
      call.rejected={reason:parsed.reason,issue:parsed.issue};invalid++;
      if(call.truncated){reason="generation_truncated";break;}

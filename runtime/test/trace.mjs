@@ -309,7 +309,8 @@ test("repairing a malformed tool keeps the same available evidence budget",async
  const result=await play([{actions:[{tool:"gmail",arguments:{op:"send",subject:"Fixture"}}]},{actions:[]}],history,false,{},[owner]);
  const contexts=result.events.filter(event=>event.kind==="context").map(event=>event.data);
  assert.equal(contexts.length,2);
- assert.equal(contexts[0].maxRequestBytes,contexts[1].maxRequestBytes);
+ assert.equal(contexts[0].evidenceCeiling,contexts[1].evidenceCeiling);
+ assert.ok(contexts[1].maxRequestBytes>=contexts[0].maxRequestBytes);
  const whole=context=>context.coverage.history.filter(row=>row.coverage==="text").length;
  assert.ok(whole(contexts[0])>4);
  assert.ok(whole(contexts[1])>=whole(contexts[0])-1);
@@ -323,6 +324,41 @@ test("new working notes do not reset unchanged-observation progress across #91-s
  assert.equal(result.result.continuationReason,"no_progress");
  assert.equal(checkpoints.at(-1).progress.withoutProgress,2);
  assert.equal(checkpoints.at(-1).workingNote,"Observation 2");
+});
+
+test("#92 repeated confirmed replies retain distinct deliveries but park work without new evidence",async()=>{
+ const input={...owner,inputId:"telegram:8",replyStatus:"confirmed"},checkpoints=[];
+ const plans=Array.from({length:6},(_,i)=>({actions:[{tool:"reply",arguments:{event_id:input.inputId,text:i<4?"I can read history.":"The history is accessible."}}],again:true}));
+ const channel={...segmentChannel,checkpoint:async encoded=>{checkpoints.push(JSON.parse(encoded));return true;}};
+ const settings={segment:segmentFixture(),scope:input.inputId};
+ const first=await play(plans.slice(),[],false,channel,[input],jsonRoute,settings);
+ assert.deepEqual(first.sends,["I can read history.","I can read history.","I can read history."]);
+ assert.equal(first.result.continuationReason,"no_progress");
+ assert.equal(checkpoints.at(-1).progress.repeatedEffects,2);
+ const second=await play(plans.slice(3),[],false,channel,[input],jsonRoute,{...settings,segment:segmentFixture(),resume:checkpoints.at(-1)});
+ assert.equal(second.result.continuationReason,"no_progress");
+ assert.equal(second.sends.length,1);
+ const third=await play(plans.slice(4),[],false,channel,[input],jsonRoute,{...settings,segment:segmentFixture(),resume:checkpoints.at(-1)});
+ assert.equal(third.result.holdReason,"no_progress");
+ assert.equal(third.result.continuation,undefined);
+ assert.equal(third.sends.length,1);
+ assert.equal(checkpoints.at(-1).progress.communicationContinuations,1);
+ assert.equal(checkpoints.at(-1).progress.withoutProgress,4);
+ const next=await play([{actions:[{tool:"reply",arguments:{event_id:input.inputId,text:"I can read history."}}]}],
+   [{seq:99,role:"owner",text:"Please repeat your answer."}],false,segmentChannel,[input],jsonRoute,
+   {...settings,segment:segmentFixture(),resume:{...checkpoints.at(-1),completedPlan:false,completedIteration:5}});
+ assert.deepEqual(next.sends,["I can read history."]);
+});
+
+test("#92 Experience self-observation cannot sustain a task",async()=>{
+ const input={...owner,inputId:"telegram:8"},settings={segment:segmentFixture(),scope:input.inputId};
+ let calls=0;
+ const plans=Array.from({length:8},()=>({actions:[{tool:"experience",arguments:{limit:20}}],again:true}));
+ const result=await play(plans,[],false,{...segmentChannel,experience:async()=>({items:[
+   {id:"prior",wake:9,kind:"input_accepted"},{id:`attempt-${++calls}`,wake:10,kind:"action_attempt"}]})},[input],jsonRoute,settings);
+ assert.equal(result.result.continuationReason,"no_progress");
+ assert.equal(calls,3);
+ assert.equal(result.events.filter(e=>e.kind==="tool_result"&&e.data.observation?.kind==="unchanged").length,2);
 });
 
 test("a failing previously preferred native format tries verified JSON before parking #91",async()=>{

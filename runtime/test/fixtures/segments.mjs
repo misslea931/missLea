@@ -105,6 +105,10 @@ export class SegmentFixture extends Fixture{
          action:action.action,state:"confirmed",result:{ok:true}
        })))throw Error("resume");
      }
+     // This normal fixture has finished the original task. Its independently
+     // arriving input has not been presented to the accepted plan yet.
+     if(mode==="yield"&&(await io.settleEvent({op:"resolve",id:state[0].incoming[0]})).status!=="resolved")
+       throw Error("completed_intent");
    }else{
      row.hasNote=job.workingNote===original;
      row.priorFingerprints=job.previousProgress?.outcomes?.length;

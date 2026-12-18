@@ -104,10 +104,11 @@ export function workReceipt(step,action,result,ok,target,rejected=false){
    ...(rejected?{}:outbound(action,result)),result};
 }
 
-export function receiptReference(receipt){
+export function receiptReference(receipt,includeMatches=true){
  const {actionId,iteration,index,action,operation,eventId,state,error,observation,reused}=receipt;
- return {actionId,iteration,index,action,operation,eventId,state,error,observation,reused,
+ const reference={actionId,iteration,index,action,operation,eventId,state,error,observation,reused,
    resultDetailOmitted:true,read:{tool:"work",op:"read",id:actionId}};
+ return includeMatches?searchReference(receipt,reference):reference;
 }
 
 function append(items,target,budget,fit){
@@ -164,12 +165,42 @@ function selectInputs(events,segment,room,budget){
  return {entries:included.sort((a,b)=>a.index-b.index).map(row=>row.entry),used};
 }
 
+function selectOpenWork(rows,room){
+ const indexed=rows.map(row=>{
+   const {preview,...reference}=row;
+   return {full:{...row,read:{tool:"event",op:"read",id:row.inputId}},
+     reference:{...reference,previewOmitted:preview===undefined?undefined:true,read:{tool:"event",op:"read",id:row.inputId}}};
+ });
+ const referenceBytes=indexed.reduce((sum,row)=>sum+size(row.reference)+1,0);
+ const budget=Math.min(Math.max(0,room-32),Math.max(1800,referenceBytes));
+ let used=0;
+ const included=[];
+ for(const row of indexed){
+   const base=size(row.reference)+1;
+   if(used+base>budget)continue;
+   included.push({...row,entry:row.reference,base});
+   used+=base;
+ }
+ // Open work has independent execution state. Reserve every fitting input ID
+ // before adding prose previews, even when newer rows have longer excerpts.
+ for(const row of included){
+   const extra=size(row.full)+1-row.base;
+   if(used+extra>budget)continue;
+   row.entry=row.full;
+   used+=extra;
+ }
+ return {items:included.map(row=>row.entry),used};
+}
+
 function fitProgress(progress,work,budget){
  if(!progress)return 0;
- const {withoutProgress,observations,repeatedReads,reusedReads,unavailableReads,recentReads,workingNote}=progress;
- const counters={withoutProgress,observations,repeatedReads,reusedReads,unavailableReads};
- const details={...counters,workingNote,recentReads:recentReads?.slice(-4)};
- const candidates=[details,{...counters,workingNote},{workingNote},counters];
+ const {withoutProgress,observations,repeatedReads,reusedReads,unavailableReads,recentReads,workingNote,
+   repeatedEffects,communicationContinuations,selfObservations,recentEffects}=progress;
+ const counters={withoutProgress,observations,repeatedReads,reusedReads,unavailableReads,
+   repeatedEffects,communicationContinuations,selfObservations};
+ const effects=recentEffects?.slice(-4).map(({action,operation,kind})=>({action,operation,kind}));
+ const details={...counters,workingNote,recentReads:recentReads?.slice(-4),recentEffects:effects};
+ const candidates=[details,{...counters,workingNote,recentEffects:effects},{...counters,workingNote},{workingNote},counters];
  for(const value of candidates){
    const used=size({progress:value})+1;
    if(used<=budget){work.progress=value;return used;}
@@ -178,21 +209,36 @@ function fitProgress(progress,work,budget){
 }
 
 const latest=(array,limit=24)=>array.slice(-limit).reverse();
+// When a search result is too large to include, keep the actual record IDs
+// distinguishable from the work receipt's actionId. The exact result is still
+// retrievable by its work reference, and each record by its memory reference.
+function memoryMatchReferences(result){
+ if(!Array.isArray(result?.matches))return undefined;
+ return result.matches.filter(row=>typeof row?.id==="string").map(row=>({id:row.id,revision:row.revision,
+   read:{tool:"memory",op:"read",id:row.id}}));
+}
+function searchReference(receipt,reference){
+ const records=receipt.memoryMatches??(receipt.action==="memory"&&(receipt.operation??receipt.op)==="search"?
+   memoryMatchReferences(receipt.result):undefined);
+ return records?.length?{...reference,memoryMatches:records}:reference;
+}
 function receiptChoices(receipt){
- const reference=receiptReference(receipt);
+ const reference=receiptReference(receipt,false);
  const delivery=receipt.delivered&&!receipt.delivered.textTruncated?{...reference,delivered:receipt.delivered}:reference;
- if(receipt.resultDetailOmitted)return [delivery,reference];
+ const indexed=searchReference(receipt,delivery);
+ if(receipt.resultDetailOmitted)return [indexed,delivery,reference];
  const resultWithReference={...delivery,resultDetailOmitted:undefined,result:receipt.result,argumentsDetailOmitted:true};
- return [receipt,resultWithReference,{...resultWithReference,delivered:undefined},delivery,reference];
+ return [receipt,resultWithReference,{...resultWithReference,delivered:undefined},indexed,delivery,reference];
 }
 
 function priorChoices({intent,receipt,arguments:args,result,privateArguments,...row},route){
  const read={tool:"work",op:"read",id:row.id};
  const reference={...row,read,detailsOmitted:true,error:receipt?.error};
  const original=privateArguments&&route!=="cloudflare"?undefined:args;
- return original===undefined&&result===undefined?[reference]:[
+ const indexed=searchReference({...row,result},reference);
+ return original===undefined&&result===undefined?[indexed,reference]:[
    {...row,arguments:original,result,read,argumentsDetailOmitted:original===undefined||undefined,
-     resultDetailOmitted:result===undefined||undefined},reference];
+     resultDetailOmitted:result===undefined||undefined},indexed,reference];
 }
 
 const historyReference=x=>({dialogSeq:x.dialogSeq,inputId:x.inputId,role:x.role,observedAt:x.observedAt,
@@ -262,28 +308,40 @@ export function shareContent(selection){
  return {context,textReferences,argumentReferences};
 }
 
-function selectContext({job,iteration,events,decisions,receipts,history,memories,system,candidate,serializeRequest,reduction=1,progress},extra=0){
+function selectContext({job,iteration,events,decisions,receipts,history,memories,system,candidate,serializeRequest,
+ evidenceSystem,restrictedContext,reduction=1,progress},extra=0){
  const route=candidate.profile||candidate.origin||candidate.handle?"custom":candidate.provider;
- // Input caps reserve completion space even for an unfamiliar custom model.
- // Measure the actual JSON body in UTF-8 bytes, including escaped context,
- // fixed instruction and provider framing. Also leave room for provider tokens.
  const configured=candidate.contextBytes;
- const maxForRoute=route==="groq"?24000:48000;
- const maximum=Number.isSafeInteger(configured)?Math.max(8000,Math.min(maxForRoute,configured)):
-   route==="groq"?maxForRoute:route==="gemini"?32000:24000;
- const ceiling=maximum-768;
  const serialize=serializeRequest??(encoded=>requestBody(route,system,encoded,candidate.model));
+ // Cognitive evidence has one normalized JSON budget. Provider schemas and
+ // repair instructions are transport overhead. An explicit wire cap (including
+ // a capacity limit learned from the provider) remains authoritative; a larger
+ // provider envelope does not by itself consume history and memory. The actual
+ // serialized byte size is always checked independently of the selection budget.
+ const normalized=typeof evidenceSystem==="string";
+ const measure=normalized?encoded=>requestBody("cloudflare",evidenceSystem,encoded):serialize;
+ const maxForRoute=route==="groq"?(normalized?32000:24000):48000;
+ const actualFraming=bytes(JSON.stringify(serialize("")));
+ const evidenceFraming=bytes(JSON.stringify(measure("")));
+ const wireOverhead=actualFraming-evidenceFraming;
+ const defaultMaximum=normalized&&route!=="custom"?Math.min(maxForRoute,24000+Math.max(0,wireOverhead)):
+   route==="groq"?24000:route==="gemini"?32000:24000;
+ const maximum=Number.isSafeInteger(configured)?Math.max(8000,Math.min(maxForRoute,configured)):defaultMaximum;
+ const ceiling=maximum-768;
+ const evidenceCeiling=normalized?Math.min(24000-768,ceiling-wireOverhead):ceiling;
+ const priorRoute=normalized&&restrictedContext===false?"shared":route;
  const previous=job.carry??{decisions:[],receipts:[]};
  const segment=job.segment&&{index:job.segment.index,trigger:job.segment.trigger,recovering:job.segment.recovering,
    previous:job.segment.previous,provider:job.providerDelay};
  const context={
    situation:{wake:job.wake,trigger:job.trigger,sequence:job.sequence,now:job.now,segment,newEvents:[],pendingEvents:[],omitted:events.length},
    work:{iteration,decisions:[],omittedDecisions:decisions.length,receipts:[],omittedReceipts:receipts.length,
-     previous:{decisions:[],actions:[],more:!!previous.more}},
+     previous:{decisions:[],actions:[],more:!!previous.more},
+     openInputsOmitted:job.openWork?.length||undefined,openInputsBefore:job.openWorkBefore??undefined},
    history:{pastDialogue:[],omitted:history.length},
    memory:{recollections:[],omitted:memories.length}};
- const frame=bytes(JSON.stringify(serialize(JSON.stringify(context))));
- let room=Math.max(0,ceiling-frame+extra);
+ const frame=bytes(JSON.stringify(measure(JSON.stringify(context))));
+ let room=Math.max(0,evidenceCeiling-frame+extra);
  const referenceBytes=events.reduce((sum,event)=>sum+size(inputReference(event))+1,0);
  const noteBytes=typeof progress?.workingNote==="string"?size({progress:{workingNote:progress.workingNote}})+1:0;
  const inputRoom=Math.max(0,room-Math.min(noteBytes,room));
@@ -297,9 +355,12 @@ function selectContext({job,iteration,events,decisions,receipts,history,memories
  }
  room-=fitProgress(progress,context.work,Math.max(Math.min(room,noteBytes),Math.floor(room*0.2)));
  if(job.openWork?.length){
-   const available=[];
-   const used=append(job.openWork,available,Math.min(room,1800),row=>[row]);
-   if(available.length){context.work.openInputs=available;room-=used+32;}
+   const {items,used}=selectOpenWork(job.openWork,room);
+   if(items.length){
+     context.work.openInputs=items;
+     context.work.openInputsOmitted=job.openWork.length-items.length;
+     room-=used+32;
+   }
  }
  const newestReceipt=receipts.findLast(receipt=>receipt.result!==undefined&&receipt.observation?.kind==="changed")??
    receipts.findLast(receipt=>receipt.result!==undefined&&receipt.observation?.kind!=="reused");
@@ -310,11 +371,11 @@ function selectContext({job,iteration,events,decisions,receipts,history,memories
  const counterpart=newestTurn&&recentHistory.find(turn=>(turn.role==="lea")!==(newestTurn.role==="lea"));
  const openTurn=recentHistory.findLast(turn=>turn.workOpen);
  const anchors=[...new Set([newestTurn,counterpart,openTurn].filter(Boolean))];
- const receiptFloor=essentials.reduce((sum,item)=>sum+size(receiptReference(item))+1,0);
+ const receiptFloor=essentials.reduce((sum,item)=>sum+size(receiptReference(item,false))+1,0);
  const carried=latest(previous.receipts,12);
  const unfinished=carried.filter(row=>["planned","staged","dispatching","uncertain","partial"].includes(row.state));
  const carriedWork=unfinished.length?[...unfinished,...carried.filter(row=>!unfinished.includes(row))]:carried;
- const carryFloor=carriedWork.length?size(priorChoices(carriedWork[0],route).at(-1))+1:0;
+ const carryFloor=carriedWork.length?size(priorChoices(carriedWork[0],priorRoute).at(-1))+1:0;
  const aboveCarry=()=>Math.max(0,room-carryFloor);
  const anchorCapacity=()=>Math.floor(Math.max(0,aboveCarry()-receiptFloor)*reduction);
  const includedHistory=new Set(),includedMemory=new Set();
@@ -347,7 +408,7 @@ function selectContext({job,iteration,events,decisions,receipts,history,memories
  context.work.receipts.sort((a,b)=>a.iteration-b.iteration||a.index-b.index);
  context.work.decisions.reverse();
  const carryBudget=Math.min(room,Math.max(carryFloor,Math.floor(room*0.48)));
- const usedCarry=append(carriedWork,context.work.previous.actions,carryBudget,row=>priorChoices(row,route));
+ const usedCarry=append(carriedWork,context.work.previous.actions,carryBudget,row=>priorChoices(row,priorRoute));
  room-=usedCarry;
  room-=append(latest(previous.decisions,4),context.work.previous.decisions,Math.min(room,500),item=>[item]);
  const carryOrder=new Map(previous.receipts.map((row,index)=>[row.id,index]));
@@ -390,6 +451,7 @@ function selectContext({job,iteration,events,decisions,receipts,history,memories
  const visibleInputIds=included.filter(e=>e.inputId).map(e=>e.inputId);
  const quietEligibleInputIds=included.filter(e=>e.inputId&&!e.detailsOmitted&&!e.textTruncated).map(e=>e.inputId);
  return {context,serialize,maxRequestBytes:ceiling,omitted,fidelity,
+   evidenceCeiling,wireOverhead,capacityLimited:normalized&&evidenceCeiling<24000-768,
    visibleInputIds,quietEligibleInputIds};
 }
 
@@ -424,8 +486,31 @@ export function contextCoverage(encoded){
    receipts:[...c.work.receipts,...c.work.previous.actions].map(row=>({id:row.actionId??row.id,state:row.state,
      result:row.result!==undefined?"whole":row.resultDetailOmitted||row.detailsOmitted?"reference":undefined})),
    workingNote:typeof c.work.progress?.workingNote==="string",
-   openInputs:c.work.openInputs?.map(row=>({id:row.inputId,state:row.workState}))
+   openInputs:c.work.openInputs?.map(row=>({id:row.inputId,state:row.workState,preview:typeof row.preview==="string"})),
+   openInputsOmitted:c.work.openInputsOmitted,openInputsBefore:c.work.openInputsBefore
  };
+}
+
+// Namespace diagnostics use only identifiers actually offered in the semantic
+// context. An explicitly visible legacy memory ID is allowed even if it has
+// the same numeric form as an action ID; an unobserved historical ID can still
+// be deliberately addressed through the ordinary memory lookup.
+export function decisionReferences(encoded){
+ const c=JSON.parse(encoded);
+ const memories=new Set(c.memory.recollections.map(row=>row.id));
+ const work=new Set();
+ for(const receipt of [...c.work.receipts,...c.work.previous.actions]){
+   const actionId=receipt.actionId??receipt.id;
+   if(typeof actionId==="string")work.add(actionId);
+   for(const match of receipt.memoryMatches??[])memories.add(match.id);
+   for(const match of receipt.action==="memory"&&Array.isArray(receipt.result?.matches)?receipt.result.matches:[])memories.add(match.id);
+   const memoryId=receipt.action==="memory"?receipt.result?.memory?.id:
+     receipt.action==="remember"||receipt.action==="revise"?receipt.result?.id:undefined;
+   if(typeof memoryId==="string")memories.add(memoryId);
+ }
+ for(const decision of c.work.decisions)for(const action of decision.actions)
+   if(typeof action.actionId==="string")work.add(action.actionId);
+ return {work,memories};
 }
 
 export function checkContextFidelity(){

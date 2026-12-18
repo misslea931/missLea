@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
 import test from "node:test";
-import {setupLifecycle,claimInputs,persistDecision,startAction,completeAction,settleInput,finishLifecycle,recoveryDelay,
+import {setupLifecycle,claimInputs,classifyPriorInputs,persistDecision,startAction,completeAction,settleInput,finishLifecycle,recoveryDelay,
  recoverInterrupted,lastWork,inspectWork,recoverAuditedInputs,lifecycleCounts,
  sealIntents,readSealedIntent,openIntent,readInput,sealResult,readSealedResult,openResult,pageWork} from "../src/lifecycle.mjs";
 import {currentEvents,buildContext} from "../src/context-builder.mjs";
@@ -113,6 +113,52 @@ test("a quiet owner decision is held and can be explicitly resumed or cancelled"
  assert.equal(settleInput(sql,3,"telegram:41","cancel",undefined,now+6).status,"cancelled");
  assert.equal(lifecycleCounts(sql).pending,0);
  assert.equal(sql.exec("SELECT text FROM dialog WHERE update_id=41").toArray()[0].text,"A private input 41");
+});
+
+test("wake 92 terminal partial failure and legacy acted outcomes retain intent without restarting old replies",()=>{
+ const {sql,incoming}=fixture();
+ for(const id of [51,52,53,54])incoming(id);
+ claimInputs(sql,91,now);
+ persistDecision(sql,{},91,1,"groq",[{action:"reply",text:"A prior answer",event_id:51}],["telegram:51"],now);
+ sql.exec("UPDATE wake_replies SET status='confirmed' WHERE update_id=51");
+ // Prior versions stamped terminal outcomes across unrelated leases.
+ sql.exec(`UPDATE execution_inputs SET outcome=CASE WHEN id='telegram:51' THEN 'acted' ELSE 'partial_failure' END,
+   lease=NULL,visible=0 WHERE id IN ('telegram:51','telegram:52')`);
+ sql.exec("UPDATE execution_inputs SET lease=NULL,visible=0 WHERE id IN ('telegram:53','telegram:54')");
+ assert.equal(classifyPriorInputs(sql),2);
+ assert.equal(classifyPriorInputs(sql),0);
+ assert.deepEqual(sql.exec("SELECT outcome FROM execution_inputs WHERE id IN ('telegram:51','telegram:52') ORDER BY id").toArray().map(row=>row.outcome),
+   ["held_review_acted","held_review_partial_failure_unverified"]);
+ const next=claimInputs(sql,92,now+1);
+ assert.deepEqual(next.messages.map(e=>e.inputId),["telegram:53","telegram:54"]);
+ persistDecision(sql,{},92,1,"groq",[],["telegram:53"],now+2);
+ finishLifecycle(sql,92,"partial_failure",{lifecycle:true,holdOpen:true},now+3,["telegram:53"]);
+ assert.equal(sql.exec("SELECT outcome FROM execution_inputs WHERE id='telegram:53'").toArray()[0].outcome,"held_partial_failure");
+ assert.deepEqual(claimInputs(sql,93,now+4).messages.map(e=>e.inputId),["telegram:54"]);
+ assert.equal(settleInput(sql,93,"telegram:52","resume",undefined,now+5,true).status,"resumed");
+ assert.equal(settleInput(sql,93,"telegram:51","cancel",undefined,now+6,true).status,"cancelled");
+ assert.equal(readInput(sql,93,"telegram:51",0,now+7,true).text,"A private input 51");
+ assert.equal(readInput(sql,93,"telegram:51",0,now+7,false).error,"event_not_current");
+ assert.equal(claimInputs(sql,94,now+8).messages[0].inputId,"telegram:52");
+});
+
+test("finishing one scope preserves the outcome and independent delay of presented work in other scopes",()=>{
+ const {sql,incoming}=fixture();
+ incoming(61);incoming(62);
+ sql.exec("INSERT INTO event_inbox VALUES(?,?)","mail:fixture",JSON.stringify({id:"mail:fixture",source:"external",kind:"gmail"}));
+ const claimed=claimInputs(sql,1,now);
+ assert.equal(claimed.messages.length,3);
+ // The other two scopes have been presented, and wait on their own provider.
+ persistDecision(sql,{},1,1,"groq",[],["telegram:62"],now);
+ persistDecision(sql,{},1,2,"cloudflare",[],["external:mail:fixture"],now);
+ persistDecision(sql,{},1,3,"groq",[],["telegram:61"],now);
+ finishLifecycle(sql,1,"partial_failure",{lifecycle:true,holdOpen:true},now,["telegram:61"],
+   [{id:"telegram:62",nextAt:now+50},{id:"external:mail:fixture",nextAt:now+100}]);
+ assert.equal(sql.exec("SELECT outcome FROM execution_inputs WHERE id='telegram:61'").toArray()[0].outcome,"held_partial_failure");
+ assert.deepEqual(sql.exec("SELECT outcome FROM execution_inputs WHERE id IN ('telegram:62','external:mail:fixture') ORDER BY id").toArray().map(row=>row.outcome),[null,null]);
+ assert.deepEqual(claimInputs(sql,2,now+1).messages,[]);
+ assert.deepEqual(claimInputs(sql,3,now+50).messages.map(e=>e.inputId),["telegram:62"]);
+ assert.deepEqual(claimInputs(sql,4,now+100).messages.map(e=>e.inputId),["external:mail:fixture"]);
 });
 
 test("legacy recovery is scoped, idempotent and preserves the original received time",()=>{
