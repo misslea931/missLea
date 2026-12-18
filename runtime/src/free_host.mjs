@@ -238,8 +238,12 @@ class Channel extends RpcTarget{
    return result;
  }
  ping(){return true;}
- ownerContact(){return {telegram:{recipient:"owner",verified:/^\d+$/.test(String(this.#host.env.TELEGRAM_OWNER_ID??""))},
-   email:{verified:false,status:"unconfigured"}};}
+ ownerContact(){
+   const address=this.#host.env.OWNER_CONTACT_EMAIL;
+   const email=typeof address==="string"&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)?
+     {address,verified:true,status:"owner_confirmed"}:{verified:false,status:"unconfigured"};
+   return {telegram:{recipient:"owner",verified:/^\d+$/.test(String(this.#host.env.TELEGRAM_OWNER_ID??""))},email};
+ }
  memoryHealth(){return this.#host.memoryHealth();}
  contextHistory(before,limit){return this.#host.contextHistory(before,limit,this.#conversation,this.#inputIds?[...this.#inputIds]:[]);}
  contextMemory(query,limit,options){return this.#host.contextMemory(query,limit,options);}
