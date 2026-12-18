@@ -1415,7 +1415,7 @@ export class FirstDemo extends DurableObject {
    if(latest?.pending&&latest.pending.running!==false||latest?.pending?.sequence!==state.pending?.sequence||
       latest?.pending?.index!==state.pending?.index||latest?.nextAt!=null&&latest.nextAt-Date.now()<60_000)return {ready:false,reason:"foreground"};
    const gemini=await probe("gemini");
-   const result={ready:!!(cloudflare.native||cloudflare.structured||gemini.native||gemini.structured),
+   const result={ready:!!(cloudflare.native||cloudflare.structured||cloudflare.json||gemini.native||gemini.structured||gemini.json),
      source:this.env.DEMO_SOURCE_SHA,at:now,cloudflare,gemini};
    if(result.ready)await this.ctx.storage.put(formatKey,result);
    return result;
@@ -1424,7 +1424,7 @@ export class FirstDemo extends DurableObject {
    const review=await this.ctx.storage.get(formatKey);
    if(!review?.ready||review.source!==this.env.DEMO_SOURCE_SHA||review.at<Date.now()-14*86400000)return undefined;
    return Object.fromEntries(["cloudflare","gemini"].map(route=>[route,Object.fromEntries(
-     ["native","structured"].flatMap(mode=>{
+     ["native","structured","json"].flatMap(mode=>{
        const result=review[route]??{};
        const profile=result[mode+"Profile"];
        if(result[mode]===true)return [[mode,true],...(["typed","compact"].includes(profile)?[[mode+"Profile",profile]]:[])];

@@ -16,6 +16,8 @@ const envelope=z.strictObject({
  ...controls
 });
 const documentedTools=["event","reply","gmail","storage","secret","infisical","experience","github","memory","journal","history","work"];
+const compatibilityTools=["event","reply","github","memory","journal","history","work"];
+const compatibilityKeys=new Set("op id path event_id chat_id text method limit before offset afterMs fresh revision query api".split(" "));
 const withoutMachineBounds=(name,value)=>
  ["minimum","maximum"].includes(name)&&Math.abs(value)===Number.MAX_SAFE_INTEGER?undefined:value;
 function schemaOf(value){
@@ -24,9 +26,10 @@ function schemaOf(value){
 }
 const schemas=Object.fromEntries(Object.entries(argumentSchemas).map(([tool,args])=>[tool,
  schemaOf(z.strictObject({tool:z.enum([tool]),arguments:args}))]));
-function sharedArguments(tools){
+function sharedArguments(tools,compatibility=false){
  const grouped={};
  for(const tool of tools)for(const [key,shape] of Object.entries(schemas[tool].properties.arguments.properties)){
+   if(compatibility&&(!compatibilityKeys.has(key)||!shape.type))continue;
    const typeShapes=shape.anyOf??[shape];
    for(const variant of typeShapes){
      // Operation-specific enum values, required fields and combinations stay
@@ -42,18 +45,23 @@ function sharedArguments(tools){
    return [key,variants.some(type=>!type.type)?{}:variants.length>1?{anyOf:variants}:variants[0]];
  }));
 }
-function approximate(tools){
+function approximate(tools,compatibility){
  const schema=schemaOf(z.strictObject({tool:z.enum(tools),arguments:z.looseObject({})}));
- schema.properties.arguments.properties=sharedArguments(tools);
+ schema.properties.arguments.properties=sharedArguments(tools,compatibility);
  return schema;
 }
-function projection(profile){
+function projection(profile,compatibility=false){
  const schema=schemaOf(envelope),all=Object.keys(fields);
- schema.properties.actions.items=profile==="compact"?approximate(all):
-   {anyOf:[...documentedTools.map(tool=>schemas[tool]),approximate(all.filter(tool=>!documentedTools.includes(tool)))]};
+ const exact=compatibility?compatibilityTools:documentedTools;
+ schema.properties.actions.items=profile==="compact"?approximate(all,compatibility):
+   {anyOf:[...exact.map(tool=>schemas[tool]),approximate(all.filter(tool=>!exact.includes(tool)),compatibility)]};
  return schema;
 }
 const profiles={typed:projection("typed"),compact:projection("compact")};
+// Gemini's schema compiler rejects a broad projection of heterogeneous
+// optional fields. Its wire grammar admits every tool and additional named
+// arguments; the complete textual contract and local validator remain shared.
+const geminiProfiles={typed:projection("typed",true),compact:projection("compact",true)};
 
 export function decisionModes(route,candidate,verified,preferredMode){
  if(candidate.decisionMode==="native")return ["native","structured","json"];
@@ -62,7 +70,8 @@ export function decisionModes(route,candidate,verified,preferredMode){
  if(candidate.decisionMode==="json"||!known[route]||candidate.model&&candidate.model!==known[route])return ["json","json"];
  const modes=["native","structured"].filter(mode=>verified?.[mode]!==false);
  modes.sort((a,b)=>Number(verified?.[b]===true)-Number(verified?.[a]===true));
- const available=[...modes,"json",...(modes.length?[]:["json"])];
+ const available=verified?.json&&!modes.some(mode=>verified?.[mode]===true)?["json",...modes]:
+   [...modes,"json",...(modes.length?[]:["json"])];
  const index=available.indexOf(preferredMode);
  return index>0?[available[index],...available.slice(0,index),...available.slice(index+1)]:available;
 }
@@ -92,7 +101,8 @@ export function wireInstruction(mode,failure){
 
 export function decisionRequest(route,mode,system,context,model,profile="typed"){
  const body=requestBody(route,system,context,model);
- const schema=profile==="compact"||route==="groq"?profiles.compact:profiles.typed;
+ const selectedProfiles=route==="gemini"?geminiProfiles:profiles;
+ const schema=profile==="compact"||route==="groq"?selectedProfiles.compact:selectedProfiles.typed;
  if(route==="gemini"){
    if(mode==="native"){
      delete body.generationConfig.responseMimeType;
@@ -167,11 +177,10 @@ export async function decisionProbe(route,invoke){
    {action:"memory",op:"search",query:"paper lantern"},{action:"github",path:"/contents/README.md"},
    {action:"journal",op:"list"}
  ];
- const context=route==="groq"?
-   "Synthetic test with no tool execution. Submit exactly this ordered decision, omitting every unspecified argument: "+
-     JSON.stringify({actions:expected.map(({action,...args})=>({tool:action,arguments:args})),again:true}):
-   "Synthetic test, with no tool execution. In order: history with limit 4; event read using inputId telegram:123; memory search for paper lantern; github with path /contents/README.md; journal list. Set again to true.";
- for(const mode of ["native","structured"]){
+ const context="Synthetic test with no tool execution. Submit exactly this ordered decision, omitting every unspecified argument: "+
+   JSON.stringify({actions:expected.map(({action,...args})=>({tool:action,arguments:args})),again:true});
+ for(const mode of ["native","structured","json"]){
+   if(mode==="json"&&(route==="groq"||results.native||results.structured))break;
    const system="Exercise the decision format. This isolated probe never executes tools."+wireInstruction(mode);
    const run=async profile=>{
      const body=decisionRequest(route,mode,system,context,undefined,profile);
@@ -182,7 +191,7 @@ export async function decisionProbe(route,invoke){
      catch{return {status:503};}
    };
    let profile=route==="groq"?"compact":"typed",result=await run(profile);
-   if(route!=="groq"&&[400,415,422].includes(result?.status)){
+   if(mode!=="json"&&route!=="groq"&&[400,415,422].includes(result?.status)){
      profile="compact";
      result=await run(profile);
    }
@@ -193,7 +202,7 @@ export async function decisionProbe(route,invoke){
    results[mode+"Profile"]=profile;
    results[mode+"Status"]=result?.status??(result?.raw!=null||result?.data!=null?200:undefined);
    results[mode+"Result"]=success?"verified":reason??"probe_mismatch";
-   if(route==="groq"&&issue)results[mode+"Issue"]=issue;
+   if(issue)results[mode+"Issue"]=issue;
  }
  return results;
 }

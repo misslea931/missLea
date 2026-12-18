@@ -56,8 +56,10 @@ test("all tools and fields are exposed in typed and compact provider contracts",
      for(const [tool,names] of Object.entries(fields)){
        const branch=branches.find(item=>item.properties.tool.enum.includes(tool));
        assert.ok(branch,tool);
-       for(const name of names.split(" ").filter(Boolean))
-         assert.ok(Object.hasOwn(branch.properties.arguments.properties,name),tool+"."+name);
+       for(const name of names.split(" ").filter(Boolean)){
+         const args=branch.properties.arguments;
+         assert.ok(Object.hasOwn(args.properties,name)||route==="gemini"&&args.additionalProperties!==false,tool+"."+name);
+       }
      }
    }
  }
@@ -175,4 +177,15 @@ test("capability probe validates actionable order and retries an unsupported sch
    assert.equal(checked.structured,true);
    assert.equal(checked.structuredProfile,"typed");
  }
+});
+
+test("JSON fallback can establish a working route after provider schema rejection",async()=>{
+ const checked=await decisionProbe("gemini",async(_route,body)=>{
+   if(body.tools||body.generationConfig?.responseJsonSchema)return {status:400};
+   return {raw:JSON.stringify(mixed)};
+ });
+ assert.equal(checked.native,false);
+ assert.equal(checked.structured,false);
+ assert.equal(checked.json,true);
+ assert.deepEqual(decisionModes("gemini",{},{json:true,native:false,structured:false}),["json"]);
 });
