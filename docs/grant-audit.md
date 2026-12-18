@@ -8,7 +8,7 @@
 | GitHub | Public source, public organization site and private deployment repository. The public source runs runtime CI and Atlas publication. The private repository contains the active vault, browser, adapters and release workflow. | App installation and renewable user token cover both public repositories. Organization-level Actions secret inventory was denied. Web access has a separate lifetime. |
 | Google | Dedicated Personal mode clients for Drive and Gmail. The current Gmail consent includes settings. The previous Actions copy was removed without revoking the live Google project. Gemini remains a model route. | Drive listed zero live files after cleanup. API grants do not inventory Google Cloud projects or account-level credentials. |
 | Backblaze | The active dedicated bucket retains its original name and data grant. No file versions remained at verification. | The bucket key cannot audit or revoke all account keys. |
-| Infisical EU | Dedicated runtime project and project-managed machine identity. Cloud adapter implemented and tested with synthetic records. | Live enrollment and remote write verification are pending. The owner recovery projects remain separate. |
+| Infisical EU | Dedicated runtime project and project-managed machine identity. On 18 December, live enrollment and remote create/list/update/recover/delete succeeded. | The owner recovery projects remain separate. [Verification](https://github.com/misslea931/misslea-operator/actions/runs/50322996360). |
 | Communication and services | Bot API and webhook, Gmail observer, Workers AI, Gemini, Browser Run and the Ackuna account continue to serve the active instance. | The telephone and user Telegram account are deferred. |
 
 ## Removal evidence

@@ -23,6 +23,8 @@ The dedicated EU project holds encrypted copies of broker-managed handles. The b
 
 The adapter uses [Universal Auth](https://infisical.com/docs/documentation/platform/identities/universal-auth) via a private service and binds ciphertext to its project, environment, path and name. The original encryption key is required. The model receives operation receipts. Owner recovery data and GitHub login factors reside outside this project. See the [inventory](grant-audit.md) for verified availability.
 
+18 December 2026 update: project-managed `misslea-cloud` was enrolled in `misslea-runtime` EU. The private broker's complete temporary encrypted record cycle passed. The dedicated project uses the available Member role, with the administrative identities separate. [Live operation evidence](https://github.com/misslea931/misslea-operator/actions/runs/50322996360).
+
 ## Events and sleep
 
 The original FirstDemo object owns the wake clock. The agent can change config id `wake` or replace `onEvent`. The current rule fields are source, role, kind, sender, chat and contains. The first matching rule decides. Missing rules defer by default. Evaluation does not call an LLM. A selected event advances the alarm, or requests a follow-up if the current turn is in progress. Operational pause wins. `listen` cancels the normal timer and can last indefinitely. A routine idle turn without a time uses the current idle fallback. It initially defaults to two hours.
