@@ -304,6 +304,27 @@ test("a rejected #91-style tool decision preserves repair and switches format ac
  assert.ok(next.events.some(event=>event.kind==="context"&&event.data.coverage?.inputs[0].id==="telegram:8"));
 });
 
+test("repairing a malformed tool keeps the same available evidence budget",async()=>{
+ const history=Array.from({length:18},(_,index)=>({seq:index+1,role:index%2?"lea":"owner",text:`Turn ${index} ${String(index).padEnd(900,"t")}`}));
+ const result=await play([{actions:[{tool:"gmail",arguments:{op:"send",subject:"Fixture"}}]},{actions:[]}],history,false,{},[owner]);
+ const contexts=result.events.filter(event=>event.kind==="context").map(event=>event.data);
+ assert.equal(contexts.length,2);
+ assert.equal(contexts[0].maxRequestBytes,contexts[1].maxRequestBytes);
+ const whole=context=>context.coverage.history.filter(row=>row.coverage==="text").length;
+ assert.ok(whole(contexts[0])>4);
+ assert.ok(whole(contexts[1])>=whole(contexts[0])-1);
+});
+
+test("new working notes do not reset unchanged-observation progress across #91-style reads",async()=>{
+ const input={...owner,inputId:"telegram:8"},checkpoints=[];
+ const plans=Array.from({length:5},(_,i)=>({actions:[{tool:"event",arguments:{op:"read",id:input.inputId}}],again:true,workingNote:`Observation ${i}`}));
+ const result=await play(plans,[],false,{...segmentChannel,readEvent:async()=>({id:input.inputId,eventExact:{format:"text",text:input.text}}),
+   checkpoint:async encoded=>{checkpoints.push(JSON.parse(encoded));return true;}},[input],jsonRoute,{segment:segmentFixture()});
+ assert.equal(result.result.continuationReason,"no_progress");
+ assert.equal(checkpoints.at(-1).progress.withoutProgress,2);
+ assert.equal(checkpoints.at(-1).workingNote,"Observation 2");
+});
+
 test("Groq quota falls back with the same input and Gmail never reaches the Groq route",async()=>{
  const model="openai/gpt-oss-120b";
  const routes=[{provider:"groq",model},{provider:"cloudflare",decisionMode:"json"}];

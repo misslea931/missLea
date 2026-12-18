@@ -321,7 +321,7 @@ export async function think(env,io,job){
          history:privateResults?history:history.filter(row=>!row.providerRestricted),
          memories:privateResults?memories:memories.filter(row=>!row.providerRestricted),system,
          candidate:contextCaps.has(key)?{...candidate,contextBytes:contextCaps.get(key)}:candidate,
-         serializeRequest,reduction:repair&&candidateRoute!=="groq"?0.65:1,progress:{...progress.view(),
+         serializeRequest,progress:{...progress.view(),
            workingNote:workingNotePrivate&&!privateResults?undefined:workingNote}});
        const {encoded,inputBytes,maxRequestBytes,omitted}=context;
        await mark(io,"context",{...request,inputBytes,maxRequestBytes,omitted,events:events.length,
@@ -418,7 +418,6 @@ export async function think(env,io,job){
        if(rejection)stats.formatRecovered++;
        preferredModes.set(key,mode);
        if(plan.workingNote!==undefined){
-         iterationMaterial||=workingNote!==plan.workingNote;
          workingNote=plan.workingNote;
          workingNotePrivate=privateResults;
        }
