@@ -238,6 +238,8 @@ class Channel extends RpcTarget{
    return result;
  }
  ping(){return true;}
+ ownerContact(){return {telegram:{recipient:"owner",verified:/^\d+$/.test(String(this.#host.env.TELEGRAM_OWNER_ID??""))},
+   email:{verified:false,status:"unconfigured"}};}
  memoryHealth(){return this.#host.memoryHealth();}
  contextHistory(before,limit){return this.#host.contextHistory(before,limit,this.#conversation,this.#inputIds?[...this.#inputIds]:[]);}
  contextMemory(query,limit,options){return this.#host.contextMemory(query,limit,options);}
@@ -1361,6 +1363,12 @@ export class FirstDemo extends DurableObject {
  async probe(){
    return this.env.AGENT.check(new Channel(this,null));
  }
+ async verifyTools(phase){
+   if(!["read","storage","mail","credentials","management","browser"].includes(phase))return {error:"verification_phase"};
+   const state=await this.ctx.storage.get(key);
+   if(!state||state.pending||state.nextAt!=null&&state.nextAt-Date.now()<120000)return {error:"foreground"};
+   return this.env.AGENT.verifyTools(phase,new Channel(this,null));
+ }
  async recheckParkedSegment({sequence,segment,expectedAt,reason,reconcile}={}){
    if(!Number.isSafeInteger(sequence)||!Number.isSafeInteger(segment)||!Number.isSafeInteger(expectedAt))return {ok:false};
    if(await this.ctx.storage.getAlarm()!==expectedAt)return {ok:false};
@@ -1643,6 +1651,10 @@ export default {async fetch(req,env){
  }
  if(req.method!=="POST")return json({},405);
  if(path==="/core-evaluate")return json(await stub.evaluateDecisionFormats());
+ if(path==="/core-tool-verify"){
+   let request;try{request=await req.json();}catch{return json({error:"verification_phase"},400);}
+   return json(await stub.verifyTools(request?.phase));
+ }
  if(path==="/core-benchmark-infer"){
    let request;try{request=await req.json();}catch{return json({status:400,resource:"benchmark_body"});}
    return json(await stub.benchmarkInference(request));

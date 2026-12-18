@@ -57,3 +57,5 @@ Example configuration shapes use placeholders only. Registering a profile by its
 | Continuity | Recovery can pause or restore code. The host validates live wake authority, deduplicates Telegram update IDs and avoids replay of uncertain writes. The initial idle and interruption fallbacks are two hours and can be changed independently. | Preserve one identity and prevent duplicate external effects. Recovery cannot reverse lost data, publication or provider actions. The seed can choose any supported delay or pause. |
 
 [Release evidence](first-demo-status.md) includes controlled checks and ordinary operation.
+
+[Technical tool verification](tool-verification.md) describes the operation catalogue, isolated regressions, live verification and owner contact metadata.

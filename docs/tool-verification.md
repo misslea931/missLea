@@ -1,0 +1,11 @@
+# Technical tool verification
+
+The catalogue regression in `runtime/test/tool-verification.mjs` enumerates the declared actions and operations, verifies equivalent JSON, structured and native Decision Protocol envelopes and checks dispatch through the ordinary Agent executor. The isolated D1 fixture performs actual Living Memory mutations and checks their results. Existing Workerd and broker tests cover wake controls, execution leases, resource accounting, transport, credentials and provider adapters.
+
+An authenticated operator can run the private control workflow action `tool-verify`. It invokes fixed phases `read`, `storage`, `mail`, `credentials`, `management`, and `browser` through the live Host, Agent and Broker. The endpoint accepts only a phase name. Commands and unique fixture names are generated internally. Results contain assertions, HTTP statuses and bounded error codes. Personal content and runtime credentials are omitted. The diagnostic requires an idle wake and sufficient time before the next alarm. It does not create a wake or decision receipt. The workflow compares the wake, reply, memory write and schedule counters before and after the operation.
+
+Fixtures are scoped to a unique file, B2 object version, Gmail draft, credential/config handle, backup, temporary Worker, GitHub ref and browser profile. Cleanup targets the same identities. Sending mail, publishing a Journal entry, modifying real memory, rotating existing authorization, changing the wake policy and deploying the active Agent via `patch` are covered by isolated tests or separately documented historical receipts. Arbitrary REST routes remain subject to provider permissions and method constraints.
+
+`inventory` includes `ownerContact` from the trusted Host. The Telegram recipient alias `owner` reflects the configured owner identity. The email contact currently reports `unconfigured`. The Gmail identity checked by `gmail grant` is Miss Lea's own mailbox. A verified owner email has not been enrolled.
+
+The tool catalogue requires an HTTPS URL for browser navigation/new tabs and rejects request bodies on GET and HEAD for direct `fetch` and raw Gmail. The broker independently rejects invalid raw Gmail read arguments before OAuth. Models, reasoning profiles and cognitive instructions are unchanged.

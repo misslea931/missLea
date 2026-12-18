@@ -7,6 +7,7 @@ import {decode,int,object,text} from "./tool-catalog.mjs";
 import {decisionModes,decisionProfile,decisionRequest,readDecision,wireInstruction} from "./decision-protocol.mjs";
 import {evaluateWakePolicy,probeWakePolicy,routeEvent} from "./wake-policy.mjs";
 import {createProgress,isObservation} from "./progress.mjs";
+import {verifyTools} from "./tool-verification.mjs";
 import {allowedInference,protectInference,workspaceEvent,workspaceTool} from "./inference-policy.mjs";
 import {toolContractInstruction} from "./tool-contract.mjs";
 export {decode};
@@ -54,6 +55,11 @@ export async function execute(env,io,d,meta={}){
  case "help":return io.help(d);
  case "runtime":return io.runtime(d);
  case "observe":return io.observe();
+ case "inventory":{
+   const result=await broker(env,d,meta.signal);
+   if(result?.value&&io.ownerContact)result.value={...result.value,ownerContact:await io.ownerContact()};
+   return result;
+ }
  case "event":return d.op==="read"?io.readEvent(d):io.settleEvent(d);
  case "work":return io.executionWork(d);
  case "journal":return runJournal(command=>broker(env,command,meta.signal),d);
@@ -620,6 +626,7 @@ export default class MissLea extends WorkerEntrypoint{
    }catch{return {wake:false,reason:"policy_unavailable"};}
  }
  async wake(job,io){return think(this.env,io,job);}
+ async verifyTools(phase,io){return verifyTools(phase,action=>execute(this.env,io,action));}
  async check(io){
    const info=await execute(this.env,io,{action:"inventory"});
    const db=io.memoryHealth?await io.memoryHealth():await this.env.MEMORY_DB.prepare("SELECT count(*) AS n FROM living_memory").first();

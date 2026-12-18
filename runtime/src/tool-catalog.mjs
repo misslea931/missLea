@@ -143,7 +143,8 @@ function valid(d){
  case "sql":return text(d.sql)&&(!("args" in d)||Array.isArray(d.args));
  case "sleep":return Number.isFinite(d.minutes)&&delay(d.minutes*60000);
  case "telegram":return text(d.method)&&/^[a-z][a-z0-9]*$/i.test(d.method)&&(!("body" in d)||object(d.body));
- case "fetch":return text(d.url)&&URL.canParse(d.url)&&new URL(d.url).protocol==="https:";
+ case "fetch":return text(d.url)&&URL.canParse(d.url)&&new URL(d.url).protocol==="https:"&&
+   (!("body" in d)||!["GET","HEAD"].includes((d.method??"GET").toUpperCase()));
  case "patch":return text(d.find)&&typeof d.replacement==="string";
  case "help":return d.op==="request"?text(d.text):d.op==="list"||text(d.id);
  case "runtime":{
@@ -160,7 +161,7 @@ function valid(d){
    (d.op!=="promote"||text(d.candidate))&&(d.op!=="acquire"||text(d.field))&&
    (!["acquire","use","revoke"].includes(d.op)||text(d.path));
  case "infisical":return d.op==="list"||text(d.name)&&(!["create","update","restore"].includes(d.op)||text(d.id));
- case "browser":return (d.op==="list"||text(d.id))&&(d.op!=="go"||text(d.url))&&
+ case "browser":return (d.op==="list"||text(d.id))&&(!["go","newTab"].includes(d.op)||text(d.url))&&
    (!["click","fill"].includes(d.op)||text(d.selector))&&(d.op!=="press"||text(d.key))&&
    (d.op!=="fill"||text(d.handle)!==(typeof d.text==="string"));
  case "storage":return ["drive","b2"].includes(d.service)&&(d.op!=="save"||"data" in d)&&
@@ -170,7 +171,7 @@ function valid(d){
  case "github":return githubPath(d.path);
  case "cloudflare":return text(d.path);
  case "gmail":
-   if(!d.op)return true;
+   if(!d.op)return !("body" in d)||!["GET","HEAD"].includes((d.method??"GET").toUpperCase());
    if("path" in d||"method" in d||"body" in d)return false;
    if(["import","insert"].includes(d.op))return text(d.mimeFile);
    if(["send","draft"].includes(d.op))return text(d.mimeFile)?
@@ -191,7 +192,7 @@ const operationRequirements={
  backup:{create:"id",read:"id",inspect:"id",restore:"id",delete:"id",export:"id",import:"id archive"},
  secret:{generate:"id origin",describe:"id",promote:"id candidate",acquire:"id path field",rotate:"id",use:"id path",revoke:"id path",forget:"id"},
  infisical:{create:"name id",update:"name id",describe:"name",restore:"name id",delete:"name"},
- browser:{open:"id",go:"id url",read:"id",click:"id selector",fill:"id selector",press:"id key",save:"id",restore:"id",close:"id",status:"id"},
+ browser:{open:"id",go:"id url",newTab:"id url",read:"id",click:"id selector",fill:"id selector",press:"id key",save:"id",restore:"id",close:"id",status:"id"},
  gmail:{parts:"message",mime:"message",attachment:"message",proof:"message origin kind",fileRead:"file",fileDelete:"file",insert:"mimeFile",import:"mimeFile"},
  storage:{save:"data",api:"path",delete:"fileId"}
 };
