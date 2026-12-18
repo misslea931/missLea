@@ -325,6 +325,20 @@ test("new working notes do not reset unchanged-observation progress across #91-s
  assert.equal(checkpoints.at(-1).workingNote,"Observation 2");
 });
 
+test("a failing previously preferred native format tries verified JSON before parking #91",async()=>{
+ const route={provider:"cloudflare"},key=JSON.stringify(route),input={...owner,inputId:"telegram:8"};
+ const settings={segment:segmentFixture(),decisionFormats:{cloudflare:{json:true}},resume:{preferredModes:{[key]:"native"}}};
+ const unavailable={mockProviderResponse:{status:503}};
+ const result=await play([unavailable,{actions:[]}],[],false,segmentChannel,[input],[route],settings);
+ assert.equal(result.result.code,"no_action");
+ assert.ok(result.inputs[0].body.tools);
+ assert.equal(result.inputs[1].body.response_format.type,"json_object");
+ assert.ok(result.events.some(event=>event.kind==="format_fallback"&&event.data.nextMode==="json"));
+ const resumed=await play([{actions:[]}],[],false,segmentChannel,[input],[route],{...settings,
+   resume:{...settings.resume,providerDelay:{cloudflare:{reason:"provider_unavailable"}}}});
+ assert.equal(resumed.inputs[0].body.response_format.type,"json_object");
+});
+
 test("Groq quota falls back with the same input and Gmail never reaches the Groq route",async()=>{
  const model="openai/gpt-oss-120b";
  const routes=[{provider:"groq",model},{provider:"cloudflare",decisionMode:"json"}];

@@ -301,7 +301,11 @@ export async function think(env,io,job){
        await mark(io,"skip",{...ref,reason:"exhausted"});
        continue;
      }
-     let modes=decisionModes(candidateRoute,candidate,job.decisionFormats?.[candidateRoute],preferredModes.get(key));
+     const verifiedFormats=job.decisionFormats?.[candidateRoute];
+     const preferred=preferredModes.get(key);
+     if(!candidate.decisionMode&&preferred&&verifiedFormats?.[preferred]!==true&&verifiedFormats?.json===true&&
+        providerDelay[candidateRoute]?.reason==="provider_unavailable")preferredModes.set(key,"json");
+     let modes=decisionModes(candidateRoute,candidate,verifiedFormats,preferredModes.get(key));
      if(priorRepair?.mode&&modes.length>1)modes=[...modes.filter(mode=>mode!==priorRepair.mode),...modes.filter(mode=>mode===priorRepair.mode)];
      let repair=priorRepair??rejection;
      const rememberRepair=(failure,mode)=>{
@@ -311,7 +315,8 @@ export async function think(env,io,job){
        repairStates.set(key,repair);
        rejection=repair;
      };
-     for(const mode of modes){
+     for(let modeIndex=0;modeIndex<modes.length;modeIndex++){
+       const mode=modes[modeIndex];
        const request={...ref,attempt:++attempt,mode};
        const system=instruction(mode,repair);
        const profile=job.decisionFormats?.[candidateRoute]?.[mode+"Profile"];
@@ -388,6 +393,16 @@ export async function think(env,io,job){
          }
          await mark(io,"reject",{...request,reason:"empty",status:result?.status});
          await journal(io,"decision_rejected",{...request,reason:"provider",status:"rejected",providerStatus:result?.status});
+         if((result?.status===408||result?.status>=500&&result.status<=599)&&verifiedFormats?.[mode]!==true){
+           const alternative=modes.findIndex((other,index)=>index>modeIndex&&verifiedFormats?.[other]===true);
+           if(alternative>=0){
+             const [fallback]=modes.splice(alternative,1);
+             modes.splice(modeIndex+1,0,fallback);
+             preferredModes.set(key,fallback);
+             await mark(io,"format_fallback",{...request,nextMode:fallback,reason:"provider_unavailable"});
+             continue;
+           }
+         }
          continue candidates;
        }
        // Only recover an exact read of a Gmail notification offered to this model.
