@@ -276,11 +276,32 @@ test("a transient ready route retries before another route's daily budget reset"
  assert.deepEqual(a.inputs.map(request=>request.provider),["cloudflare","gemini"]);
  assert.deepEqual(a.sends,[]);
  assert.equal(checkpoint.length,1);
- const recovered=await play([quota,{actions:[]}],[],false,segmentChannel,[owner],routes,
+ const recovered=await play([{actions:[]}],[],false,segmentChannel,[owner],routes,
    {segment:segmentFixture(),resume:checkpoint[0]});
+ assert.deepEqual(recovered.inputs.map(request=>request.provider),["gemini"]);
  assert.equal(recovered.result.code,"no_action");
  assert.equal(recovered.result.continuation,undefined);
  assert.deepEqual(recovered.sends,[]);
+});
+
+test("a rejected #91-style tool decision preserves repair and switches format across segments",async()=>{
+ const model="openai/gpt-oss-120b",routes=[{provider:"groq",model}];
+ const settings={segment:segmentFixture(),groqModels:[model],privateInferenceRoutes:["cloudflare","groq"]};
+ const claimed={...owner,inputId:"telegram:8"},checkpoint=[];
+ const invalid={actions:[{tool:"gmail",arguments:{op:"send",subject:"Fixture"}}]};
+ const quota={mockProviderResponse:{status:429,retryAt:Date.now()+60_000}};
+ const first=await play([invalid,quota],[],false,{...segmentChannel,checkpoint:async encoded=>{checkpoint.push(JSON.parse(encoded));return true;}},[claimed],routes,settings);
+ assert.equal(first.result.continuationReason,"provider_budget");
+ const saved=checkpoint.at(-1),error=Object.values(saved.repairStates)[0];
+ assert.equal(error.tool,"gmail");
+ assert.equal(error.mode,"structured");
+ assert.equal(error.count,1);
+ const reset={...saved,routeWaits:{}};
+ const next=await play([{actions:[]}],[],false,segmentChannel,[claimed],routes,{...settings,resume:reset});
+ assert.equal(next.result.code,"no_action");
+ assert.equal(next.inputs[0].body.response_format.type,"json_object");
+ assert.match(next.inputs[0].system,/gmail/);
+ assert.ok(next.events.some(event=>event.kind==="context"&&event.data.coverage?.inputs[0].id==="telegram:8"));
 });
 
 test("Groq quota falls back with the same input and Gmail never reaches the Groq route",async()=>{

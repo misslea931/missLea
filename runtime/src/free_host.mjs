@@ -1,4 +1,5 @@
 import {groqModels,infer,privateInferenceRoutes} from "./llm-router.mjs";
+import {benchmarkAdmission} from "./benchmark-admission.mjs";
 export {infer} from "./llm-router.mjs";
 import {archive,traceName,setupArchive,purge,append,readArchive,reader,recorder,scrub,derivePrivateKey} from "./trace.mjs";
 import {enqueue,publish} from "./publish.mjs";
@@ -13,10 +14,11 @@ import {setupLifecycle,claimInputs,recoverInterrupted,recoverSegment,finishInput
  persistDecision,startAction,completeAction,settleInput,lastWork,inspectWork,recoverAuditedInputs,retireLifecycle,
  sealIntents,readSealedIntent,openIntent,readInput,readWaitingTelegram,sealCheckpoint,persistCheckpoint,resumeExecution,
  sealWorkingNote,readWorkingNote,unseenWakeInputs,previousProgress,sealResult,openResult,readSealedResult,pageWork,
- openIntentJson,expandWork,claimDelivery,switchExecutionScope} from "./lifecycle.mjs";
+ openIntentJson,expandWork,claimDelivery,switchExecutionScope,supersedeScope} from "./lifecycle.mjs";
 import {claimWakeRouteRetries,discardDequeuedWakeRoutes,expectedWakeAlarm,finishWakeRouteRetry,finishWakeSchedule,
  isDirectTelegramMessage,pruneWakeIngress,queueWakeRouteRetry,resolveWakeRoute,routeAcceptedWake,saveWakeIngress,scheduleWake,
  setupWakeIngress,takeWakeTrigger,wakeIngress,wakeRouteRetryAt} from "./wake-policy.mjs";
+import {accountCloudflareInference,gemmaNeurons,reserveCloudflareInference} from "./inference-budget.mjs";
 import {DurableObject,RpcTarget,WorkerEntrypoint} from "cloudflare:workers";
 export {Dreaming};
 
@@ -33,11 +35,14 @@ const segmentLimits={models:8,actions:40,external:12,milliseconds:60000};
 const firstSegmentDelay=1500;
 const maxSegmentDelay=300000;
 const dayMs=86400000;
-const foregroundNeurons=8000;
 const gemmaModel="@cf/google/gemma-4-26b-a4b-it";
 const segmentTimedOut=Symbol("segment_watchdog");
-const gemmaNeurons=(input,output)=>Math.ceil((9091*input+27273*output)/1000000);
 const bytes=new TextEncoder();
+function estimateGemma(input){
+ const requested=input?.max_completion_tokens??input?.max_tokens;
+ const cap=Number.isSafeInteger(requested)&&requested>0?Math.min(requested,32768):4096;
+ return gemmaNeurons(Math.ceil(bytes.encode(JSON.stringify(input)).length/2),cap);
+}
 const addCounters=(a={},b={})=>Object.fromEntries([...new Set([...Object.keys(a),...Object.keys(b)])]
  .map(k=>[k,(Number.isSafeInteger(a[k])?a[k]:0)+(Number.isSafeInteger(b[k])?b[k]:0)]));
 function captureUsage(usage,stats){
@@ -103,7 +108,7 @@ function chooseInferenceScope(sql,pending,messages,triggers,now,resuming){
  if(!scopes.length)scopes.push(emptyScope);
  const ready=scopes.filter(scope=>scopeTime(pending,scope)<=now);
  const active=ready.find(scope=>scope.id===pending.scope);
- const selected=active??ready.find(scope=>scope.messages.some(message=>triggers.includes(message.inputId)))??ready[0];
+ const selected=ready.find(scope=>scope.messages.some(message=>triggers.includes(message.inputId)))??active??ready[0];
  if(!selected)return {due:Math.min(...scopes.map(scope=>scopeTime(pending,scope)))};
  switchExecutionScope(sql,pending.sequence,pending.scope,selected.id);
  pending.scope=selected.id;
@@ -263,23 +268,20 @@ class Channel extends RpcTarget{
    return this.#execute(sql=>completeAction(sql,this.#host.env,this.#sequence,id,receipt,Date.now(),sealed));
  }
  async settleEvent(d){
-   if(this.#inputIds&&!this.#inputIds.has(d?.id))return {error:"event_not_current"};
-   return await this.#execute(sql=>{
-     const result=settleInput(sql,this.#sequence,d?.id,d?.op,d?.afterMs,Date.now());
-     if(result.status==="resolved"&&d.id.startsWith("telegram:")){
-       sql.exec("UPDATE wake_replies SET status='closed' WHERE update_id=? AND sequence=? AND status='open'",
-         Number(d.id.slice(9)),this.#sequence);
-     }
-     return result;
-   })||{error:"expired"};
+   return this.#host.channelEventDisposition(this.#sequence,this.#token,this.#conversation,this.#scope,
+     this.#inputIds?[...this.#inputIds]:[],d);
  }
  async readEvent(d){
-   if(this.#inputIds&&!this.#inputIds.has(d?.id))return {error:"event_not_current"};
-   const page=await this.#execute(sql=>readInput(sql,this.#sequence,d?.id,d?.offset,Date.now()));
+   const page=await this.#execute(sql=>{
+     const current=this.#inputIds?.has(d?.id),row=this.#host.relatedInput(this.#conversation,this.#scope,d?.id);
+     if(!current&&!row)return {error:"event_not_current"};
+     return readInput(sql,this.#sequence,d?.id,d?.offset,Date.now(),!current&&!!row);
+   });
    if(!page)return {error:"expired"};
    if(page.error)return page;
    const {id,...eventExact}=page;
-   return {id,eventExact};
+   const related=this.#host.relatedInput(this.#conversation,this.#scope,id);
+   return {id,eventExact,...(related?.restricted?{privateContext:true}:{})};
  }
  async executionWork(d){
    const view=await this.#execute(sql=>{
@@ -324,16 +326,20 @@ class Channel extends RpcTarget{
  async model(route,system="",context="",model,input){
    if(!["cloudflare","gemini","groq"].includes(route)||typeof system!=="string"||typeof context!=="string")return {};
    if(this.#workspace&&route!=="cloudflare")return {status:403,resource:"source_policy"};
+   if(route==="cloudflare"&&this.#host.env.FREE_CLOUDFLARE_VERIFIED!=="yes")return {status:403,resource:"cloudflare_free_admission"};
    if(route==="groq"&&!groqModels(this.#host.env).includes(model??groqModels(this.#host.env)[0]))return {status:403};
    const priced=route==="cloudflare"&&(!model||model===gemmaModel);
-   const cap=Number.isSafeInteger(input?.max_tokens)&&input.max_tokens>0?Math.min(input.max_tokens,32768):4096;
-   const estimate=priced?gemmaNeurons(Math.ceil(bytes.encode(JSON.stringify(input??requestBody(route,system,context,model))).length/2),cap):0;
+   const estimate=priced?estimateGemma(input??requestBody(route,system,context,model)):0;
    const name=model==="list"?null:route==="groq"?"groq":route==="cloudflare"?(!model||model===gemmaModel?"gemma":"otherCF"):
      (!model||model===this.#host.env.GEMINI_FREE_MODEL?"gemini":"otherGoogle");
    const reserved=await this.#host.reserveInference(this.#sequence,this.#token,route,estimate,name);
-   if(!reserved?.day)return reserved||{};
+   if(!reserved?.day){
+     if(reserved?.resource)this.#note("resource_accounting",{route,name,accounting:"not_admitted",...reserved},true);
+     return reserved||{};
+   }
    const r=await infer(this.#host.env,route,system,context,model,input,this.#note);
-   await this.#host.accountInference(this.#sequence,this.#token,reserved.day,estimate,r,name!==null);
+   const accounting=await this.#host.accountInference(this.#sequence,this.#token,reserved,route,priced,r,name!==null);
+   if(accounting)this.#note("resource_accounting",{route,name,...accounting},true);
    if(name){
      this.stats.calls[name]++;
      if(Number.isSafeInteger(r.usage)&&r.usage>=0){this.stats.reported++;this.stats.tokens+=r.usage;}
@@ -416,12 +422,13 @@ export class FirstDemo extends DurableObject {
      const peer=Number(conversation.slice("peer:telegram:".length)),owner=Number(this.env.TELEGRAM_OWNER_ID);
      if(Number.isSafeInteger(peer))return this.sql.exec(`SELECT dialog.seq,update_id,role,text,at,wake_replies.status replyStatus,
        ${dialogRestricted} AS providerRestricted,
-       EXISTS(SELECT 1 FROM execution_inputs WHERE dialog_seq=dialog.seq AND settled_at IS NULL) AS workOpen
+       EXISTS(SELECT 1 FROM execution_inputs WHERE dialog_seq=dialog.seq AND settled_at IS NULL) AS workOpen,
+       (SELECT outcome FROM execution_inputs WHERE dialog_seq=dialog.seq AND settled_at IS NULL) AS workState,
+       dialog.seq>coalesce((SELECT max(dialog_seq) FROM execution_inputs WHERE id IN (SELECT value FROM json_each(?))),dialog.seq) AS later
        FROM dialog LEFT JOIN updates USING(update_id) LEFT JOIN wake_replies USING(update_id) LEFT JOIN dialog_provenance USING(seq)
-       WHERE length(text)>0 AND dialog.seq<? AND dialog.seq<=coalesce((SELECT max(dialog_seq) FROM execution_inputs
-         WHERE id IN (SELECT value FROM json_each(?))),?)
+       WHERE length(text)>0 AND dialog.seq<?
        AND (CASE WHEN role='lea' THEN ? ELSE ${dialogPeer} END)=?
-       ORDER BY dialog.seq DESC LIMIT ?`,end,JSON.stringify(activeIds),end,owner,peer,count).toArray().reverse();
+       ORDER BY dialog.seq DESC LIMIT ?`,JSON.stringify(activeIds),end,owner,peer,count).toArray().reverse();
    }
    return this.sql.exec(`SELECT dialog.seq,update_id,role,text,at,wake_replies.status replyStatus,${dialogRestricted} AS providerRestricted
      FROM dialog LEFT JOIN wake_replies USING(update_id) LEFT JOIN dialog_provenance USING(seq) WHERE waiting=0 AND length(text)>0 AND dialog.seq<?
@@ -440,6 +447,70 @@ export class FirstDemo extends DurableObject {
  }
  async contextMemory(query,limit,options){
    return searchMemory(this.env.MEMORY_DB,{query,limit,...options,wholeRecords:true});
+ }
+ relatedInput(conversation,scope,id){
+   if(typeof id!=="string")return null;
+   const peer=conversation?.startsWith("peer:telegram:")?Number(conversation.slice("peer:telegram:".length)):null;
+   if(!Number.isSafeInteger(peer)&&scope!=="background")return null;
+   return this.sql.exec(`SELECT i.id,i.source,i.lease,i.outcome,i.settled_at,
+     CASE WHEN i.source='external' AND json_extract(i.payload,'$.kind') IN ('gmail','drive') THEN 1 ELSE 0 END restricted
+     FROM execution_inputs i LEFT JOIN dialog ON dialog.seq=i.dialog_seq LEFT JOIN updates USING(update_id)
+     LEFT JOIN wake_replies USING(update_id) WHERE i.id=? AND (? OR i.source='telegram' AND ${dialogPeer}=?)`,
+     id,Number(scope==="background"),peer).toArray()[0]??null;
+ }
+ pendingInputs(conversation,scope,activeIds,d={}){
+   const peer=conversation?.startsWith("peer:telegram:")?Number(conversation.slice("peer:telegram:".length)):null;
+   const limit=Number.isSafeInteger(d.limit)?Math.max(1,Math.min(16,d.limit)):12;
+   const before=Number.isSafeInteger(d.before)?d.before:Number.MAX_SAFE_INTEGER;
+   const rows=this.sql.exec(`SELECT i.ordinal,i.id AS inputId,i.source,dialog.role,
+     json_extract(i.payload,'$.kind') AS kind,i.outcome AS workState,i.received_at AS receivedAt,
+     i.next_at AS nextAt,wake_replies.status AS replyStatus,
+     CASE WHEN i.source='external' AND json_extract(i.payload,'$.kind') IN ('gmail','drive') THEN 1 ELSE 0 END restricted
+     FROM execution_inputs i LEFT JOIN dialog ON dialog.seq=i.dialog_seq LEFT JOIN updates USING(update_id)
+     LEFT JOIN wake_replies USING(update_id) WHERE i.settled_at IS NULL AND i.ordinal<?
+       AND (? OR i.id IN (SELECT value FROM json_each(?)) OR i.source='telegram' AND ${dialogPeer}=?)
+     ORDER BY i.ordinal DESC LIMIT ?`,before,Number(scope==="background"),JSON.stringify(activeIds),peer,limit+1).toArray();
+   const items=rows.slice(0,limit).map(({restricted,...row})=>row);
+   return {items,before:rows.length>limit?rows[limit-1].ordinal:null,privateContext:rows.slice(0,limit).some(row=>row.restricted===1)};
+ }
+ async channelEventDisposition(sequence,token,conversation,scope,activeIds,d){
+   return this.mutate((s,now)=>{
+     if(!liveSegment(s,sequence,token))return {error:"expired"};
+     if(d?.op==="list")return this.pendingInputs(conversation,scope,activeIds,d);
+     const current=activeIds.includes(d?.id);
+     if(!current&&!this.relatedInput(conversation,scope,d?.id))return {error:"event_not_current"};
+     const result=settleInput(this.sql,sequence,d?.id,d?.op,d?.afterMs,now,!current);
+     if(result.error||result.already)return result;
+     const pending=s.pending;
+     if(["resolved","cancelled"].includes(result.status)&&d.id.startsWith("telegram:"))
+       this.sql.exec("UPDATE wake_replies SET status='closed' WHERE update_id=? AND status='open'",Number(d.id.slice(9)));
+     if(!current){
+       const entry=Object.entries(pending.scopeMembers??{}).find(([name,ids])=>name!==pending.scope&&ids.includes(d.id));
+       if(entry){
+         const [name,ids]=entry;
+         delete pending.scopeTimes?.[name];
+         if(result.status!=="resumed"){
+           supersedeScope(this.sql,sequence,name,now);
+           const remaining=ids.filter(id=>id!==d.id);
+           if(remaining.length)pending.scopeMembers[name]=remaining;
+           else{delete pending.scopeMembers[name];delete pending.scopeContexts?.[name];}
+         }
+       }
+       if(result.status==="resumed"&&(result.reopened||result.priorOutcome?.startsWith("held"))){
+         const name=entry?.[0]??d.id;
+         supersedeScope(this.sql,sequence,name,now);
+         pending.reopenedScopes={...pending.reopenedScopes,[name]:true};
+       }
+     }
+     if(result.status==="resumed"){
+       if(result.reopened&&d.id.startsWith("telegram:"))this.sql.exec(
+         "UPDATE wake_replies SET status='open' WHERE update_id=? AND status='closed'",Number(d.id.slice(9)));
+       pending.finishedInputIds=(pending.finishedInputIds??[]).filter(id=>id!==d.id);
+       s.wakeEventIds=[...new Set([...(s.wakeEventIds??[]),d.id])].slice(-16);
+       s.interruptWake??={cause:"backlog",dueAt:now+firstSegmentDelay,coalesced:0};
+     }
+     return result;
+   });
  }
  async channelActive(sequence,token){
    return liveSegment(await this.ctx.storage.get(key),sequence,token);
@@ -576,9 +647,7 @@ export class FirstDemo extends DurableObject {
    return this.mutate((s,now)=>s.pending?{error:"active"}:recoverAuditedInputs(this.sql,sequence,ids,now));
  }
  dreamStub(){return this.env.DREAMING?.getByName("memory-v1");}
- async dreamAdmission(token){
-   if(!matches(token,this.env.DEMO_ADMIN_TOKEN))return {allowed:false};
-   const state=await this.ctx.storage.get(key),now=Date.now();
+ #dreamAvailability(state,now){
    const queued=state.queue.length+this.sql.exec("SELECT (SELECT count(*) FROM event_inbox)+(SELECT count(*) FROM dialog WHERE waiting=1) n").one().n;
    const nextAt=expectedWakeAlarm(this.sql,state);
    const active=state.pending?.running??!!state.pending;
@@ -587,6 +656,68 @@ export class FirstDemo extends DurableObject {
       cloudflareCalls:state.daily.date===new Date(now).toISOString().slice(0,10)?state.daily.cloudflare??0:0,
       geminiCalls:state.daily.date===new Date(now).toISOString().slice(0,10)?state.daily.gemini??0:0,
       groqCalls:state.daily.date===new Date(now).toISOString().slice(0,10)?state.daily.groq??0:0};
+ }
+ async dreamAdmission(token){
+   if(!matches(token,this.env.DEMO_ADMIN_TOKEN))return {allowed:false};
+   return this.#dreamAvailability(await this.ctx.storage.get(key),Date.now());
+ }
+ async reserveDreamInference(token,estimate,generation){
+   if(!matches(token,this.env.DEMO_ADMIN_TOKEN)||this.env.FREE_CLOUDFLARE_VERIFIED!=="yes")
+     return {status:403,resource:"cloudflare_free_admission"};
+   if(typeof estimate!=="number"||!Number.isFinite(estimate)||estimate<0)return {status:400,resource:"invalid_reservation"};
+   const reservation=crypto.randomUUID();
+   return this.mutate((s,now)=>{
+     const current=this.#dreamAvailability(s,now);
+     if(!current.allowed||generation!==undefined&&generation!==current.generation)return {status:409,resource:"foreground"};
+     const hold=reserveCloudflareInference(s.daily,now,reservation,estimate,"dream");
+     if(hold.status)return hold;
+     s.daily.dreamCloudflare=(s.daily.dreamCloudflare??0)+1;
+     return {day:s.daily.date,reservation};
+   });
+ }
+ async accountDreamInference(token,day,reservation,result){
+   if(!matches(token,this.env.DEMO_ADMIN_TOKEN)||typeof reservation!=="string")return false;
+   return this.mutate((s,now)=>s.daily.date===day?
+     accountCloudflareInference(s.daily,now,reservation,result,true,"dream"):undefined);
+ }
+ async #reserveFormatProbe(state,body){
+   if(this.env.FREE_CLOUDFLARE_VERIFIED!=="yes")return {status:403,resource:"cloudflare_free_admission"};
+   const reservation=crypto.randomUUID(),estimate=estimateGemma(body);
+   return this.mutate((s,now)=>{
+     // Keep the commissioning probe's existing quiet-window requirement
+     // and fence it against a newly started foreground segment.
+     if(s.pending&&s.pending.running!==false||s.sequence!==state.sequence||s.segmentGeneration!==state.segmentGeneration||
+        s.nextAt!=null&&s.nextAt-now<90000)return {status:409,resource:"foreground"};
+     const hold=reserveCloudflareInference(s.daily,now,reservation,estimate,"probe");
+     if(hold.status)return hold;
+     s.daily.probeCloudflare=(s.daily.probeCloudflare??0)+1;
+     return {day:s.daily.date,reservation};
+   });
+ }
+ async #accountFormatProbe(hold,result){
+   return this.mutate((s,now)=>s.daily.date===hold.day?
+     accountCloudflareInference(s.daily,now,hold.reservation,result,true,"probe"):undefined);
+ }
+ async benchmarkInference(request){
+   const admitted=benchmarkAdmission(request,this.env);
+   if(admitted.status)return admitted;
+   const state=await this.ctx.storage.get(key),now=Date.now();
+   if(!state||!this.#dreamAvailability(state,now).allowed)return {status:429,resource:"foreground",retryAt:now+30_000};
+   let hold;
+   if(admitted.provider==="cloudflare"){
+     hold=await this.#reserveFormatProbe(state,admitted.input);
+     if(!hold.day)return hold.status===409?{status:429,resource:"foreground",retryAt:Date.now()+30_000}:hold;
+   }
+   let result;
+   try{
+     result=await infer(this.env,admitted.provider,"","",admitted.model,admitted.input);
+   }finally{
+     if(hold?.day){
+       const receipt=await this.#accountFormatProbe(hold,result??{status:503});
+       if(result&&receipt)result.receipt=receipt;
+     }
+   }
+   return result;
  }
  async dreamCommit(basis,selections,token){
    if(!matches(token,this.env.DEMO_ADMIN_TOKEN))return {status:"deferred"};
@@ -776,34 +907,31 @@ export class FirstDemo extends DurableObject {
    });
  }
  async reserveInference(sequence,token,route,estimate,name){
+   const id=crypto.randomUUID();
    return this.mutate((s,now)=>{
      if(s.mode!=="active"||!liveSegment(s,sequence,token))return false;
-     if(estimate&&s.daily.foregroundNeurons===undefined){
-       s.daily.foregroundNeurons=Math.min(foregroundNeurons,(s.daily.cloudflare??0)*40);
-       s.daily.foregroundNeuronsEstimatedOpening=s.daily.foregroundNeurons>0;
+     if(route==="cloudflare"){
+       const reservation=reserveCloudflareInference(s.daily,now,id,estimate);
+       if(reservation.status)return reservation;
      }
-     if(estimate&&estimate+(s.daily.foregroundNeurons??0)>foregroundNeurons)
-       return {status:429,retryAt:(Math.floor(now/dayMs)+1)*dayMs,resource:"daily_neurons"};
-     if(estimate)s.daily.foregroundNeurons=(s.daily.foregroundNeurons??0)+estimate;
      s.daily[route]=(s.daily[route]??0)+1;
      if(name&&s.pending.opted){
        const usage=s.pending.currentUsage??={calls:{}};
        usage.calls[name]=(usage.calls[name]??0)+1;
      }
-     return {day:s.daily.date};
+     return {day:s.daily.date,id};
    });
  }
- async accountInference(sequence,token,day,estimate,result,reported){
-   const {prompt_tokens:input,completion_tokens:output}=result?.data?.usage??{};
-   const actual=!estimate?0:Number.isSafeInteger(input)&&input>=0&&Number.isSafeInteger(output)&&output>=0?gemmaNeurons(input,output):
-     Number.isSafeInteger(result?.usage)&&result.usage>=0?gemmaNeurons(0,result.usage):estimate;
-   await this.mutate(s=>{
-     if(estimate&&s.daily.date===day)s.daily.foregroundNeurons=Math.max(0,(s.daily.foregroundNeurons??0)+actual-estimate);
+ async accountInference(sequence,token,reserved,route,priced,result,reported){
+   return this.mutate((s,now)=>{
+     const accounting=route==="cloudflare"&&s.daily.date===reserved.day?
+       accountCloudflareInference(s.daily,now,reserved.id,result,priced):undefined;
      if(reported&&Number.isSafeInteger(result?.usage)&&result.usage>=0&&liveSegment(s,sequence,token)&&s.pending.opted){
        const usage=s.pending.currentUsage??={calls:{}};
        usage.reported=(usage.reported??0)+1;
        usage.tokens=(usage.tokens??0)+result.usage;
      }
+     return accounting;
    });
  }
  async record(text,sequence,eventId,peer,messageId,firstPart,restricted=true){
@@ -1007,8 +1135,10 @@ export class FirstDemo extends DurableObject {
      if(!resuming)this.journal("wake_started",{wake:sequence,cause:pending.cause,count:messages.length,wakeTrigger:trigger.cause,
        alarmDueAt:trigger.dueAt,coalesced:trigger.coalesced},now);
      return {token,expires,logicalStartAt:pending.startedAt,job:{sequence,now,messages,wake:pending.cause,trigger,segment,
-       scope:selected.id,conversation,isolated,otherAt,freshRemaining,
-       carry:lastWork(this.sql,sequence,conversation,selected.id,messages.some(workspaceEvent))}};
+       scope:selected.id,conversation,isolated,otherAt,freshRemaining,providerRevision:pending.providerRevision??0,
+       ...(!messages.length&&conversation==="background"?{openWork:this.pendingInputs("peer:telegram:"+this.env.TELEGRAM_OWNER_ID,
+         "owner-work",[],{limit:6}).items}:{}),
+       carry:lastWork(this.sql,sequence,conversation,selected.id,messages.some(workspaceEvent),!!pending.reopenedScopes?.[selected.id])}};
    });
    if(!job)return;
    if(job.routeChecks)return this.#retryWakeRoutes(job.routeChecks);
@@ -1087,6 +1217,7 @@ export class FirstDemo extends DurableObject {
          p.lastScopeRoute=r.route??p.lastScopeRoute;
          delete p.scopeTimes?.[p.scope];
          delete p.scopeContexts?.[p.scope];
+         delete p.reopenedScopes?.[p.scope];
          switchExecutionScope(this.sql,current.sequence,p.scope,null);
          p.scope=null;p.scopeIds=[];
          delayUntil=Math.max(now,current.otherAt);
@@ -1193,19 +1324,57 @@ export class FirstDemo extends DurableObject {
  async probe(){
    return this.env.AGENT.check(new Channel(this,null));
  }
- async recheckParkedSegment({sequence,segment,expectedAt}={}){
+ async recheckParkedSegment({sequence,segment,expectedAt,reason,reconcile}={}){
    if(!Number.isSafeInteger(sequence)||!Number.isSafeInteger(segment)||!Number.isSafeInteger(expectedAt))return {ok:false};
    if(await this.ctx.storage.getAlarm()!==expectedAt)return {ok:false};
    return this.mutate((s,now)=>{
      const pending=s.pending;
      const todayReset=(Math.floor(now/dayMs)+1)*dayMs;
+     const resourceRecheck=reason==="resource_accounting"&&providerWait(pending?.previousSegment?.reason);
      if(s.mode!=="active"||pending?.sequence!==sequence||pending.index!==segment||
         pending.running!==false||!pending.opted||s.alarmCause!=="continuation"||
-        s.nextAt!==expectedAt||expectedAt!==todayReset||s.interruptWake||expectedWakeAlarm(this.sql,s)!==expectedAt)return {ok:false};
-     if(pending.scope&&pending.scopeTimes?.[pending.scope]===expectedAt&&Object.keys(pending.scopeMembers??{}).length<=1)
+        s.nextAt!==expectedAt||expectedAt<=now+5000||!resourceRecheck&&expectedAt!==todayReset||s.interruptWake||
+        expectedWakeAlarm(this.sql,s)!==expectedAt||reconcile&&!resourceRecheck)return {ok:false};
+     let reconciled;
+     if(reconcile){
+       // Only an audited pair of owner inputs can be repaired here. Closing the
+       // obsolete instruction does not execute or discard any prior action.
+       const {cancelled,reopen}=reconcile;
+       if(![cancelled,reopen].every(id=>typeof id==="string"&&/^telegram:\d+$/.test(id)))return {ok:false,reason:"input_receipt"};
+       const conversation="peer:telegram:"+this.env.TELEGRAM_OWNER_ID;
+       const ownerRow=id=>this.sql.exec(`SELECT i.id,i.received_at,i.outcome,i.settled_at,i.lease,d.role,length(d.text) chars,
+           r.status replyStatus FROM execution_inputs i JOIN dialog d ON d.seq=i.dialog_seq LEFT JOIN wake_replies r ON r.update_id=d.update_id
+           WHERE i.id=? AND d.role='owner'`,id).toArray()[0];
+       const old=ownerRow(cancelled),later=ownerRow(reopen);
+       const decision=this.sql.exec(`SELECT d.actions FROM execution_decisions d JOIN execution_decision_contexts c USING(wake,iteration)
+         WHERE d.wake=? AND c.scope=? AND c.context=? ORDER BY d.iteration DESC LIMIT 1`,sequence,reopen,conversation).toArray()[0];
+       if(!old||!later||!this.relatedInput(conversation,"peer",cancelled)||!this.relatedInput(conversation,"peer",reopen)||
+          old.received_at>=later.received_at||old.settled_at!==null||old.lease!==sequence||!later.chars||
+          later.settled_at===null||later.outcome!=="quiet"||later.replyStatus!=="closed"||decision?.actions!==0)return {ok:false,reason:"input_receipt"};
+       const names=Object.entries(pending.scopeMembers??{}).filter(([,ids])=>ids.includes(cancelled));
+       if(pending.scope===cancelled||names.some(([name])=>name===pending.scope))return {ok:false,reason:"active_scope"};
+       for(const name of new Set([cancelled,...names.map(([name])=>name)])){
+         supersedeScope(this.sql,sequence,name,now);
+         if(pending.scopeMembers?.[name]){
+           const remaining=pending.scopeMembers[name].filter(id=>id!==cancelled);
+           if(remaining.length)pending.scopeMembers[name]=remaining;
+           else{delete pending.scopeMembers[name];delete pending.scopeContexts?.[name];}
+         }
+       }
+       settleInput(this.sql,sequence,cancelled,"cancel",undefined,now,true);
+       this.sql.exec("UPDATE wake_replies SET status='closed' WHERE update_id=? AND status='open'",Number(cancelled.slice(9)));
+       this.sql.exec("UPDATE execution_inputs SET settled_at=NULL,outcome='held',lease=NULL,visible=0,next_at=? WHERE id=?",now,reopen);
+       this.sql.exec("UPDATE wake_replies SET status='open' WHERE update_id=? AND status='closed'",Number(reopen.slice(9)));
+       pending.finishedInputIds=[...new Set([...(pending.finishedInputIds??[]),cancelled])];
+       reconciled={cancelled:1,reopenedHeld:1};
+     }
+     if(resourceRecheck){
+       pending.scopeTimes={};pending.stalls=0;
+       pending.providerRevision=(pending.providerRevision??0)+1;
+     }else if(pending.scope&&pending.scopeTimes?.[pending.scope]===expectedAt&&Object.keys(pending.scopeMembers??{}).length<=1)
        delete pending.scopeTimes[pending.scope];
      scheduleWake(s,now+5000,"continuation");
-     return {ok:true,sequence,segment,nextAt:s.nextAt};
+     return {ok:true,sequence,segment,nextAt:s.nextAt,...(reconciled?{reconciled}:{}),...(resourceRecheck?{resourcesRechecked:true}:{})};
    });
  }
  async recheckRejectedReply({sequence,expectedAt}={}){
@@ -1232,7 +1401,14 @@ export class FirstDemo extends DurableObject {
    if(!state||state.pending&&state.pending.running!==false||state.nextAt!=null&&state.nextAt-now<90_000)return {ready:false,reason:"foreground"};
    const review=await this.ctx.storage.get(formatKey);
    if(review?.source===this.env.DEMO_SOURCE_SHA&&review.ready&&review.at>now-3600000)return review;
-   const probe=async route=>decisionProbe(route,(provider,body)=>infer(this.env,provider,"","",undefined,body))
+   const probe=async route=>decisionProbe(route,async(provider,body)=>{
+     if(provider!=="cloudflare")return infer(this.env,provider,"","",undefined,body);
+     const hold=await this.#reserveFormatProbe(state,body);
+     if(!hold.day)return hold;
+     const result=await infer(this.env,provider,"","",undefined,body);
+     await this.#accountFormatProbe(hold,result);
+     return result;
+   })
      .catch(()=>({native:false,structured:false,reason:"probe_error"}));
    const cloudflare=await probe("cloudflare");
    const latest=await this.ctx.storage.get(key);
@@ -1344,6 +1520,10 @@ export default {async fetch(req,env){
  }
  if(req.method!=="POST")return json({},405);
  if(path==="/core-evaluate")return json(await stub.evaluateDecisionFormats());
+ if(path==="/core-benchmark-infer"){
+   let request;try{request=await req.json();}catch{return json({status:400,resource:"benchmark_body"});}
+   return json(await stub.benchmarkInference(request));
+ }
  if(path==="/groq-binding-check")return json(await stub.testGroqBinding());
  if(path==="/core-wake-preview")return json(await stub.testLiveWakePolicy());
  if(path==="/core-recheck-parked"){

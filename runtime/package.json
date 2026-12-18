@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test test/free.workerd.mjs test/trace.mjs test/living-memory.mjs test/dreaming.mjs test/wake-policy.mjs test/lifecycle.mjs test/progress.mjs test/decision-protocol.mjs"
+    "test": "node --test test/free.workerd.mjs test/trace.mjs test/living-memory.mjs test/dreaming.mjs test/wake-policy.mjs test/lifecycle.mjs test/progress.mjs test/decision-protocol.mjs test/resource-budget.mjs benchmark/stand.test.mjs"
   },
   "devDependencies": {
     "esbuild": "0.28.2",

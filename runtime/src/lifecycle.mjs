@@ -155,6 +155,7 @@ export function claimInputs(sql,sequence,now,legacy=[],resuming=false,finished=[
  }
  const eligible=sqlRows(sql,`SELECT * FROM execution_inputs WHERE settled_at IS NULL
    AND (lease IS NULL OR lease=? AND visible>=0) AND next_at<=?
+   AND coalesce(outcome,'') NOT LIKE 'held%'
    AND NOT EXISTS(SELECT 1 FROM json_each(?) WHERE value=execution_inputs.id)
    ORDER BY (attempts<>0),coalesce(claimed_at,received_at),ordinal LIMIT ?`,resuming?sequence:-1,now,JSON.stringify(finished),page);
  const messages=[];
@@ -178,7 +179,8 @@ export function claimInputs(sql,sequence,now,legacy=[],resuming=false,finished=[
  }
  const freshRemaining=legacy.length+first(sql,`SELECT (SELECT count(*) FROM dialog WHERE waiting=1)+
    (SELECT count(*) FROM event_inbox)+
-   (SELECT count(*) FROM execution_inputs WHERE attempts=0 AND settled_at IS NULL AND lease IS NULL AND next_at<=?) n`,now).n;
+   (SELECT count(*) FROM execution_inputs WHERE attempts=0 AND settled_at IS NULL AND lease IS NULL AND next_at<=?
+     AND coalesce(outcome,'') NOT LIKE 'held%') n`,now).n;
  return {messages,freshRemaining};
 }
 
@@ -192,36 +194,47 @@ export function lifecycleCounts(sql,now=Date.now()){
  return {...count,uncertain};
 }
 export function unseenWakeInputs(sql,ids,now){
- const known=new Map(sqlRows(sql,"SELECT id,visible,settled_at,next_at FROM execution_inputs WHERE id IN (SELECT value FROM json_each(?))",
+ const known=new Map(sqlRows(sql,"SELECT id,visible,settled_at,next_at,outcome FROM execution_inputs WHERE id IN (SELECT value FROM json_each(?))",
    JSON.stringify(ids)).map(row=>[row.id,row]));
  return ids.filter(id=>{
    const row=known.get(id);
-   return !row||row.visible===0&&row.settled_at===null&&row.next_at<=now;
+   return !row||row.visible===0&&row.settled_at===null&&row.next_at<=now&&!row.outcome?.startsWith("held");
  });
 }
 
-export function settleInput(sql,sequence,id,op,afterMs,now){
- if(!validInputId(id)||!["resolve","defer"].includes(op)||
+export function settleInput(sql,sequence,id,op,afterMs,now,related=false){
+ if(!validInputId(id)||!["resolve","cancel","defer","resume"].includes(op)||
     (afterMs!==undefined&&(op!=="defer"||!Number.isSafeInteger(afterMs)||afterMs<0||
       !Number.isSafeInteger(now+afterMs)||!Number.isFinite(new Date(now+afterMs).getTime()))))return {error:"event_arguments"};
- const row=first(sql,`SELECT id FROM execution_inputs WHERE id=? AND lease=? AND visible>0 AND settled_at IS NULL`,id,sequence);
+ const row=first(sql,`SELECT id,lease,visible,outcome FROM execution_inputs WHERE id=? AND settled_at IS NULL
+   AND (? OR lease=? AND visible>0)`,id,Number(related),sequence);
  if(!row){
-   const settled=op==="resolve"&&first(sql,"SELECT outcome FROM execution_inputs WHERE id=? AND settled_at IS NOT NULL",id);
+   if(op==="resume"&&related&&sql.exec(`UPDATE execution_inputs SET settled_at=NULL,outcome='resumed',
+       next_at=?,visible=0,lease=NULL WHERE id=? AND source='telegram' AND settled_at IS NOT NULL AND outcome='quiet' AND dialog_seq IS NOT NULL`,now,id).rowsWritten)
+     return {id,status:"resumed",reopened:true};
+   const settled=["resolve","cancel"].includes(op)&&first(sql,"SELECT outcome FROM execution_inputs WHERE id=? AND settled_at IS NOT NULL",id);
    return settled?{id,status:"resolved",already:true,priorOutcome:settled.outcome}:{error:"event_not_current"};
  }
- if(op==="resolve"){
-   sql.exec(`UPDATE execution_inputs SET settled_at=?,outcome='resolved',lease=NULL,payload=NULL WHERE id=?`,now,id);
- }else{
-   sql.exec(`UPDATE execution_inputs SET next_at=?,outcome='deferred',visible=-1 WHERE id=?`,now+(afterMs??0),id);
+ if(op==="resolve"||op==="cancel"){
+   const status=op==="resolve"?"resolved":"cancelled";
+   sql.exec(`UPDATE execution_inputs SET settled_at=?,outcome=?,lease=NULL,payload=NULL WHERE id=?`,now,status,id);
+   return {id,status};
  }
- return {id,status:op==="resolve"?"resolved":"deferred"};
+ if(op==="resume"){
+   if(!related&&row.lease===sequence&&row.visible>=0&&!row.outcome?.startsWith("held"))return {id,status:"resumed",already:true};
+   sql.exec("UPDATE execution_inputs SET next_at=?,outcome='resumed',visible=0,lease=NULL WHERE id=?",now,id);
+   return {id,status:"resumed",priorOutcome:row.outcome};
+ }
+ sql.exec(`UPDATE execution_inputs SET next_at=?,outcome='deferred',visible=?,lease=CASE WHEN ? THEN NULL ELSE lease END WHERE id=?`,
+   now+(afterMs??0),related?0:-1,Number(related),id);
+ return {id,status:"deferred"};
 }
 
-export function readInput(sql,sequence,id,offset=0,now=Date.now()){
+export function readInput(sql,sequence,id,offset=0,now=Date.now(),related=false){
  if(!validInputId(id))return {error:"event_arguments"};
  if(!validOffset(offset))return {error:"event_offset"};
  const row=first(sql,`SELECT * FROM execution_inputs
-   WHERE id=? AND lease=? AND visible>0 AND settled_at IS NULL AND next_at<=?`,id,sequence,now);
+   WHERE id=? AND settled_at IS NULL AND (? OR lease=? AND visible>0 AND next_at<=?)`,id,Number(related),sequence,now);
  if(!row)return {error:"event_not_current"};
  const event=hydrate(sql,row);
  if(!event)return {error:"event_missing"};
@@ -238,14 +251,33 @@ export function finishInputScope(sql,sequence,code,result,now,scopeIds=null){
    for(const id of Array.isArray(result.quietInputIds)?result.quietInputIds.slice(0,page):[]){
       if(typeof id!=="string"||scopeIds&&!scopeIds.includes(id))continue;
      const resolved=sql.exec(`UPDATE execution_inputs SET settled_at=?,outcome='quiet',lease=NULL,payload=NULL
-       WHERE id=? AND lease=? AND visible=2`,now,id,sequence).rowsWritten;
+       WHERE id=? AND lease=? AND visible=2 AND (NOT ? OR source<>'telegram' OR NOT EXISTS(
+         SELECT 1 FROM dialog WHERE dialog.seq=execution_inputs.dialog_seq AND role='owner'))`,now,id,sequence,Number(result.holdOpen===true)).rowsWritten;
      if(resolved&&id.startsWith("telegram:"))sql.exec(`UPDATE wake_replies SET status='closed'
        WHERE update_id=? AND sequence=? AND status='open'`,Number(id.slice(9)),sequence);
    }
  }
+ if(result?.holdReason||result?.holdOpen===true&&quiet){
+   const status=result.holdReason==="protocol"?"held_protocol":result.holdReason==="no_progress"?"held_no_progress":"held";
+   // A terminal empty or successful plan releases the execution lease; it
+   // cannot assert that an open Telegram request has been fulfilled.
+   sql.exec(`UPDATE execution_inputs SET lease=NULL,visible=0,outcome=? WHERE lease=? AND settled_at IS NULL AND visible>=0
+     AND (? OR source='telegram' AND visible>0 AND EXISTS(
+       SELECT 1 FROM dialog WHERE dialog.seq=execution_inputs.dialog_seq AND role='owner'))
+     AND (? IS NULL OR id IN (SELECT value FROM json_each(?)))`,
+     status,sequence,Number(!!result.holdReason),scopeIds?1:null,JSON.stringify(scopeIds));
+ }
  sql.exec(`UPDATE execution_inputs SET lease=NULL,visible=0,outcome=CASE WHEN visible=-1 THEN 'deferred' ELSE ? END
    WHERE lease=? AND settled_at IS NULL AND (? IS NULL OR id IN (SELECT value FROM json_each(?)))`,
    code,sequence,scopeIds?1:null,JSON.stringify(scopeIds));
+}
+
+export function supersedeScope(sql,sequence,scope,now){
+ const row=first(sql,"SELECT plan_iteration FROM execution_scopes WHERE wake=? AND scope=?",sequence,scope);
+ if(Number.isSafeInteger(row?.plan_iteration))sql.exec(`UPDATE execution_actions SET state='superseded',updated_at=?
+   WHERE wake=? AND iteration=? AND state IN ('planned','staged')`,now,sequence,row.plan_iteration);
+ sql.exec("UPDATE execution_scopes SET checkpoint=NULL,plan_iteration=NULL,controls=NULL,updated_at=? WHERE wake=? AND scope=?",
+   now,sequence,scope);
 }
 
 export function finishLifecycle(sql,sequence,code,result,now){
@@ -276,7 +308,7 @@ export function switchExecutionScope(sql,sequence,from,to){
 }
 
 export function recoveryDelay(sql,sequence,code,result){
- if(result?.pause||result?.listen||Number.isFinite(result?.afterMs)||
+ if(result?.holdReason||result?.pause||result?.listen||Number.isFinite(result?.afterMs)||
     !["unrecognized","decision_error","routes_unavailable","wake_failed"].includes(code)&&!result?.technicalFailure)return null;
  const {attempts}=first(sql,`SELECT min(attempts) attempts FROM execution_inputs WHERE lease=?
    AND settled_at IS NULL AND visible>=0`,sequence);
@@ -492,11 +524,11 @@ export async function resumeExecution(sql,key,sequence){
    actionCount:planned.length,steps,dispatched}};
 }
 
-export function lastWork(sql,sequence,context,scope,restricted=false){
+export function lastWork(sql,sequence,context,scope,restricted=false,includeCurrentScope=false){
  const joined="LEFT JOIN execution_decision_contexts c USING(wake,iteration)";
- const bounds=context?`((c.context=? AND c.restricted<=? AND (a.wake<? OR a.wake=? AND c.scope<>?))
+ const bounds=context?`((c.context=? AND c.restricted<=? AND (a.wake<? OR a.wake=? AND (c.scope<>? OR ?)))
    OR (?='background' AND c.context IS NULL AND a.wake<?))`:"a.wake<?";
- const params=context?[context,Number(restricted),sequence,sequence,scope,context,sequence]:[sequence];
+ const params=context?[context,Number(restricted),sequence,sequence,scope,Number(includeCurrentScope),context,sequence]:[sequence];
  const browse=`SELECT a.*,c.restricted providerRestricted FROM execution_actions a ${joined}
    WHERE ${bounds} AND a.closed_at IS NULL`;
  const unfinished=sqlRows(sql,`${browse}

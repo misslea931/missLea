@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {decisionModes,decisionProbe,decisionRequest,readDecision,wireInstruction} from "../src/decision-protocol.mjs";
-import {decode,fields} from "../src/tool-catalog.mjs";
+import {decode,fields,operations} from "../src/tool-catalog.mjs";
+import {toolContractInstruction,toolSignature} from "../src/tool-contract.mjs";
 
 const mixed={actions:[
  {tool:"history",arguments:{limit:4}},
@@ -25,17 +26,80 @@ test("native and Structured Outputs share ordered typed tool contracts",()=>{
    assert.deepEqual([...supported].sort(),Object.keys(fields).sort());
    const event=types.find(x=>x.properties.tool.enum[0]==="event").properties.arguments;
    assert.equal(event.properties.id.type,"string");
-   assert.deepEqual(event.properties.op.enum,["read","resolve","defer"]);
-   assert.deepEqual(event.required,["op","id"]);
+   assert.deepEqual(event.properties.op.enum,["read","resolve","defer","cancel","resume","list"]);
+   assert.deepEqual(event.required,["op"]);
    assert.equal(event.additionalProperties,false);
    const github=types.find(x=>x.properties.tool.enum[0]==="github").properties.arguments;
    assert.equal(github.properties.fresh.type,"boolean");
    assert.equal(github.properties.repo,undefined);
-   assert.ok(Buffer.byteLength(JSON.stringify(body))<6000);
+   assert.ok(Buffer.byteLength(JSON.stringify(body))<12000);
    const result=readDecision(mode,route,mode==="native"?reply(route,mixed):{raw:JSON.stringify(mixed)});
    assert.deepEqual(result.plan.actions.map(x=>x.action),mixed.actions.map(x=>x.tool));
    assert.equal(result.plan.workingNote,mixed.workingNote);
    assert.equal(result.plan.again,true);
+ }
+});
+
+test("all tools and fields are exposed in typed and compact provider contracts",()=>{
+ const catalogue=toolContractInstruction();
+ for(const [tool,names] of Object.entries(fields)){
+   const signature=toolSignature(tool);
+   assert.ok(catalogue.includes(signature));
+   for(const name of names.split(" ").filter(Boolean))assert.match(signature,new RegExp("(?:[(,])"+name+"(?:[,):?\\[])"));
+   for(const op of operations[tool]?.split(" ")??[])assert.ok(signature.includes(op));
+ }
+ for(const route of ["groq","cloudflare","gemini"]){
+   for(const profile of ["typed","compact"]){
+     const body=decisionRequest(route,"structured",catalogue,"context",undefined,profile);
+     const items=schema(route,"structured",body).properties.actions.items;
+     const branches=items.anyOf??[items];
+     for(const [tool,names] of Object.entries(fields)){
+       const branch=branches.find(item=>item.properties.tool.enum.includes(tool));
+       assert.ok(branch,tool);
+       for(const name of names.split(" ").filter(Boolean))
+         assert.ok(Object.hasOwn(branch.properties.arguments.properties,name),tool+"."+name);
+     }
+   }
+ }
+ assert.match(catalogue,/send\/draft\(to,subject\?,text\)/);
+ assert.match(catalogue,/files\/FILE_ID\?uploadType=media/);
+ assert.match(catalogue,/restore also id=broker handle/);
+});
+
+test("Gmail aliases, Drive create/write/read, and lifecycle operations have precise dispatch contracts",()=>{
+ for(const mode of ["native","structured","json"]){
+   const drive=[
+     {tool:"storage",arguments:{op:"api",service:"drive",path:"files",method:"POST",body:{name:"draft.txt",mimeType:"text/plain"}}},
+     {tool:"storage",arguments:{op:"api",service:"drive",path:"files/mock?uploadType=media",method:"PATCH",upload:true,text:"test",contentType:"text/plain"}},
+     {tool:"storage",arguments:{op:"api",service:"drive",path:"files/mock?alt=media",method:"GET",format:"text"}}
+   ];
+   const plan={actions:[
+     {tool:"event",arguments:{op:"list",before:17,limit:8}},
+     {tool:"event",arguments:{op:"cancel",id:"telegram:123"}},
+     {tool:"event",arguments:{op:"resume",id:"telegram:124"}},
+     {tool:"gmail",arguments:{op:"parts",message:"external:mail:fixture"}},
+     {tool:"gmail",arguments:{op:"send",to:"owner@example.test",subject:"test",text:"body"}},
+     ...drive
+   ]};
+   const read=p=>readDecision(mode,"groq",mode==="native"?reply("groq",p):{raw:JSON.stringify(p)});
+   const got=read(plan);
+   assert.equal(got.plan.actions.length,8);
+   assert.equal(got.plan.actions[3].message,"fixture");
+   assert.equal(got.canonicalizedGmailMessages,1);
+   const wrong=read({actions:[{tool:"gmail",arguments:{op:"send",text:"private body"}}]});
+   assert.equal(wrong.issue.path,"actions[0].arguments.to");
+   assert.equal(wrong.tool,"gmail");
+   assert.equal(wrong.operation,"send");
+   assert.deepEqual(wrong.argumentFields,["op","text"]);
+   assert.deepEqual(wrong.diagnostic.argumentTypes,{op:"string",text:"string"});
+   assert.ok(!JSON.stringify(wrong).includes("private body"));
+   const missing=read({actions:[{tool:"storage",arguments:{op:"list",service:"drive"}}]});
+   assert.equal(missing.issue.code,"drive_api_operation");
+   assert.match(wireInstruction(mode,missing),/drive api/);
+   assert.equal(read({actions:[{tool:"event",arguments:{op:"list",limit:17}}]}).reason,"invalid_action");
+   assert.equal(read({actions:[{tool:"event",arguments:{op:"cancel",id:"mail:fixture"}}]}).issue.code,"use_input_id");
+   assert.equal(read({actions:[{tool:"gmail",arguments:{op:"parts",message:"external:drive:bad"}}]}).issue.code,"gmail_message_id");
+   assert.equal(read({actions:[{tool:"infisical",arguments:{op:"restore",name:"grant"}}]}).issue.path,"actions[0].arguments.id");
  }
 });
 
@@ -92,6 +156,7 @@ test("read refresh stays in scope and a proven working format leads the next dec
  assert.deepEqual(decisionModes("gemini",{}, {structured:true},"native"),["native","structured","json"]);
  assert.deepEqual(decisionModes("gemini",{}, {native:false},"native"),["structured","json"]);
  assert.deepEqual(decisionModes("cloudflare",{decisionMode:"structured"},undefined,"json"),["structured","json"]);
+ assert.deepEqual(decisionModes("groq",{},undefined,"json"),["json","structured"]);
 });
 
 test("capability probe validates actionable order and retries an unsupported schema projection",async()=>{

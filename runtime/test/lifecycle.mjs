@@ -98,6 +98,23 @@ test("carries answered inputs independently of reply eligibility and respects a 
  assert.equal(lastWork(sql,3).receipts.length,2);
 });
 
+test("a quiet owner decision is held and can be explicitly resumed or cancelled",()=>{
+ const {sql,incoming}=fixture();
+ incoming(41);
+ claimInputs(sql,1,now);
+ persistDecision(sql,{},1,1,"groq",[],["telegram:41"],now);
+ finishLifecycle(sql,1,"no_action",{lifecycle:true,holdOpen:true,quietInputIds:["telegram:41"]},now+1);
+ assert.equal(lifecycleCounts(sql).pending,1);
+ assert.equal(sql.exec("SELECT outcome FROM execution_inputs WHERE id='telegram:41'").toArray()[0].outcome,"held");
+ assert.deepEqual(claimInputs(sql,2,now+2).messages,[]);
+ assert.equal(settleInput(sql,2,"telegram:41","resume",undefined,now+3,true).status,"resumed");
+ assert.equal(claimInputs(sql,3,now+4).messages[0].inputId,"telegram:41");
+ persistDecision(sql,{},3,1,"groq",[],["telegram:41"],now+5);
+ assert.equal(settleInput(sql,3,"telegram:41","cancel",undefined,now+6).status,"cancelled");
+ assert.equal(lifecycleCounts(sql).pending,0);
+ assert.equal(sql.exec("SELECT text FROM dialog WHERE update_id=41").toArray()[0].text,"A private input 41");
+});
+
 test("legacy recovery is scoped, idempotent and preserves the original received time",()=>{
  const {sql,incoming}=fixture();
  incoming(34967499,0);

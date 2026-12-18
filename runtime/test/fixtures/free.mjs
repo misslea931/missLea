@@ -9,7 +9,7 @@ function initialState(now){
 export class Fixture extends FirstDemo{
  constructor(ctx,env){
    let n=0;
-   super(ctx,{...env,OWNER_RETURN:{assist:async(id,op,url,github)=>{
+   super(ctx,{FREE_CLOUDFLARE_VERIFIED:"yes",...env,OWNER_RETURN:{assist:async(id,op,url,github)=>{
      if(!github||url!=="https://github.com/login")throw Error("unexpected_address");
      return op==="ready"?{active:true}:{cookies:op==="done",closed:true};
    }},AI:env.AI??{run:async()=>({response:JSON.stringify(++n===1?{

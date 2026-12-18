@@ -5,7 +5,7 @@ import {isContinuityRead} from "./progress.mjs";
 
 // Decision boundary. Validate the entire batch before performing any effects.
 export const fields={
- none:"",pause:"",listen:"",sleep:"minutes",history:"before limit",observe:"",inventory:"",event:"op id afterMs offset",work:"op id before offset",journal:"op id before title text revision fresh",
+ none:"",pause:"",listen:"",sleep:"minutes",history:"before limit",observe:"",inventory:"",event:"op id afterMs offset before limit",work:"op id before offset",journal:"op id before title text revision fresh",
  reply:"text chat_id event_id",send:"text chat_id",...memoryFields,memory:memoryFields.memory+" fresh",sql:"sql args",experience:"id before limit wake kind",
  telegram:"method body files",fetch:"url method body headers",patch:"find replacement",
  runtime:"op fallbackMs retryMs mailMs",help:"op id text url session",
@@ -19,8 +19,8 @@ export const fields={
  api:"origin path method headers body text base64 handle header prefix capture profile format select contentType fields form",
  model:"provider model input profile system context origin path method headers handle header prefix format select contentType"
 };
-const operations={
- event:"read resolve defer",work:"list read close",journal:"list read create edit delete",
+export const operations={
+ event:"read resolve defer cancel resume list",work:"list read close",journal:"list read create edit delete",
  memory:"search read inspect remember revise redact pin unpin link unlink policy quota export",
  runtime:"status set",help:"request list status cancel",config:"list get set delete",session:"open verify rotate revoke",
  worker:"account list source active versions compatible deploy restore remove visibility api",
@@ -58,16 +58,24 @@ const types={
  reply:{chat_id:identifier,event_id:replyEventId},send:{chat_id:identifier},
  memory:{query:str,scope:allowed("minimal","ordinary","deep"),type:allowed("related","supports","contradicts","derived_from")},
  telegram:{body:record}, github:{path:z.string().check(z.regex(/^\/[^\\#\r\n]*$/))},
- model:{provider:allowed("cloudflare","gemini")}
+ gmail:{message:str},
+ model:{provider:allowed("cloudflare","gemini","groq")},
+ storage:{service:allowed("drive","b2")}
 };
-const mandatory={
- sleep:"minutes",event:"op id",work:"op",journal:"op",reply:"text",send:"text",remember:"text",revise:"id revision",memory:"op",
+export const mandatory={
+ sleep:"minutes",event:"op",work:"op",journal:"op",reply:"text",send:"text",remember:"text",revise:"id revision",memory:"op",
  sql:"sql",telegram:"method",fetch:"url",patch:"find replacement",runtime:"op",help:"op",github:"path",worker:"op",
  config:"op",session:"op",backup:"op",browser:"op",storage:"op service",secret:"op",infisical:"op",cloudflare:"path",ackuna:"op"
 };
 function fieldType(tool,key){
  if(key==="op"&&operations[tool])return allowed(...operations[tool].split(" "));
  return types[tool]?.[key]??globals[key]??(anyTypes.has(key)?json:str);
+}
+export function argumentType(tool,key){
+ const schema=fieldType(tool,key);
+ return schema===bool?"b":schema===integer?"i":schema===number?"n":schema===optionalTime?"i|null":
+   schema===json?"j":schema===record?"o":schema===identifier||schema===replyEventId?"id":
+   schema===strings?"s[]":schema===list?"j[]":"s";
 }
 const argumentFields=Object.fromEntries(Object.entries(fields).map(([tool,keys])=>[tool,
  Object.fromEntries(keys.split(" ").filter(Boolean).map(key=>{
@@ -77,12 +85,24 @@ const argumentFields=Object.fromEntries(Object.entries(fields).map(([tool,keys])
 export const argumentSchemas=Object.fromEntries(Object.entries(argumentFields).map(([tool,shape])=>[tool,z.strictObject(shape)]));
 export const workingNoteSchema=z.string().check(z.maxLength(600),z.refine(value=>value===""||text(value)));
 const repairAliases=new Set("repo repository eventId chatId source_id".split(" "));
+const knownArgumentNames=new Set(Object.values(fields).flatMap(keys=>keys.split(" ").filter(Boolean)));
 const issue=(path,code)=>({path,code});
 const at=(path,key)=>path?path+"."+key:key;
+export function actionDiagnostic(entry){
+ if(typeof entry?.action!=="string"||!Object.hasOwn(argumentSchemas,entry.action))return {};
+ const argumentFields=Object.keys(entry).filter(key=>key!=="action"&&knownArgumentNames.has(key)).sort();
+ const argumentTypes=Object.fromEntries(argumentFields.map(field=>{
+   const value=entry[field];
+   return [field,value===null?"null":Array.isArray(value)?"array":int(value)?"integer":typeof value];
+ }));
+ const diagnostic={argumentFields,argumentTypes,argumentCount:Object.keys(entry).length-1};
+ return {tool:entry.action,...(Object.hasOwn(operations,entry.action)&&operations[entry.action].split(" ").includes(entry.op)?
+   {operation:entry.op}:{}),...diagnostic,diagnostic};
+}
 function typeIssue(error,path,args){
  const problem=error.issues[0];
  if(problem.code==="unrecognized_keys"){
-   const key=problem.keys.find(k=>repairAliases.has(k));
+   const key=problem.keys.find(k=>repairAliases.has(k)||knownArgumentNames.has(k));
    return issue(key?at(path,key):path,"unknown_field");
  }
  const key=problem.path[0];
@@ -98,9 +118,11 @@ function valid(d){
     ["body","text","base64","data"].filter(k=>k in d).length>1)return false;
  switch(a){
  case "journal":{const {fresh,...args}=d;return validJournalAction(args);}
- case "event":return text(d.id)&&sourceIdPattern.test(d.id)&&(
+ case "event":return d.op==="list"?!("id" in d)&&!("offset" in d)&&!("afterMs" in d)&&
+   (!("before" in d)||int(d.before)&&d.before>0)&&(!("limit" in d)||int(d.limit)&&d.limit>=1&&d.limit<=16):
+   !("before" in d)&&!("limit" in d)&&text(d.id)&&sourceIdPattern.test(d.id)&&(
    d.op==="read"&&!("afterMs" in d)&&(!("offset" in d)||int(d.offset)&&d.offset>=0)||
-   !("offset" in d)&&(d.op==="resolve"&&!("afterMs" in d)||d.op==="defer"&&(!("afterMs" in d)||delay(d.afterMs))));
+   !("offset" in d)&&(["resolve","cancel","resume"].includes(d.op)&&!("afterMs" in d)||d.op==="defer"&&(!("afterMs" in d)||delay(d.afterMs))));
  case "work":return d.op==="list"&&!("id" in d)&&!("offset" in d)&&(!("before" in d)||int(d.before)&&d.before>0)||
    ["read","close"].includes(d.op)&&text(d.id)&&workIdPattern.test(d.id)&&!("before" in d)&&
    (!("offset" in d)||d.op==="read"&&int(d.offset)&&d.offset>=0);
@@ -122,14 +144,14 @@ function valid(d){
  }
  case "worker":return d.op==="deploy"?text(d.source):["restore","compatible"].includes(d.op)?text(d.version):
    d.op==="visibility"?"public" in d:["account","api"].includes(d.op)?text(d.path):true;
- case "model":return [!!(d.profile||d.origin||d.handle),["cloudflare","gemini"].includes(d.provider)].filter(Boolean).length===1;
+ case "model":return [!!(d.profile||d.origin||d.handle),["cloudflare","gemini","groq"].includes(d.provider)].filter(Boolean).length===1;
  case "config":return (d.op==="list"||text(d.id))&&("value" in d)===(d.op==="set");
  case "backup":return (d.op==="list"||text(d.id))&&(d.op!=="import"||text(d.archive))&&
    (!("keys" in d)||Array.isArray(d.keys)&&d.keys.every(text));
  case "secret":return (d.op==="list"||text(d.id))&&(d.op!=="generate"||text(d.origin))&&
    (d.op!=="promote"||text(d.candidate))&&(d.op!=="acquire"||text(d.field))&&
    (!["acquire","use","revoke"].includes(d.op)||text(d.path));
- case "infisical":return d.op==="list"||text(d.name);
+ case "infisical":return d.op==="list"||text(d.name)&&(!["create","update","restore"].includes(d.op)||text(d.id));
  case "browser":return (d.op==="list"||text(d.id))&&(d.op!=="go"||text(d.url))&&
    (!["click","fill"].includes(d.op)||text(d.selector))&&(d.op!=="press"||text(d.key))&&
    (d.op!=="fill"||text(d.handle)!==(typeof d.text==="string"));
@@ -145,10 +167,47 @@ function valid(d){
    if(["import","insert"].includes(d.op))return text(d.mimeFile);
    if(["send","draft"].includes(d.op))return text(d.mimeFile)?
      !["text","to","subject","files"].some(k=>k in d):text(d.to)&&(!("subject" in d)||typeof d.subject==="string")&&typeof d.text==="string";
-   if(["parts","mime","attachment","proof"].includes(d.op))return text(d.message);
+   if(["parts","mime","attachment","proof"].includes(d.op))return text(d.message)&&/^[\w-]+$/.test(d.message)&&
+     (d.op!=="attachment"||text(d.attachment)||typeof d.part==="string")&&
+     (d.op!=="proof"||text(d.origin)&&["link","code"].includes(d.kind)&&(d.kind!=="code"||text(d.handle)));
    return !["fileRead","fileDelete"].includes(d.op)||text(d.file);
  default:return true;
  }
+}
+const operationRequirements={
+ event:{read:"id",resolve:"id",defer:"id",resume:"id",cancel:"id"},
+ work:{read:"id",close:"id"},journal:{read:"id",create:"id title text",edit:"id revision",delete:"id revision"},
+ memory:{read:"id",inspect:"id",remember:"text",revise:"id revision",redact:"id revision text",pin:"id revision",unpin:"id revision",link:"id revision target type",unlink:"id revision target type"},
+ worker:{deploy:"source",restore:"version",compatible:"version",visibility:"public",account:"path",api:"path"},
+ help:{request:"text",status:"id",cancel:"id"},config:{get:"id",set:"id value",delete:"id"},
+ backup:{create:"id",read:"id",inspect:"id",restore:"id",delete:"id",export:"id",import:"id archive"},
+ secret:{generate:"id origin",describe:"id",promote:"id candidate",acquire:"id path field",rotate:"id",use:"id path",revoke:"id path",forget:"id"},
+ infisical:{create:"name id",update:"name id",describe:"name",restore:"name id",delete:"name"},
+ browser:{open:"id",go:"id url",read:"id",click:"id selector",fill:"id selector",press:"id key",save:"id",restore:"id",close:"id",status:"id"},
+ gmail:{parts:"message",mime:"message",attachment:"message",proof:"message origin kind",fileRead:"file",fileDelete:"file",insert:"mimeFile",import:"mimeFile"},
+ storage:{save:"data",api:"path",delete:"fileId"}
+};
+function operationIssue(d,path){
+ const want=operationRequirements[d.action]?.[d.op]?.split(" ")??[];
+ const missing=want.find(k=>!Object.hasOwn(d,k));
+ if(missing)return issue(at(path,missing),"required");
+ if(d.action==="gmail"){
+   if(["parts","mime","attachment","proof"].includes(d.op)&&(!text(d.message)||!/^[\w-]+$/.test(d.message)))
+     return issue(at(path,"message"),"gmail_message_id");
+   if(d.op==="attachment"&&!text(d.attachment)&&typeof d.part!=="string")return issue(at(path,"attachment"),"attachment_or_part");
+   if(d.op==="proof"&&!["link","code"].includes(d.kind))return issue(at(path,"kind"),"invalid_value");
+   if(d.op==="proof"&&d.kind==="code"&&!text(d.handle))return issue(at(path,"handle"),"required");
+   if(["send","draft"].includes(d.op)){
+     if(!text(d.mimeFile)&&!text(d.to))return issue(at(path,"to"),"required");
+     if(!text(d.mimeFile)&&typeof d.text!=="string")return issue(at(path,"text"),"required");
+   }
+   return issue(path,"gmail_arguments");
+ }
+ if(d.action==="storage"&&d.service==="drive"&&["list","read","delete"].includes(d.op))
+   return issue(at(path,"op"),"drive_api_operation");
+ if(d.action==="browser"&&d.op==="fill")return issue(at(path,"handle"),"handle_or_text");
+ if(d.action==="api"&&!d.profile&&!d.origin&&!d.handle)return issue(at(path,"origin"),"profile_origin_or_handle");
+ return null;
 }
 function actionIssue(d,path,toolPath){
  if(!object(d))return issue(path,"invalid_action_shape");
@@ -161,8 +220,10 @@ function actionIssue(d,path,toolPath){
  if(!checked.success)return typeIssue(checked.error,path,args);
  if(Object.hasOwn(args,"fresh")&&!isContinuityRead(d))return issue(at(path,"fresh"),"fresh_requires_read");
  if(valid(d))return null;
+ const specific=operationIssue(d,path);
+ if(specific)return specific;
  if(action==="event"){
-   const key=Object.hasOwn(args,"offset")?"offset":Object.hasOwn(args,"afterMs")?"afterMs":"op";
+   const key=["offset","afterMs","before","limit","id"].find(name=>Object.hasOwn(args,name))??"op";
    return issue(at(path,key),"event_arguments");
  }
  if(action==="work"){
@@ -170,6 +231,14 @@ function actionIssue(d,path,toolPath){
    return issue(at(path,key),"work_arguments");
  }
  return issue(path,"tool_arguments");
+}
+
+// Gmail user-relative mail paths and source notifications use the same opaque
+// message identifier. Strip only the two exact notification prefixes, while
+// input-lifecycle commands still require the original inputId.
+export function gmailMessageId(value){
+ if(typeof value!=="string")return null;
+ return value.match(/^(?:(?:external:)?mail:)?([\w-]+)$/)?.[1]??null;
 }
 // JSON.parse alone discards earlier keys. Scan valid JSON tokens before dispatch.
 function duplicates(raw){
@@ -223,13 +292,21 @@ export function decode(raw,{wire=false,eventReadIds}={}){
    canonicalizedEventReads++;
    return {...entry,id};
  });
+ let canonicalizedGmailMessages=0;
+ actions=actions.map(entry=>{
+   if(entry?.action!=="gmail"||!["parts","mime","attachment","proof"].includes(entry.op))return entry;
+   const message=gmailMessageId(entry.message);
+   if(message===null||message===entry.message)return entry;
+   canonicalizedGmailMessages++;
+   return {...entry,message};
+ });
  for(const [index,entry] of actions.entries()){
    const entryPath=dispatch==="array"?`actions[${index}]`:"";
    const problem=actionIssue(entry,wire?at(entryPath,"arguments"):entryPath,at(entryPath,wire?"tool":"action"));
-   if(problem)return {reason:problem.code==="github_rest_path"?"github_rest_path":"invalid_action",issue:problem};
+   if(problem)return {reason:problem.code==="github_rest_path"?"github_rest_path":"invalid_action",issue:problem,...actionDiagnostic(entry)};
  }
  const control=actions.filter(d=>["pause","listen","sleep"].includes(d.action));
  if(control.length+(afterMs!==undefined?1:0)>1||actions.length>1&&actions.some(d=>d.action==="none"))return {reason:"conflict"};
- return {parsed,dispatch,canonicalizedEventReads:canonicalizedEventReads||undefined,
+ return {parsed,dispatch,canonicalizedEventReads:canonicalizedEventReads||undefined,canonicalizedGmailMessages:canonicalizedGmailMessages||undefined,
    plan:{actions,afterMs,again,...(workingNote===undefined?{}:{workingNote})}};
 }

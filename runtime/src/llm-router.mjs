@@ -50,9 +50,12 @@ export async function infer(env,route,system,context,model,input,note=()=>{},sig
      if(!models.includes(name))return {status:403,resource:"groq_admission"};
      const body=protectRequest(input??requestBody(route,system,context,name),env);
      // Keep Groq trace metadata separate from private prompt/response bodies.
-     note("request",{route,name,providerBytes:new TextEncoder().encode(JSON.stringify(body)).length},true);
+     note("request",{route,name,reasoningEffort:body.reasoning_effort??(name.startsWith("openai/gpt-oss-")?"low":"none"),
+       completionCap:body.max_completion_tokens??1000,providerBytes:new TextEncoder().encode(JSON.stringify(body)).length},true);
      const result=await env.GROQ.complete(name,body);
-     note("response",{route,name,status:result.status,usage:result.usage,hints:result.hints,resource:result.resource},true);
+     note("response",{route,name,status:result.status,usage:result.usage,usageDetail:result.data?.usage,
+       hints:result.hints,resource:result.resource,receipt:result.receipt,budget:result.budget,constraints:result.constraints,
+       errorCode:result.errorCode,retryAt:result.retryAt,finish:result.data?.choices?.[0]?.finish_reason},true);
      return result;
    }
    if(route==="cloudflare"){
@@ -63,7 +66,7 @@ export async function infer(env,route,system,context,model,input,note=()=>{},sig
      note("response",{route,raw:v?.response??v?.choices?.[0]?.message?.content,usage:v?.usage,
        toolCalls:v?.tool_calls??v?.choices?.[0]?.message?.tool_calls,
        finish:v?.choices?.[0]?.finish_reason},true);
-     return {usage:v?.usage?.total_tokens,raw:v?.response??v?.choices?.[0]?.message?.content,...(input?{data:v}:{})};
+     return {usage:v?.usage?.total_tokens,usageDetail:v?.usage,raw:v?.response??v?.choices?.[0]?.message?.content,...(input?{data:v}:{})};
    }
    if(route==="gemini"){
      const url="https://generativelanguage.googleapis.com/v1beta/models";
@@ -84,8 +87,15 @@ export async function infer(env,route,system,context,model,input,note=()=>{},sig
      return {usage:v?.usageMetadata?.totalTokenCount,...(input?{data:v}:{}),raw:v?.candidates?.[0]?.content?.parts?.filter(p=>!p.thought).map(p=>p.text).join("")};
    }
  }catch(e){
-   note("provider_error",{route,type:e?.name,status:e?.status},true);
-   return {status:[400,401,403,415,422,429].includes(e?.status)?e.status:503};
+   const known=route==="cloudflare"&&e?.name==="AiError"?Number(e.code??String(e.message??"").match(/\b(3\d{3}|5035)\b/)?.[1]):NaN;
+   let result={status:[400,401,403,415,422,429].includes(e?.status)?e.status:503};
+   if(known===3036)result={status:429,resource:"provider_daily_neurons",retryAt:(Math.floor(Date.now()/86400000)+1)*86400000};
+   if(known===3040)result={status:429,resource:"provider_capacity",retryAt:Date.now()+60_000};
+   if(known===3007||known===3008)result={status:408,resource:"provider_timeout"};
+   if(known===5035)result={status:403,resource:"paid_plan_required"};
+   if([3036,3040,3007,3008,5035].includes(known))result.errorCode=String(known);
+   note("provider_error",{route,type:e?.name,status:result.status,errorCode:result.errorCode,resource:result.resource,retryAt:result.retryAt},true);
+   return result;
  }
  return {status:400};
 }

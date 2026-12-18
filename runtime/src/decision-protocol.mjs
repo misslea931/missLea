@@ -1,6 +1,7 @@
 import * as z from "zod/mini";
-import {argumentSchemas,decode,fields,readJson,workingNoteSchema} from "./tool-catalog.mjs";
+import {actionDiagnostic,argumentSchemas,decode,fields,object,readJson,workingNoteSchema} from "./tool-catalog.mjs";
 import {requestBody} from "./context-builder.mjs";
+import {toolContractLine} from "./tool-contract.mjs";
 
 const submit="submit_decision";
 const description="Submit one decision containing ordered tools. Use an empty actions array for a quiet decision.";
@@ -14,8 +15,7 @@ const envelope=z.strictObject({
  actions:z.array(z.strictObject({tool:z.enum(Object.keys(fields)),arguments:z.looseObject({})})),
  ...controls
 });
-const documentedTools=["event","reply","github","memory","journal","history","work"];
-const sharedKeys=new Set("op id path event_id chat_id text method limit before offset afterMs fresh revision query api".split(" "));
+const documentedTools=["event","reply","gmail","storage","secret","infisical","experience","github","memory","journal","history","work"];
 const withoutMachineBounds=(name,value)=>
  ["minimum","maximum"].includes(name)&&Math.abs(value)===Number.MAX_SAFE_INTEGER?undefined:value;
 function schemaOf(value){
@@ -27,13 +27,19 @@ const schemas=Object.fromEntries(Object.entries(argumentSchemas).map(([tool,args
 function sharedArguments(tools){
  const grouped={};
  for(const tool of tools)for(const [key,shape] of Object.entries(schemas[tool].properties.arguments.properties)){
-   if(!sharedKeys.has(key)||!shape.type)continue;
-   const type={type:shape.type};
-   (grouped[key]??={})[shape.type]=type;
+   const typeShapes=shape.anyOf??[shape];
+   for(const variant of typeShapes){
+     // Operation-specific enum values, required fields and combinations stay
+     // in the exact local contract. The shared provider envelope advertises
+     // every field, including optional and union-typed arguments.
+     const type=variant.type==="array"?{type:"array",items:{}}:variant.type?{type:variant.type}:{};
+     const signatures=grouped[key]??={};
+     signatures[JSON.stringify(type)]=type;
+   }
  }
  return Object.fromEntries(Object.entries(grouped).map(([key,types])=>{
    const variants=Object.values(types);
-   return [key,variants.length>1?{anyOf:variants}:variants[0]];
+   return [key,variants.some(type=>!type.type)?{}:variants.length>1?{anyOf:variants}:variants[0]];
  }));
 }
 function approximate(tools){
@@ -52,7 +58,7 @@ const profiles={typed:projection("typed"),compact:projection("compact")};
 export function decisionModes(route,candidate,verified,preferredMode){
  if(candidate.decisionMode==="native")return ["native","structured","json"];
  if(candidate.decisionMode==="structured")return ["structured","json"];
- if(route==="groq")return candidate.decisionMode==="json"?["json"]:["structured","json"];
+ if(route==="groq")return candidate.decisionMode==="json"?["json"]:preferredMode==="json"?["json","structured"]:["structured","json"];
  if(candidate.decisionMode==="json"||!known[route]||candidate.model&&candidate.model!==known[route])return ["json","json"];
  const modes=["native","structured"].filter(mode=>verified?.[mode]!==false);
  modes.sort((a,b)=>Number(verified?.[b]===true)-Number(verified?.[a]===true));
@@ -67,13 +73,20 @@ const guidance={
  invalid_working_note:'Use nonblank text up to 600 characters for workingNote. Use "" to clear it.',
  fresh_requires_read:"Supply fresh only for supported repeated reads.",
  unknown_field:"Use only the declared fields. GitHub selects a repository through its REST path with api:true.",
- required:"Supply this required argument using the tool contract."
+ required:"Supply this required argument using the tool contract.",
+ gmail_message_id:"Supply the message ID from Gmail notification data.id. An exact mail:/external:mail: reference also works.",
+ gmail_arguments:"Use op with its named arguments, or a REST path with method/body.",
+ attachment_or_part:"Supply a Gmail attachment ID or part ID.",
+ drive_api_operation:"For Google Drive listing, reading or deletion use storage service drive, op api and a relative Drive v3 path.",
+ handle_or_text:"Provide one text value or one opaque broker handle.",
+ profile_origin_or_handle:"Supply a configured profile, HTTPS origin or opaque broker handle."
 };
 export function wireInstruction(mode,failure){
  const output=mode==="native"?"Call submit_decision exactly once.":"Return the decision as a single JSON object.";
- const {reason,issue}=typeof failure==="string"?{reason:failure}:failure??{};
+ const {reason,issue,tool}=typeof failure==="string"?{reason:failure}:failure??{};
  const detail=issue?" "+issue.path+" ("+issue.code+"). "+(guidance[issue.code]??"Check the declared type and operation."):"";
- const repair=reason?" The preceding decision attempt was rejected before execution ("+reason+")."+detail+" Submit a complete replacement decision.":"";
+ const contract=tool&&Object.hasOwn(fields,tool)?"\nTool contract to use for correction: "+toolContractLine(tool):"";
+ const repair=reason?" The preceding decision attempt was rejected before execution ("+reason+")."+detail+contract+" Submit a complete replacement decision.":"";
  return "\n"+output+' Use {"actions":[{"tool":"history","arguments":{"limit":5}}],"again":true} for an ordered decision. For silence submit {"actions":[]}. Optional workingNote records your current intent or progress. Use "" to clear it. Keys under arguments are the named tool arguments.'+repair;
 }
 
@@ -131,10 +144,17 @@ export function readDecision(mode,route,result,eventReadIds){
    const path=problem.path.reduce((prefix,part)=>typeof part==="number"?`${prefix}[${part}]`:prefix?prefix+"."+part:String(part),"");
    const code=path==="workingNote"?"invalid_working_note":problem.code==="unrecognized_keys"?"unknown_field":
      path.endsWith(".tool")&&problem.code==="invalid_value"?"unknown_tool":"invalid_type";
-   return {reason:"decision_schema",issue:{path:path||"decision",code}};
+   const index=problem.path[0]==="actions"&&Number.isInteger(problem.path[1])?problem.path[1]:null;
+   const entry=index===null?null:parsed?.actions?.[index];
+   const diagnostic=entry&&object(entry)?actionDiagnostic({...(object(entry.arguments)?entry.arguments:{}),action:entry.tool}):{};
+   return {reason:"decision_schema",issue:{path:path||"decision",code},...diagnostic};
  }
  const shadow=shaped.data.actions.findIndex(row=>Object.hasOwn(row.arguments,"action"));
- if(shadow>=0)return {reason:"decision_schema",issue:{path:`actions[${shadow}].arguments.action`,code:"unknown_field"}};
+ if(shadow>=0){
+   const {tool,arguments:args}=shaped.data.actions[shadow];
+   return {reason:"decision_schema",issue:{path:`actions[${shadow}].arguments.action`,code:"unknown_field"},
+     ...actionDiagnostic({...args,action:tool})};
+ }
  const {actions,...controls}=shaped.data;
  const checked=decode({...controls,actions:actions.map(({tool,arguments:args})=>({...args,action:tool}))},{wire:true,eventReadIds});
  return checked.plan?{...checked,dispatch:mode}:checked;

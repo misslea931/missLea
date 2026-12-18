@@ -47,6 +47,7 @@ export function historyContext(rows,events){
    return [{dialogSeq:row.seq,eventId,inputId:eventId!=null?"telegram:"+eventId:undefined,
      role:row.role,observedAt:row.at,replyStatus:row.replyStatus,text:row.text,
      ...(row.workOpen?{workOpen:true}:{}),
+     ...(row.workState?{workState:row.workState}:{}),...(row.later?{afterActiveInput:true}:{}),
      ...(row.providerRestricted?{providerRestricted:true}:{})}];
  });
 }
@@ -195,7 +196,7 @@ function priorChoices({intent,receipt,arguments:args,result,privateArguments,...
 }
 
 const historyReference=x=>({dialogSeq:x.dialogSeq,inputId:x.inputId,role:x.role,observedAt:x.observedAt,
- replyStatus:x.replyStatus,workOpen:x.workOpen,detailsOmitted:true,
+ replyStatus:x.replyStatus,workOpen:x.workOpen,workState:x.workState,afterActiveInput:x.afterActiveInput,detailsOmitted:true,
  read:{tool:"history",before:x.dialogSeq+1,limit:1}});
 const memoryReference=x=>({id:x.id,revision:x.revision,detailsOmitted:true,read:{tool:"memory",op:"read",id:x.id}});
 
@@ -267,7 +268,7 @@ function selectContext({job,iteration,events,decisions,receipts,history,memories
  // Measure the actual JSON body in UTF-8 bytes, including escaped context,
  // fixed instruction and provider framing. Also leave room for provider tokens.
  const configured=candidate.contextBytes;
- const maxForRoute=route==="groq"?13200:48000;
+ const maxForRoute=route==="groq"?24000:48000;
  const maximum=Number.isSafeInteger(configured)?Math.max(8000,Math.min(maxForRoute,configured)):
    route==="groq"?maxForRoute:route==="gemini"?32000:24000;
  const ceiling=maximum-768;
@@ -295,6 +296,11 @@ function selectContext({job,iteration,events,decisions,receipts,history,memories
    context.situation[field].push(entry);
  }
  room-=fitProgress(progress,context.work,Math.max(Math.min(room,noteBytes),Math.floor(room*0.2)));
+ if(job.openWork?.length){
+   const available=[];
+   const used=append(job.openWork,available,Math.min(room,1800),row=>[row]);
+   if(available.length){context.work.openInputs=available;room-=used+32;}
+ }
  const newestReceipt=receipts.findLast(receipt=>receipt.result!==undefined&&receipt.observation?.kind==="changed")??
    receipts.findLast(receipt=>receipt.result!==undefined&&receipt.observation?.kind!=="reused");
  const recentDelivery=receipts.findLast(receipt=>receipt.delivered);
@@ -403,6 +409,23 @@ export function buildContext(input){
  if(expanded.inputBytes>expanded.maxRequestBytes||expanded.inputBytes<baseline.inputBytes)return baseline;
  expanded.fidelity.reinvestedBytes=expanded.inputBytes-baseline.inputBytes;
  return expanded;
+}
+
+// Store what was selected, not another copy of the private dialogue. Stable
+// record identities and exact/reference flags can be compared with the ledger.
+export function contextCoverage(encoded){
+ const c=JSON.parse(encoded);
+ const text=row=>row.detailsOmitted?"reference":typeof row.text==="string"||row.textRef!==undefined?"text":"metadata";
+ return {
+   inputs:[...c.situation.newEvents,...c.situation.pendingEvents].map(row=>({id:row.inputId,coverage:text(row),role:row.role})),
+   history:c.history.pastDialogue.map(row=>({dialogSeq:row.dialogSeq,id:row.inputId,role:row.role,coverage:text(row),
+     open:row.workOpen,afterActiveInput:row.afterActiveInput})),
+   memories:c.memory.recollections.map(row=>({id:row.id,revision:row.revision,coverage:text(row)})),
+   receipts:[...c.work.receipts,...c.work.previous.actions].map(row=>({id:row.actionId??row.id,state:row.state,
+     result:row.result!==undefined?"whole":row.resultDetailOmitted||row.detailsOmitted?"reference":undefined})),
+   workingNote:typeof c.work.progress?.workingNote==="string",
+   openInputs:c.work.openInputs?.map(row=>({id:row.inputId,state:row.workState}))
+ };
 }
 
 export function checkContextFidelity(){

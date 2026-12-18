@@ -23,6 +23,11 @@ export class HostFixture extends DurableObject{
    return {allowed:!state.busy&&!state.queued,active:!!state.busy,queued:state.queued||0,
      generation:state.generation??1,nextAt:null,cloudflareCalls:state.cloudflareCalls??0,geminiCalls:state.geminiCalls??0};
  }
+ async reserveDreamInference(token,estimate,generation){
+   const current=await this.dreamAdmission(token);
+   return current.allowed&&current.generation===generation?{day:"fixture",reservation:"fixture-dream"}:{status:409,resource:"foreground"};
+ }
+ async accountDreamInference(token){return token===this.env.DEMO_ADMIN_TOKEN;}
  async dreamSources(refs,token){
    if(token!==this.env.DEMO_ADMIN_TOKEN)throw Error("scope");
    return Object.fromEntries(refs.map(ref=>[ref,{role:"owner",text:"I always prefer plain text updates."}]));

@@ -140,7 +140,7 @@ test("route-only alarms back off durably and discard a check after input leaves 
 });
 
 async function serveWakeFixture(t,segments=false,outboundService){
- const fixture=segments==="continuity"?["inference-scopes","ContinuityFixture"]:segments==="privacy"?
+ const fixture=segments==="reliability"?["inference-scopes","ReliabilityFixture"]:segments==="continuity"?["inference-scopes","ContinuityFixture"]:segments==="privacy"?
    ["inference-scopes","PrivacyFixture"]:segments?["segments","SegmentFixture"]:["wake","WakeFixture"];
  const bundled=await build({entryPoints:[fileURLToPath(new URL(`fixtures/${fixture[0]}.mjs`,import.meta.url))],
    bundle:true,external:["cloudflare:workers"],format:"esm",write:false,platform:"browser"});
@@ -301,13 +301,44 @@ test("Workerd retains answered but open work across independent Telegram inputs,
 
  await host.exhaustCloudflare();
  await post(183,42,"Как продвигается открытое поручение?");
- const next=await waitForStatus(host,s=>s.replies===3&&s.execution?.running===false);
+ const next=await waitForStatus(host,s=>s.replies===3&&(!s.hasInFlight||s.execution?.running===false));
  assert.equal(next.sequence,parked.sequence+1);
  const later=(await host.requests()).find(row=>activeIds(row.context).includes("telegram:183"));
  assert.equal(later.model,"openai/gpt-oss-120b");
  assert.deepEqual(activeIds(later.context),["telegram:183"]);
  assertContinuity(later.context);
  assert.deepEqual(sent,[reply,reply,reply]);
+});
+
+test("Workerd cancels stale #91-style work, holds an empty decision and explicitly resumes it",async t=>{
+ const sent=[];
+ const {host,post,archive}=await serveWakeFixture(t,"reliability",async request=>{
+   sent.push((await request.json()).text);
+   return Response.json({ok:true,result:{message_id:sent.length}});
+ });
+ await host.startMail();
+ await waitForStatus(host,s=>s.lifecycle.leased===2&&s.execution?.running===false);
+ await post(201,42,"Send a test letter.");
+ await waitForStatus(host,s=>s.lifecycle.leased===3&&s.execution?.running===false);
+ const oldCalls=(await host.requests()).length;
+ await post(202,42,"Cancel the letter.");
+ await waitForStatus(host,s=>s.lifecycle.pending===3&&s.lifecycle.leased===2&&s.execution?.running===false);
+ await post(203,42,"Create and read a text document on Drive.");
+ await waitForStatus(host,s=>s.lifecycle.pending===4&&s.lifecycle.leased===2&&s.execution?.running===false);
+ assert.deepEqual(sent,[]);
+ await post(204,42,"Resume the document task.");
+ await waitForStatus(host,s=>s.replies===1&&s.lifecycle.pending===4&&s.lifecycle.leased===2&&s.execution?.running===false);
+ assert.deepEqual(sent,["Resumed fixture work"]);
+ const requests=await host.requests();
+ const active=row=>[...row.context.situation.newEvents,...row.context.situation.pendingEvents].map(event=>event.inputId);
+ assert.equal(requests.slice(oldCalls).filter(row=>active(row).includes("telegram:201")).length,0);
+ const resumed=requests.filter(row=>active(row).includes("telegram:203")).at(-1).context;
+ assert.ok(resumed.history.pastDialogue.some(row=>row.inputId==="telegram:204"&&row.afterActiveInput===true));
+ assert.ok(resumed.history.pastDialogue.some(row=>row.inputId==="telegram:202"));
+ assert.doesNotMatch(JSON.stringify(requests),/mail-private|thread-private/);
+ const record=await archive.traceRead(26);
+ const operations=record.events.filter(e=>e.kind==="agent"&&e.data.kind==="tool_call").map(e=>e.data.data.entry.op);
+ for(const name of ["cancel","resume","resolve","list"])assert.ok(operations.includes(name));
 });
 
 test("Workerd rechecks unavailable routing while listening and uses the policy in force at retry",async t=>{

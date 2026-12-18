@@ -1,14 +1,13 @@
 import {defaultGemma,dreamRoutes,groqModels,infer,readModelRoutes} from "./llm-router.mjs";
 import {DurableObject} from "cloudflare:workers";
 import {dreamMemoryStatements,memoryMaintenance,memoryPolicy} from "./living-memory.mjs";
+import {gemmaNeurons} from "./inference-budget.mjs";
 import {adaptiveBatch,addWakeStats,collectEvidence,gateFixture,groundedContent,groqDreamRequest,holdAge,maxBatch,maxSelections,nextUtcDay,parseSelection,policyVersion,proposalPrompt,scoreSelection,wakeWindow} from "./dream-policy.mjs";
 
 export const dreamName="memory-v1";
 export const dreamModel=defaultGemma;
 const minute=60_000, hour=60*minute;
 const leaseTime=100_000, providerTime=30_000, outputLimit=128;
-const maxCalls=6;
-const wakeGuardCalls=72;
 const qualityTtl=14*24*hour, retryQuality=4*hour;
 const rows=statement=>statement.all().then(result=>result.results);
 const changed=result=>result.meta.changes>0;
@@ -30,7 +29,7 @@ function dreamRouteModel(env,route){
  if(route==="groq")return groqModels(env)[0];
  return env.GEMINI_FREE_MODEL;
 }
-async function ask(env,route,evidence){
+async function ask(env,route,evidence,generation){
  const prompt=proposalPrompt(evidence);
  if(!prompt)return {code:"input_budget"};
  const body=route==="cloudflare"?{
@@ -40,17 +39,28 @@ async function ask(env,route,evidence){
    systemInstruction:{parts:[{text:prompt.system}]},contents:[{role:"user",parts:[{text:prompt.context}]}],
    generationConfig:{responseMimeType:"application/json",maxOutputTokens:256,thinkingConfig:{thinkingLevel:"MINIMAL"}}
  };
- let timer;
+ let timer,reservation,received;
  const controller=new AbortController();
  try{
+   if(route==="cloudflare"){
+     const estimate=gemmaNeurons(Math.ceil(new TextEncoder().encode(JSON.stringify(body)).length/2),outputLimit);
+     reservation=await host(env).reserveDreamInference(env.DEMO_ADMIN_TOKEN,estimate,generation);
+     if(!reservation?.reservation)return {code:reservation?.status===409?"foreground":reservation?.status===429?"quota":"provider",
+       providerStatus:reservation?.status,retryAt:reservation?.retryAt,attempted:false};
+   }
    const call=infer(env,route,prompt.system,prompt.context,dreamRouteModel(env,route),
      body,undefined,controller.signal);
-   return await Promise.race([call.then(v=>v.status?{
-     code:v.status===429?"quota":"provider",providerStatus:v.status,retryAt:v.retryAt
-   }:{code:"ok",raw:v.raw,usage:clampUsage(v.usage)}),new Promise(resolve=>{
+   return await Promise.race([call.then(v=>{received=v;return v.status?{
+     code:v.status===429?"quota":"provider",providerStatus:v.status,retryAt:v.retryAt,usage:clampUsage(v.usage),
+     ...(v.resource==="groq_local_quota"?{attempted:false}:{})
+   }:{code:"ok",raw:v.raw,usage:clampUsage(v.usage)};}),new Promise(resolve=>{
      timer=setTimeout(()=>{resolve({code:"timeout"});controller.abort();},providerTime);
    })]);
- }finally{clearTimeout(timer);}
+ }finally{
+   clearTimeout(timer);
+   if(reservation?.reservation)await host(env).accountDreamInference(env.DEMO_ADMIN_TOKEN,reservation.day,reservation.reservation,
+     received??{status:503}).catch(()=>{});
+ }
 }
 
 // The foreground actor calls this only under its admission fence. D1 still checks
@@ -148,28 +158,28 @@ export class Dreaming extends DurableObject {
    await store.put("cycle-log-v1",{total:prior.total+1,interruptions:prior.interruptions+(result.code==="interrupted"?1:0),
      calls:prior.calls+calls,tokens:prior.tokens+tokens,recent:[cycle,...prior.recent].slice(0,40)});
  }
- async call(route,evidence){
+ async call(route,evidence,generation){
    const now=Date.now();
    const day=nextUtcDay(now);
    const storage=this.ctx.storage;
    const budget=await storage.get("budget")??{};
    const attempts=budget.until===day?budget.attempts:0;
-   if(attempts>=maxCalls)return {code:"local_budget"};
    const reserved={until:day,attempts:attempts+1,tokens:budget.until===day?budget.tokens:0};
    await storage.put("budget",reserved);
-   const result=await ask(this.env,route,evidence);
-   if(result.usage)await storage.put("budget",{...reserved,tokens:reserved.tokens+result.usage});
+   const result=await ask(this.env,route,evidence,generation);
+   if(result.attempted===false)await storage.put("budget",{...reserved,attempts});
+   else if(result.usage)await storage.put("budget",{...reserved,tokens:reserved.tokens+result.usage});
    return result;
  }
- async check(route){
+ async check(route,generation){
    const storage=this.ctx.storage;
    const model=dreamRouteModel(this.env,route);
    if(!model||route==="gemini"&&!this.env.GEMINI_FREE_KEY)return {passed:false,code:"unconfigured"};
    const gates=await storage.get("gates")??{};
    const prior=gates[route], now=Date.now();
    if(prior?.model===model&&prior.version===policyVersion&&prior.validUntil>now)return prior;
-   const returned=await this.call(route,gateFixture.rows);
-   if(returned.code==="local_budget")return {passed:false,code:returned.code,validUntil:nextUtcDay(now)};
+   const returned=await this.call(route,gateFixture.rows,generation);
+   if(returned.code==="foreground")return {passed:false,code:"foreground",validUntil:now+60_000};
    const score=scoreSelection(returned.raw,gateFixture);
    const code=returned.code==="ok"?(score.passed?"passed":score.valid?"semantic_reject":"schema_reject"):returned.code;
    const verdict={...score,model,version:policyVersion,at:now,code,usage:returned.usage??0,providerStatus:returned.providerStatus,
@@ -185,11 +195,11 @@ export class Dreaming extends DurableObject {
    try{
      const before=await host(this.env).dreamAdmission(this.env.DEMO_ADMIN_TOKEN);
      if(!wakeWindow({},before,now).canStart)return {code:"foreground"};
-     const cloudflare=await this.check("cloudflare");
+     const cloudflare=await this.check("cloudflare",before.generation);
      const again=await host(this.env).dreamAdmission(this.env.DEMO_ADMIN_TOKEN);
-     const gemini=wakeWindow({},again,Date.now()).canStart?await this.check("gemini"):{passed:false,code:"foreground"};
+     const gemini=wakeWindow({},again,Date.now()).canStart?await this.check("gemini",again.generation):{passed:false,code:"foreground"};
      const last=await host(this.env).dreamAdmission(this.env.DEMO_ADMIN_TOKEN);
-     const groq=groqModels(this.env).length&&wakeWindow({},last,Date.now()).canStart?await this.check("groq"):undefined;
+     const groq=groqModels(this.env).length&&wakeWindow({},last,Date.now()).canStart?await this.check("groq",last.generation):undefined;
      return {cloudflare,gemini,...(groq?{groq}:{})};
    }finally{await this.finish(lease,null);}
  }
@@ -210,26 +220,22 @@ export class Dreaming extends DurableObject {
      if(cooling[id]?.until>now){wait(id,"provider_cooldown",cooling[id].until);continue;}
      const current=await stillIdle();
      if(!current)return {next:Date.now()+3*minute,code:"foreground"};
-     if((current[id+"Calls"]??0)>=wakeGuardCalls){wait(id,"foreground_model_use",nextUtcDay(now));continue;}
      if(Date.now()+providerTime+1000>=start+leaseTime){wait(id,"cycle_budget",Date.now()+20_000);break;}
-     const gate=await this.check(id);
+     const gate=await this.check(id,current.generation);
      if(!gate.passed){wait(id,"quality_gate_"+gate.code,gate.validUntil??Date.now()+retryQuality,gate.providerStatus);continue;}
      const ready=await stillIdle();
      if(!ready)return {next:Date.now()+3*minute,code:"foreground"};
-     if((ready[id+"Calls"]??0)>=wakeGuardCalls){wait(id,"foreground_model_use",nextUtcDay(Date.now()));continue;}
      if(Date.now()+providerTime+1000>=start+leaseTime){wait(id,"cycle_budget",Date.now()+20_000);break;}
-     const response=await this.call(id,eligible);
+     const response=await this.call(id,eligible,ready.generation);
+     if(response.code==="foreground")return {next:Date.now()+3*minute,code:"foreground"};
      const keep=response.code==="ok"?parseSelection(response.raw,eligible):null;
      if(keep){routing.push({route:id,code:"selected"});return {route:id,keep};}
      const code=response.code==="ok"?"proposal_rejected":response.code;
      const next=response.retryAt>Date.now()?response.retryAt:
-       ["quota","local_budget"].includes(code)?nextUtcDay(Date.now()):Date.now()+(code==="proposal_rejected"?hour:30*minute);
-     if(code!=="local_budget"){
-       cooling[id]={until:next,code};
-       await this.ctx.storage.put("provider-cooldowns",cooling);
-     }
+       code==="quota"?nextUtcDay(Date.now()):Date.now()+(code==="proposal_rejected"?hour:30*minute);
+     cooling[id]={until:next,code};
+     await this.ctx.storage.put("provider-cooldowns",cooling);
      wait(id,code,next,response.providerStatus);
-     if(code==="local_budget")break;
    }
    if(!deferred.length)return {next:start+hour,code:"no_private_route"};
    return deferred.reduce((earliest,route)=>route.next<earliest.next?route:earliest);
