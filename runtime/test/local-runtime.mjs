@@ -10,6 +10,7 @@ import {buildRelease,remoteBridge,startRuntime,validateAgent} from "../local-run
 import {digest,openRevisions,ownWorker} from "../local-runtime/revisions.mjs";
 import {statements} from "../local-runtime/d1-transfer.mjs";
 import {protectWindows} from "../local-astra/profile.mjs";
+import {publicAddress} from "../local-runtime/public-outbound.mjs";
 
 const root=async()=>realpath(await mkdtemp(join(tmpdir(),"misslea-portable-test-")));
 const failure={ok:false,error:{code:"fixture"}};
@@ -88,7 +89,10 @@ test("native free-model RPC shim forwards only the explicit service operation an
  const initialAgent=(await buildRelease()).initialAgent;
  const hostSource=`import {DurableObject} from "cloudflare:workers";
  export class FirstDemo extends DurableObject{};export class Dreaming extends DurableObject{};
- export default {async fetch(req,env){return Response.json(await env.AI.run("@cf/google/gemma-4-26b-a4b-it",{messages:[]}))}}`;
+ export default {async fetch(req,env){const path=new URL(req.url).pathname;
+  if(path==="/private")return fetch("https://127.0.0.1/");
+  if(path==="/private-dns")return fetch("https://localhost/");
+  return Response.json(await env.AI.run("@cf/google/gemma-4-26b-a4b-it",{messages:[]}))}}`;
  const settings={version:1,port:0,bridgeToken:"fixture".repeat(6),bridgeUrl:"https://fixture.example/local-runtime/bridge",
    memoryId:randomUUID(),hostSha256:digest(hostSource),agentSha256:digest(initialAgent),bindings:{DEMO_ADMIN_TOKEN:"fixture".repeat(6)}};
  let request;
@@ -101,6 +105,11 @@ test("native free-model RPC shim forwards only the explicit service operation an
  assert.equal(request.headers["x-misslea-generation"],generation);
  const runner=await startRuntime({root:directory,settings,hostSource,initialAgent,call,subscription:null,maintenance:false});
  try{
+   for(const address of ["127.0.0.1","10.0.0.1","169.254.169.254","192.168.0.1","100.64.0.1","::1","::ffff:127.0.0.1","fc00::1","fe80::1","2001:db8::1"])
+     assert.equal(publicAddress(address),false,address);
+   for(const address of ["1.1.1.1","8.8.8.8","2606:4700:4700::1111"])assert.equal(publicAddress(address),true,address);
+   assert.equal((await runner.runtime.dispatchFetch("http://localhost/private")).status,403);
+   assert.ok([403,502].includes((await runner.runtime.dispatchFetch("http://localhost/private-dns")).status));
    const result=await runner.runtime.dispatchFetch("http://localhost/ai");
    assert.deepEqual(await result.json(),{response:"fixture"});
    assert.deepEqual(request.body,{operation:"ai",args:["@cf/google/gemma-4-26b-a4b-it",{messages:[]}]});

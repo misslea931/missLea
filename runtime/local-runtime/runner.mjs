@@ -8,6 +8,7 @@ import {build} from "esbuild";
 import {openLocalAstra,bindLocalAstra} from "../local-astra/windows.mjs";
 import {digest,openRevisions,ownWorker,writeAtomic} from "./revisions.mjs";
 import {exportD1,importD1} from "./d1-transfer.mjs";
+import {createPublicOutbound} from "./public-outbound.mjs";
 
 const require=createRequire(import.meta.url);
 const {Miniflare,convertV4MiniflareOptions}=createRequire(require.resolve("wrangler"))("miniflare");
@@ -17,7 +18,6 @@ const bindingNames=new Set(["DEMO_ADMIN_TOKEN","DEMO_SOURCE_SHA","TELEGRAM_OWNER
  "GEMINI_FREE_MODEL","GEMINI_FREE_KEY","FREE_GEMINI_VERIFIED","GEMINI_PRIVATE_FREE_VERIFIED","GROQ_PRIVATE_VERIFIED","GROQ_MODELS"]);
 const operations=new Set(["authority","broker","tools","ai","groq","ownerAssist","ownerRelease","ingressClaim","ingressAck"]);
 const common={modules:true,compatibilityDate:"2026-11-16",cf:false};
-const publicNetwork={network:{allow:["public"]}};
 const unavailable={ok:false,error:{name:"Error",code:"bridge_unavailable",status:503}};
 const json=value=>Response.json(value);
 const silent=()=>{};
@@ -80,11 +80,12 @@ export async function validateAgent(source){
 }
 
 export async function startRuntime({root,settings,hostSource,initialAgent,call=remoteBridge(settings),subscription,
-  outbound=publicNetwork,port=settings.port,log=silent,maintenance=true}){
+  outbound,port=settings.port,log=silent,maintenance=true}){
  root=resolve(root);
  const unlock=await lockRuntime(root);
- let runtime,component,revisionStore,timer,maintenanceWork;
+ let runtime,component,revisionStore,timer,maintenanceWork,publicOutbound;
  try{
+   if(!outbound){publicOutbound=createPublicOutbound();outbound=publicOutbound.handler;}
    if(digest(hostSource)!==settings.hostSha256||digest(initialAgent)!==settings.agentSha256)throw Error("local_release_digest");
    const authorityPath=join(root,"migration.json");
    let imported;
@@ -281,8 +282,8 @@ export async function startRuntime({root,settings,hostSource,initialAgent,call=r
    }
    return {get runtime(){return runtime;},get loadedRevision(){return loaded;},get authority(){return imported?{id:imported.authorityId,generation:imported.generation,handedOff:!!imported.handedOff}:null;},authorityLost,revisions:revisionStore,manage,tick,importState,activate,checkpoint,
      importMemory:async sql=>importD1(await database(),sql),exportMemory:async()=>exportD1(await database()),
-     async close(){clearInterval(timer);await maintenanceWork;await runtime.dispose();await revisionStore.close();await component?.close();await unlock();}};
- }catch(error){clearInterval(timer);await runtime?.dispose();await revisionStore?.close();await component?.close();await unlock();throw error;}
+     async close(){clearInterval(timer);await maintenanceWork;await runtime.dispose();await publicOutbound?.close();await revisionStore.close();await component?.close();await unlock();}};
+ }catch(error){clearInterval(timer);await runtime?.dispose();await publicOutbound?.close();await revisionStore?.close();await component?.close();await unlock();throw error;}
 }
 
 export async function loadRelease(root){
