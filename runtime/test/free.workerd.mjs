@@ -196,9 +196,14 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
  assert.equal((await status()).queuedEvents,waiting.queuedEvents+2);
  assert.equal((await status()).physicalAlarm,null);
  await post(42,103);
- for(let i=0;i<100&&(await status()).wakes===waiting.wakes;i++)await new Promise(r=>setTimeout(r,50));
- assert.equal((await status()).wakes,waiting.wakes+1);
- assert.equal((await status()).queuedEvents,waiting.queuedEvents+3);
+ let completed=await status();
+ for(let i=0;i<100&&(completed.wakes===waiting.wakes||completed.hasInFlight);i++){
+   await new Promise(r=>setTimeout(r,50));
+   completed=await status();
+ }
+ assert.equal(completed.wakes,waiting.wakes+1);
+ assert.equal(completed.hasInFlight,false);
+ assert.equal(completed.queuedEvents,waiting.queuedEvents+3);
  await object.control("pause");
  await post(42,104);
  assert.equal((await status()).physicalAlarm,null);

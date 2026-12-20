@@ -8,6 +8,8 @@ The Windows component uses the existing named Miss Lea Sign in with ChatGPT (SIW
 
 The local runner uses a private, in-process service binding, with its Workerd listener confined to loopback. The cloud deployment has no such binding. No subscription inference is available from the cloud deployment until its placement and grant are approved through the appropriate integration. The current public SIWC documentation directs remotely hosted applications to its separate access program. Authentication to the local component alone does not establish that permission.
 
+On 20 December 2026 the owner confirmed submitting the remote-hosting interest form to OpenAI. Approval and the supported cloud transport are pending. The [production evidence](first-demo-status.md#20-december-2026-cognitive-autonomy-release) records the release of the cognitive identity and the independent free runtime.
+
 - [SIWC placement and registration](https://developers.openai.com/siwc/token-sharing-open-source)
 - [User control and authorization requirements](https://openai.com/policies/sign-in-with-chatgpt-terms/)
 - [Application usage and credit settings](https://help.openai.com/en/articles/20001542-using-your-chatgpt-plan-in-other-apps-and-sites)

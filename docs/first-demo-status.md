@@ -1,5 +1,15 @@
 # Production evidence
 
+## 20 December 2026 cognitive autonomy release
+
+The live Host and Agent release [296b5bb](https://github.com/misslea931/missLea/commit/296b5bbf63eb20d242e8f98076d2c6be3dc646db) verified the cognitive identity opening `You are Miss Lea. Decisions about your goals and actions are yours.` The protected deployment confirmed the Agent execution contract, context fidelity, a live Groq Free binding and ordinary wake routing. The release retained wake 116, delivery and memory-write counters, and the original physical alarm. The optional local subscription binding is absent in Cloudflare. See the [release receipt](https://github.com/misslea931/misslea-operator/actions/runs/50652540447), [post-release Core status](https://github.com/misslea931/misslea-operator/actions/runs/50652688943) and [subscription integration contract](subscription-cognition.md).
+
+The before and after memory readings matched: 12 Living Memory records, 3,888 Experience events including 51 material events, 604 compacted events, and no expired or evicted events. Dreaming retained its generation 55 checkpoint, cursor 3,384, 15 batches and independent alarm. The input ledger retained 25 held and 386 uncertain entries. No wake, reply or memory write was initiated by deployment. [Pre-release memory](https://github.com/misslea931/misslea-operator/actions/runs/50652119987) · [Post-release memory](https://github.com/misslea931/misslea-operator/actions/runs/50652741218).
+
+The [post-release estate audit](https://github.com/misslea931/misslea-operator/actions/runs/50652801338) verified the same Durable Object namespaces, D1 database, protected Broker and Broker Logic deployments, and dedicated provider bindings. The [management check](https://github.com/misslea931/misslea-operator/actions/runs/50652860875) confirmed the D1 recovery bookmark, ten managed Agent versions and the private Broker Logic version.
+
+## 14 December 2026 commissioning
+
 14 December 2026, Kyiv. See the [operating contract](free-runtime.md) and [current grants](delegated-access.md). These are point-in-time results. The [Observatory](https://misslea931.github.io/) publishes completed wakes. Maintenance events between wakes need an authenticated status check.
 
 | Evidence | Observed outcome |

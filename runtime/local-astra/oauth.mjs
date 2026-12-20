@@ -196,7 +196,7 @@ export async function signIn(hostId, saved, {consent = false, fetcher = fetch, b
     accepted ||= Boolean(answer || declined);
     response.writeHead(answer ? 200 : 400, {"Content-Type":"text/plain; charset=utf-8",
       "Cache-Control":"no-store", "Referrer-Policy":"no-referrer", Connection:"close"});
-    response.end(answer ? "Ответ получен. Вернитесь в Miss Lea." : "Ответ входа не принят.");
+    response.end(answer ? "Response received. Return to Miss Lea." : "Sign-in response was not accepted.");
     if (answer) resolve(answer);
     if (declined) reject(declined);
   });
