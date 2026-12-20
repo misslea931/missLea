@@ -25,7 +25,9 @@ const fetchPath=async(runtime,path,init)=>runtime.dispatchFetch("http://localhos
 export const defaultRoot=()=>process.env.LOCALAPPDATA?join(process.env.LOCALAPPDATA,"MissLeaLocal"):null;
 
 export async function buildRuntimeSource(path){
- return (await build({entryPoints:[path],bundle:true,external:["cloudflare:workers"],format:"esm",write:false,platform:"browser"})).outputFiles[0].text;
+ // esbuild captures the initial process directory when the module loads.
+ // Pin relative source annotations even for fresh processes in other folders.
+ return (await build({absWorkingDir:fileURLToPath(new URL("../",import.meta.url)),entryPoints:[path],bundle:true,external:["cloudflare:workers"],format:"esm",write:false,platform:"browser"})).outputFiles[0].text;
 }
 
 export function validateSettings(settings){

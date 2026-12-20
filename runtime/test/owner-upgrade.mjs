@@ -92,6 +92,13 @@ test("the owner utility builds the same release from different caller directorie
   const {root}=await prepare(t);
   const original=process.cwd();
   const expected=await buildUpgradeRelease();
+  const url=new URL("../local-runtime/owner-upgrade.mjs",import.meta.url).href;
+  const code=`import {buildUpgradeRelease} from ${JSON.stringify(url)};
+    import {createHash} from "node:crypto";
+    const {hostSource,initialAgent}=await buildUpgradeRelease();
+    console.log(JSON.stringify([hostSource,initialAgent].map(source=>createHash("sha256").update(source).digest("hex"))));`;
+  const child=execFileSync(process.execPath,["--input-type=module","-e",code],{cwd:root,encoding:"utf8",windowsHide:true});
+  assert.deepEqual(JSON.parse(child),[digest(expected.hostSource),digest(expected.initialAgent)]);
   try{
     process.chdir(root);
     const observed=await buildUpgradeRelease();

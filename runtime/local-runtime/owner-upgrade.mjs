@@ -1,7 +1,7 @@
 import {createHash, randomUUID} from "node:crypto";
 import {mkdir, readFile, readdir, realpath} from "node:fs/promises";
 import {join, resolve} from "node:path";
-import {fileURLToPath,pathToFileURL} from "node:url";
+import {pathToFileURL} from "node:url";
 import {DatabaseSync} from "node:sqlite";
 import {buildRelease, lockRuntime, validateAgent, validateSettings} from "./runner.mjs";
 import {digest, openRevisions, writeAtomic} from "./revisions.mjs";
@@ -144,15 +144,7 @@ export async function rollbackUpgrade(root,id,preparePin) {
 }
 
 // The standalone CLI can be invoked from any operator working directory.
-// esbuild writes relative source paths into its bundles, so anchor the build
-// at the tested application runtime rather than the caller's directory.
-export async function buildUpgradeRelease() {
-  const previous=process.cwd();
-  try {
-    process.chdir(fileURLToPath(new URL("../",import.meta.url)));
-    return await buildRelease();
-  } finally {process.chdir(previous);}
-}
+export const buildUpgradeRelease=buildRelease;
 
 function typedJson(value) {
   return JSON.stringify(value,(_key,item)=>typeof item==="bigint"?{integer:item.toString()}:
