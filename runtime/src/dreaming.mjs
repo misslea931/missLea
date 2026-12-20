@@ -1,5 +1,6 @@
 import {defaultGemma,dreamRoutes,groqModels,infer,readModelRoutes} from "./llm-router.mjs";
 import {DurableObject} from "cloudflare:workers";
+import {migrationFreeze,migrationRestore,migrationSnapshot,migrationStatus,migrationThaw,migrationWork} from "./state-migration.mjs";
 import {dreamMemoryStatements,memoryMaintenance,memoryPolicy} from "./living-memory.mjs";
 import {gemmaNeurons} from "./inference-budget.mjs";
 import {adaptiveBatch,addWakeStats,collectEvidence,gateFixture,groundedContent,groqDreamRequest,holdAge,maxBatch,maxSelections,nextUtcDay,parseSelection,policyVersion,proposalPrompt,scoreSelection,wakeWindow} from "./dream-policy.mjs";
@@ -90,6 +91,12 @@ export async function commitDream(db,basis,selections,now=Date.now()){
 }
 
 export class Dreaming extends DurableObject {
+ migrationStatus(){return migrationStatus(this);}
+ migrationFreeze(id){return migrationFreeze(this,id,async()=>!(await this.ctx.storage.get("lease"))?.until||
+   (await this.ctx.storage.get("lease")).until<=Date.now());}
+ migrationSnapshot(id){return migrationSnapshot(this,id);}
+ migrationRestore(id,snapshot){return migrationRestore(this,id,snapshot,this.env.MIGRATION_LOCAL_IMPORT);}
+ migrationThaw(id){return migrationThaw(this,id);}
  async cycleSummary(){
    const log=await this.ctx.storage.get("cycle-log-v1");
    return log?{cycles:log.total,interruptions:log.interruptions,calls:log.calls,tokens:log.tokens,
@@ -101,7 +108,8 @@ export class Dreaming extends DurableObject {
      storage.get("gates"),storage.getAlarm(),checkpoint(this.env.MEMORY_DB).catch(()=>null),storage.get("cycle-log-v1")]);
    return {version:policyVersion,next,...data,checkpoint:cp,budget,gates,cycleLog};
  }
- async nudge(observation={}){
+ async nudge(observation={}){return migrationWork(this,()=>this.#nudge(observation),()=>({scheduled:false}));}
+ async #nudge(observation){
    const now=Date.now();
    await this.ctx.storage.transaction(async t=>{
      const prior=await t.get("wake-stats")??{};
@@ -189,7 +197,8 @@ export class Dreaming extends DurableObject {
  }
  // Explicit synthetic check, using only fixed evidence. Automatic alarms perform
  // the same check before the first private inference or commit.
- async evaluate(){
+ async evaluate(){return migrationWork(this,()=>this.#evaluate(),()=>({code:"migration_frozen"}));}
+ async #evaluate(){
    const now=Date.now(),lease=await this.claim(now,false);
    if(!lease)return {code:"busy"};
    try{
@@ -303,7 +312,8 @@ export class Dreaming extends DurableObject {
    if(!committed?.committed)return {next:Date.now()+3*minute,code:"commit_deferred",...stat,route:route??null,routing};
    return {next:Date.now()+4*minute,code:"consolidated",...stat,route:route??null,routing,lastYield:committed.retained,lastCommit:Date.now()};
  }
- async alarm(){
+ async alarm(){return migrationWork(this,()=>this.#alarm());}
+ async #alarm(){
    const start=Date.now(),lease=await this.claim(start,true);
    if(!lease)return;
    let outcome;

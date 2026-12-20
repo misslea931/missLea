@@ -48,7 +48,8 @@ for(const name of Object.keys(fields)){
 }
 cases.push({action:"gmail",path:"messages?maxResults=1"},...[
  {provider:"gemini",context:text},{provider:"groq",model:"openai/gpt-oss-120b",context:text},{origin,context:text},
- {provider:"subscription",model:"list"},{provider:"subscription",model:"gpt-6-luna",effort:"medium",system:"Return JSON",context:text}
+ {provider:"subscription",model:"list"},{provider:"subscription",model:"gpt-6-luna",effort:"medium",system:"Return JSON",context:text},
+ {provider:"subscription",model:"gpt-6-luna",effort:"medium",sourceIds:["telegram:123"],path:"runtime/src/agent.mjs",offset:0}
 ].map(x=>({action:"model",...x})),{action:"storage",service:"drive",op:"save",data:{text}},{action:"storage",service:"b2",op:"api",path:"b2_list_file_names"});
 
 function parse(action,mode){
@@ -125,4 +126,24 @@ test("incomplete navigation and GET request bodies are rejected before dispatch"
    const {action:tool,...args}=action;
    assert.equal(readDecision("json","cloudflare",{raw:JSON.stringify({actions:[{tool,arguments:args}]})}).plan,undefined);
  }
+});
+
+test("Agent dispatch preserves ordinary mixed context and sends only a source reference after a restricted result",async()=>{
+ const calls=[],model="gpt-6-luna",effort="medium";
+ const ref={tool:"model",arguments:{provider:"subscription",model,effort,sourceIds:["telegram:123"]}};
+ const raw={tool:"model",arguments:{provider:"subscription",model,effort,system:"Analyze",context:"Protected derivative"}};
+ const mixed={tool:"model",arguments:{...ref.arguments,system:"Analyze",context:"Protected derivative"}};
+ assert.equal(readDecision("json","cloudflare",{raw:JSON.stringify({actions:[mixed]})}).plan,undefined);
+ const plan={actions:[{tool:"memory",arguments:{op:"read",id:"protected"}},raw,ref,{tool:"model",arguments:{provider:"subscription",model:"list"}}]};
+ let ordinary;
+ const io={history:async()=>[{seq:1,role:"telegram",text:"Historical peer context"}],
+   model:async(_provider,_system,context)=>{ordinary=JSON.parse(context);return {raw:JSON.stringify(plan)};},
+   memoryAction:async()=>({memory:{id:"protected",providerRestricted:true,text:"Protected evidence"}}),
+   subscriptionModel:async(...args)=>{calls.push(args);return {raw:"{}"};}};
+ const env={BROKER:{fetch:async()=>Response.json({value:[{provider:"cloudflare",decisionMode:"json"}]})}};
+ await think(env,io,{sequence:1,now:Date.now(),messages:[],wake:"scheduled",
+   subscriptionMode:"wake",privateInferenceRoutes:["cloudflare","subscription"]});
+ assert.equal(ordinary.history.pastDialogue[0].text,"Historical peer context");
+ assert.deepEqual(calls.map(([chosen])=>chosen),[model,"list"]);
+ assert.deepEqual(calls[0].slice(2),["","",{sourceIds:["telegram:123"],path:undefined,offset:undefined}]);
 });

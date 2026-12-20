@@ -10,7 +10,7 @@ import {fileURLToPath} from "node:url";
 import {setTimeout as delay} from "node:timers/promises";
 import {build} from "esbuild";
 import {migrate} from "./fixtures/migrations.mjs";
-import {astraModel,localAstraWake,localSubscriptionCall} from "../src/astra-route.mjs";
+import {astraModel,historicalSubscriptionInput,localAstraWake,localSubscriptionCall,subscriptionEvidence} from "../src/astra-route.mjs";
 import {createLocalAstra} from "../local-astra/component.mjs";
 import {listModels,requestDecision} from "../local-astra/responses.mjs";
 import {scopes,signIn} from "../local-astra/oauth.mjs";
@@ -263,13 +263,43 @@ test("the Windows launcher binds the Responses component into a loopback Workerd
 });
 
 test("only owner foreground and autonomous wakes retain local authority across continuations",()=>{
- const owner={role:"owner",update:{message:{chat:{type:"private",id:2},from:{id:2,is_bot:false}}}};
- assert.equal(localAstraWake("telegram_reactive",[owner]),"foreground");
- assert.equal(localAstraWake("scheduled",[]),"wake");
- assert.equal(localAstraWake("continuation",[],{astraMode:"wake"}),"wake");
- assert.equal(localAstraWake("continuation",[],{}),null);
- assert.equal(localAstraWake("external_reactive",[owner]),null);
- assert.equal(localAstraWake("agent_schedule",[{...owner,role:"telegram"}]),null);
+ const owner={id:10,inputId:"telegram:10",role:"owner",update:{message:{chat:{type:"private",id:2},from:{id:2,is_bot:false}}}};
+ const peer={...owner,id:11,inputId:"telegram:11",role:"telegram"};
+ const Mode=(cause,messages,extra={})=>localAstraWake({cause,messages,claimed:messages,ownerId:2,scope:messages[0]?.inputId??"background",...extra});
+ assert.equal(Mode("telegram_reactive",[owner],{triggerIds:[owner.inputId],claimed:[owner,peer]}),"foreground");
+ assert.equal(Mode("telegram_reactive",[owner],{triggerIds:[peer.inputId]}),null);
+ assert.equal(Mode("scheduled",[]),"wake");
+ assert.equal(Mode("continuation",[],{previousMode:"wake"}),"wake");
+ assert.equal(Mode("continuation",[],{previousMode:"wake",claimed:[peer]}),null);
+ assert.equal(Mode("continuation",[]),null);
+ assert.equal(Mode("continuation",[owner],{previousMode:"foreground"}),"foreground");
+ assert.equal(Mode("continuation",[peer],{previousMode:"foreground"}),null);
+ assert.equal(Mode("external_reactive",[owner]),null);
+ assert.equal(Mode("agent_schedule",[]),null);
+ assert.equal(Mode("agent_schedule",[],{authorizedSchedule:true}),"wake");
+ assert.equal(Mode("agent_schedule",[peer],{authorizedSchedule:true}),null);
+});
+
+test("only exact direct-owner history and verified public source can become consultation data",async()=>{
+ const update_id=17,text="Original direct owner text",ownerId=42;
+ const message={chat:{id:ownerId,type:"private"},from:{id:ownerId,is_bot:false}};
+ const row={update_id,role:"owner",providerRestricted:0,text,payload:JSON.stringify({update_id,message,_dialogTextField:"text"})};
+ const owner=historicalSubscriptionInput(row,ownerId);
+ assert.equal(owner.update.message.text,text);
+ const invalid=[{...row,providerRestricted:1},{...row,role:"lea"},{...row,payload:JSON.stringify({update_id,message:{...message,quote:{text:"Protected quote"}},_dialogTextField:"text"})},
+   {...row,payload:JSON.stringify({update_id,message:{...message,forward_origin:{type:"hidden_user"}},_dialogTextField:"text"})},
+   {...row,payload:JSON.stringify({message:{from:{id:ownerId}}})}];
+ assert.ok(invalid.every(item=>historicalSubscriptionInput(item,ownerId)===null));
+ const sha="a".repeat(40),calls=[];
+ const fetcher=async(url,options)=>{calls.push(url);assert.equal(options.redirect,"manual");return new Response("public source fixture");};
+ const data=await subscriptionEvidence({sourceIds:[owner.inputId],path:"runtime/src/agent.mjs"},[owner],ownerId,sha,fetcher);
+ assert.deepEqual(JSON.parse(data.context),{ownerInputs:[{inputId:owner.inputId,text}],architecture:{path:"runtime/src/agent.mjs",sha,
+   offset:0,nextOffset:null,text:"public source fixture"}});
+ assert.deepEqual(calls,[`https://raw.githubusercontent.com/misslea931/missLea/${sha}/runtime/src/agent.mjs`]);
+ assert.equal(await subscriptionEvidence({path:"runtime/src/secret-unknown.mjs"},[owner],ownerId,sha,fetcher),null);
+ assert.equal(await subscriptionEvidence({sourceIds:["telegram:999"]},[owner],ownerId,sha,fetcher),null);
+ assert.equal(await subscriptionEvidence({path:"runtime/src/agent.mjs"},[owner],ownerId,"unknown",fetcher),null);
+ assert.equal(calls.length,1);
 });
 
 test("the account catalog admits individually selected fixed efforts, without delegating unsupported modes",async()=>{
@@ -301,12 +331,12 @@ test("the account catalog admits individually selected fixed efforts, without de
  assert.equal((await localSubscriptionCall({},"wake",{model:"list"})).status,403);
 });
 
-test("the actual host grants optional local consultation only during admitted owner work, and free inference remains independent",async t=>{
+test("the actual restored Host admits owner evidence and local routines while third-party continuations, restricted derivatives and unknown state stay on free inference",async t=>{
  const require=createRequire(import.meta.url);
  const {Miniflare,convertV4MiniflareOptions}=createRequire(require.resolve("wrangler"))("miniflare");
  const script=(await build({entryPoints:[fileURLToPath(new URL("fixtures/subscription.mjs",import.meta.url))],
    bundle:true,external:["cloudflare:workers"],format:"esm",write:false,platform:"browser"})).outputFiles[0].text;
- const token="local-fixture-token", submitted=[];
+ const token="local-fixture-token", submitted=[],publicReads=[],sha="a".repeat(40);
  const model="gpt-6-luna",effort="medium";
  const provider=createLocalAstra(profile(),{fetcher:async(url,options)=>{
    if(url.endsWith("/models"))return Response.json({models:[{visibility:"list",slug:model,supported_reasoning_levels:[{effort}]}]});
@@ -314,7 +344,9 @@ test("the actual host grants optional local consultation only during admitted ow
    return stream([completed(model)]);
  }});
  const options=bindLocalAstra({workers:[{name:"host",modules:true,cf:false,compatibilityDate:"2026-11-16",script,
-   bindings:{DEMO_ADMIN_TOKEN:token,TELEGRAM_OWNER_ID:"42",TELEGRAM_WEBHOOK_SECRET:token,TELEGRAM_BOT_TOKEN:"fixture"},
+   bindings:{DEMO_ADMIN_TOKEN:token,TELEGRAM_OWNER_ID:"42",TELEGRAM_WEBHOOK_SECRET:token,TELEGRAM_BOT_TOKEN:"fixture",DEMO_SOURCE_SHA:sha},
+   outboundService:async request=>{publicReads.push(request.url);return request.url===`https://raw.githubusercontent.com/misslea931/missLea/${sha}/runtime/src/agent.mjs`?
+     new Response("Verified public architecture."):new Response("unavailable",{status:404});},
    d1Databases:{MEMORY_DB:"subscription-fixture"},durableObjects:{FirstDemo:{className:"SubscriptionFixture",useSQLite:true}}
  }]},"host",provider);
  const mf=new Miniflare(convertV4MiniflareOptions(options));
@@ -324,8 +356,8 @@ test("the actual host grants optional local consultation only during admitted ow
  const space=await mf.getDurableObjectNamespace("FirstDemo");
  const host=space.getByName("first-goal-free-v1");
  await host.seedFresh();
- const post=async(id,sender)=>mf.dispatchFetch("https://local/telegram",{method:"POST",headers:{"x-telegram-bot-api-secret-token":token},
-   body:JSON.stringify({update_id:id,message:{text:"Synthetic fixture",from:{id:sender,is_bot:false},chat:{id:sender,type:"private"}}})});
+ const post=async(id,sender,text="Synthetic fixture")=>mf.dispatchFetch("https://local/telegram",{method:"POST",headers:{"x-telegram-bot-api-secret-token":token},
+   body:JSON.stringify({update_id:id,message:{text,from:{id:sender,is_bot:false},chat:{id:sender,type:"private"}}})});
  const wait=async(n,target=host)=>{
    for(let i=0;i<100;i++){
      const results=await target.results();
@@ -339,26 +371,51 @@ test("the actual host grants optional local consultation only during admitted ow
  assert.equal(owner.catalog.data.available,true);
  assert.equal(owner.consultation.raw,'{"actions":[]}');
  assert.ok(owner.free.raw);
- assert.equal(submitted.length,1);
- assert.equal((await (await post(2,43)).json()).accepted,true);
- const peer=await wait(2);
+ assert.equal(owner.raw.raw,'{"actions":[]}');
+ assert.equal(submitted.length,2);
+ assert.equal((await (await post(2,43,"third-party-continuation")).json()).accepted,true);
+ await wait(4);
+ const [,peer,continued,scheduled]=await host.results();
  assert.equal(peer.catalog.data.available,false);
  assert.equal(peer.consultation.status,403);
  assert.ok(peer.free.raw);
+ assert.equal(continued.consultation.status,403);
+ assert.equal(continued.trigger,"continuation");
+ assert.equal(scheduled.trigger,"agent_schedule");
+ assert.equal(scheduled.consultation.status,403);
+ assert.ok(scheduled.free.raw);
+ assert.equal(submitted.length,2);
  assert.equal((await (await post(3,42)).json()).accepted,true);
- const mixed=await wait(3);
- assert.equal(mixed.consultation.status,403);
+ const mixed=await wait(5);
+ assert.equal(mixed.raw.status,403);
+ assert.equal(mixed.consultation.raw,'{"actions":[]}');
  assert.ok(mixed.free.raw);
- assert.equal(submitted.length,1);
+ assert.equal(submitted.length,3);
  const now=new Date().toISOString();
  await db.prepare(`INSERT INTO living_memory (id,kind,content,strength,confidence,significance,accessibility,stability,created_at,updated_at)
    VALUES ('imported-memory','fact','Synthetic imported context',0.8,0.8,0.8,0.8,0.8,?,?)`).bind(now,now).run();
  const imported=space.getByName("imported-state-fixture");
  await imported.seedFresh();
- assert.equal((await imported.enqueue({id:4,source:"telegram",role:"owner",text:"Synthetic fixture",
-   update:{message:{text:"Synthetic fixture",from:{id:42,is_bot:false},chat:{id:42,type:"private"}}}})).accepted,true);
+ await imported.seedHistoricalOwnerInputs();
+ assert.equal((await imported.enqueue({id:4,source:"telegram",role:"owner",text:"owner-private-context",
+   update:{update_id:4,message:{text:"owner-private-context",from:{id:42,is_bot:false},chat:{id:42,type:"private"}}}})).accepted,true);
  const importedResult=await wait(1,imported);
- assert.equal(importedResult.consultation.status,403);
+ assert.equal(importedResult.raw.status,403);
+ assert.equal(importedResult.consultation.raw,'{"actions":[]}');
+ assert.equal(importedResult.historical.raw,'{"actions":[]}');
+ assert.deepEqual(importedResult.catalog.data.sources.ownerInputIds,["telegram:4","telegram:101"]);
+ assert.ok(importedResult.denied.every(result=>result.status===403));
  assert.ok(importedResult.free.raw);
- assert.equal(submitted.length,1);
+ assert.equal(submitted.length,5);
+ assert.equal(submitted.some(body=>JSON.stringify(body).includes("Workspace restricted derivative")),false);
+ assert.equal(submitted.some(body=>JSON.stringify(body).includes("Retained direct owner evidence")),true);
+ assert.equal(submitted.some(body=>JSON.stringify(body).includes("Protected evidence")),false);
+ await imported.scheduleBackground();
+ const background=await wait(2,imported);
+ assert.equal(background.mode,"wake");
+ assert.equal(background.raw.status,403);
+ assert.equal(background.consultation.raw,'{"actions":[]}',JSON.stringify({result:background.consultation,publicReads,sources:background.catalog.data?.sources}));
+ assert.equal(background.historical.raw,'{"actions":[]}');
+ assert.equal(submitted.length,7);
+ assert.equal(submitted.some(body=>JSON.stringify(body).includes("Verified public architecture.")),true);
 });

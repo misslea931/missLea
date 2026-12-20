@@ -334,7 +334,9 @@ function selectContext({job,iteration,events,decisions,receipts,history,memories
  const segment=job.segment&&{index:job.segment.index,trigger:job.segment.trigger,recovering:job.segment.recovering,
    previous:job.segment.previous,provider:job.providerDelay};
  const context={
-   situation:{wake:job.wake,trigger:job.trigger,sequence:job.sequence,now:job.now,segment,newEvents:[],pendingEvents:[],omitted:events.length},
+   situation:{wake:job.wake,trigger:job.trigger,sequence:job.sequence,now:job.now,segment,
+     ...(job.subscriptionMode?{subscription:{admitted:true,origin:job.subscriptionMode,catalog:{tool:"model",provider:"subscription",model:"list"}}}:{}),
+     newEvents:[],pendingEvents:[],omitted:events.length},
    work:{iteration,decisions:[],omittedDecisions:decisions.length,receipts:[],omittedReceipts:receipts.length,
      previous:{decisions:[],actions:[],more:!!previous.more},
      openInputsOmitted:job.openWork?.length||undefined,openInputsBefore:job.openWorkBefore??undefined},

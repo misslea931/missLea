@@ -39,7 +39,8 @@ async function committed(write){
 }
 const fault=e=>({type:e?.name,status:e?.status});
 async function model(env,io,r,system="",context="",signal){
- if(r.provider==="subscription")return io.subscriptionModel?io.subscriptionModel(r.model,r.effort,system,context):{status:403,resource:"subscription_not_admitted"};
+ if(r.provider==="subscription")return io.subscriptionModel?io.subscriptionModel(r.model,r.effort,system,context,
+   r.sourceIds||r.path?{sourceIds:r.sourceIds,path:r.path,offset:r.offset}:undefined):{status:403,resource:"subscription_not_admitted"};
  if(r.profile||r.origin||r.handle){
    const body=protectInference(r.input??requestBody("custom",system,context,r.model));
    await mark(io,"custom_request",{model:r.model,body});
@@ -445,8 +446,16 @@ export async function think(env,io,job){
        repairStates.delete(key);
        delete providerDelay[candidateRoute];
        quietEligibleInputIds=plan.workingNote?[]:context.quietEligibleInputIds??[];
+       // Free-form subscription text may only come from independently clean
+       // first-decision context; older derived sources can have unknown lineage.
+       // Source-referenced consultation remains available without this grant.
+       const subscriptionRaw=job.subscriptionRaw===true&&!privateResults&&!workingNotePrivate&&!workingNote&&
+         events.every(event=>event.role==="owner")&&history.every(row=>row.role==="owner"&&!row.providerRestricted)&&
+         !memories.length&&!decisions.length&&!receipts.length&&!job.openWork?.length&&
+         !job.carry?.receipts.length&&!job.carry?.decisions.length&&!job.previousProgress&&!resume.progress;
        if(io.beginDecision&&!await committed(()=>io.beginDecision(iteration,route,plan.actions,context.visibleInputIds??[],quietEligibleInputIds,
-         {again:plan.again,afterMs:plan.afterMs,workingNote:plan.workingNote,privateNote:privateResults,privatePlan:privateResults}))){
+         {again:plan.again,afterMs:plan.afterMs,workingNote:plan.workingNote,privateNote:privateResults,privatePlan:privateResults,
+           ...(subscriptionRaw?{subscriptionRaw:true}:{})}))){
          await mark(io,"stop",{iteration,reason:"decision_storage"});
          return finish("decision_error");
        }
@@ -511,8 +520,12 @@ export async function think(env,io,job){
          result={pause,listen,afterMs};
        }else{
          const modelRoute=d.profile||d.origin||d.handle?"custom":d.provider;
+         // Listing and exact source references carry no raw model-generated
+         // payload. The Host reconstructs and proves the individual sources.
+         const referencedSubscription=modelRoute==="subscription"&&(d.model==="list"||!!d.sourceIds||!!d.path);
          result=binding.error?{error:binding.error}:d.action==="model"&&
-           !allowedInference(modelRoute,!!(d.input||d.context||d.system),privateResults,privateRoutes)?{error:"source_policy"}:
+           (referencedSubscription?!privateRoutes.has(modelRoute)&&d.model!=="list":
+              !allowedInference(modelRoute,!!(d.input||d.context||d.system),privateResults,privateRoutes))?{error:"source_policy"}:
            hit?hit.result:await withCallDeadline(segment,d.action==="model"?42_000:25_000,
              signal=>execute(env,io,effective,{sourceIds,restricted:privateResults,eventId:binding.target?.id,actionId:io.beginAction?actionId:undefined,signal}));
          if(result!=null&&!result.error&&(result.privateContext===true||workspaceTool(d,events,result)||d.action==="sql"||d.action==="trace"||

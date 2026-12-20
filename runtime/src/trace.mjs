@@ -163,7 +163,7 @@ export function recorder(ctx,env,wake,at,segment){
    tail=tail.then(()=>archive(env).traceAppend(wake,index,at+ttl,JSON.stringify(events))).catch(()=>{});
    ctx.waitUntil(tail);
  }
- return (kind,value,checkpoint=false)=>{
+ const note=(kind,value,checkpoint=false)=>{
    try{
      const terminal=kind==="finish"||kind==="segment_finish";
      if(limited&&!terminal)return;
@@ -175,4 +175,6 @@ export function recorder(ctx,env,wake,at,segment){
      if(checkpoint||limited||batch.length>=32)flush();
    }catch{batch.push({kind:"gap",reason:"capture",at:Date.now()});if(checkpoint)try{flush();}catch{}}
  };
+ note.drain=()=>tail;
+ return note;
 }

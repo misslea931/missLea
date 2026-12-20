@@ -17,7 +17,7 @@ export const fields={
  secret:"op id origin path method body field candidate",infisical:"op id name environment folder replace",
  cloudflare:"path method body contentType upload query format select text base64",ackuna:"op",
  api:"origin path method headers body text base64 handle header prefix capture profile format select contentType fields form",
- model:"provider model effort input profile system context origin path method headers handle header prefix format select contentType"
+ model:"provider model effort input profile system context origin path method headers handle header prefix format select contentType sourceIds offset"
 };
 export const operations={
  event:"read resolve defer cancel resume list",work:"list read close",journal:"list read create edit delete",
@@ -157,10 +157,16 @@ function valid(d){
  case "worker":return d.op==="deploy"?text(d.source):["restore","compatible"].includes(d.op)?text(d.version):
    d.op==="visibility"?"public" in d:["account","api"].includes(d.op)?text(d.path)&&!readHasBody(d):true;
  case "model":return d.provider==="subscription"?
-   Object.keys(d).every(key=>["action","provider","model","effort","system","context","fresh"].includes(key))&&
-   (d.model==="list"?!("effort" in d)&&!("system" in d)&&!("context" in d):
-     text(d.model)&&["low","medium","high","xhigh","max"].includes(d.effort)&&text(d.system)&&typeof d.context==="string"):
-   !("effort" in d)&&[!!(d.profile||d.origin||d.handle),["cloudflare","gemini","groq"].includes(d.provider)].filter(Boolean).length===1;
+   Object.keys(d).every(key=>["action","provider","model","effort","system","context","fresh","sourceIds","path","offset"].includes(key))&&
+   (d.model==="list"?["effort","system","context","sourceIds","path","offset"].every(key=>!(key in d)):
+     text(d.model)&&["low","medium","high","xhigh","max"].includes(d.effort)&&(
+       !("sourceIds" in d)&&!("path" in d)&&!("offset" in d)&&text(d.system)&&typeof d.context==="string"||
+       !("system" in d)&&!("context" in d)&&("sourceIds" in d||"path" in d)&&
+       (!("sourceIds" in d)||d.sourceIds.length>=1&&d.sourceIds.length<=4&&new Set(d.sourceIds).size===d.sourceIds.length&&
+         d.sourceIds.every(id=>/^telegram:[0-9]+$/.test(id)))&&
+       (!("offset" in d)||text(d.path)&&int(d.offset)&&d.offset>=0))):
+   ["effort","sourceIds","offset"].every(key=>!(key in d))&&
+   [!!(d.profile||d.origin||d.handle),["cloudflare","gemini","groq"].includes(d.provider)].filter(Boolean).length===1;
  case "config":return (d.op==="list"||text(d.id))&&("value" in d)===(d.op==="set");
  case "backup":return (d.op==="list"||text(d.id))&&(d.op!=="import"||text(d.archive))&&
    (!("keys" in d)||Array.isArray(d.keys)&&d.keys.every(text));

@@ -1,5 +1,5 @@
 import {groqModels,infer,privateInferenceRoutes} from "./llm-router.mjs";
-import {astraOwnerInput,hasLocalSubscription,localAstraWake,localSubscriptionCall,subscriptionProvider} from "./astra-route.mjs";
+import {astraOwnerInput,hasLocalSubscription,historicalSubscriptionInput,localAstraWake,localSubscriptionCall,subscriptionEvidence,subscriptionProvider,subscriptionSources} from "./astra-route.mjs";
 import {benchmarkAdmission} from "./benchmark-admission.mjs";
 export {infer} from "./llm-router.mjs";
 import {archive,traceName,setupArchive,purge,append,readArchive,reader,recorder,scrub,derivePrivateKey} from "./trace.mjs";
@@ -21,6 +21,8 @@ import {claimWakeRouteRetries,discardDequeuedWakeRoutes,expectedWakeAlarm,finish
  setupWakeIngress,takeWakeTrigger,wakeIngress,wakeRouteRetryAt} from "./wake-policy.mjs";
 import {accountCloudflareInference,gemmaNeurons,reserveCloudflareInference} from "./inference-budget.mjs";
 import {DurableObject,RpcTarget,WorkerEntrypoint} from "cloudflare:workers";
+import {migrationAuthority,migrationCommit,migrationFreeze,migrationHandoff,migrationRecordAuthority,migrationRestore,migrationSnapshot,migrationStatus,migrationThaw,migrationWork,portableControl} from "./state-migration.mjs";
+import {bridgeRequest,bufferIngress,claimIngress,ackIngress,drainRelay,ingressQueue} from "./migration-bridge.mjs";
 export {Dreaming};
 
 const instance="first-goal-free-v1",key="demo-v1-state";
@@ -192,7 +194,7 @@ async function sendPart(env,text){
 }
 // RPC grants methods, never an environment or a credential.
 class Channel extends RpcTarget{
- #host;#sequence;#token;#key;#watch;#scope;#isolated;#inputIds;#workspace;#privatePlan;#conversation;#subscriptionMode;
+ #host;#sequence;#token;#key;#watch;#scope;#isolated;#inputIds;#workspace;#privatePlan;#conversation;#subscriptionMode;#subscriptionRaw;#subscriptionRawPlan;
  #note;
  constructor(host,sequence,note=()=>{},token,watch,job){
    super();this.#host=host;this.#sequence=sequence;this.#note=note;this.#token=token;
@@ -203,6 +205,7 @@ class Channel extends RpcTarget{
    this.#inputIds=job?new Set(job.messages.map(message=>message.inputId)):undefined;
    this.#workspace=job?.messages.some(workspaceEvent);
    this.#subscriptionMode=job?.subscriptionMode;
+   this.#subscriptionRaw=job?.subscriptionRaw===true;
  }
  #intentKey(){return this.#key??=intentKey(this.#host.env);}
  #execute(run){return this.#host.execution(this.#sequence,run,this.#token);}
@@ -262,6 +265,7 @@ class Channel extends RpcTarget{
      await sealWorkingNote(await this.#intentKey(),controls.workingNote,restricted||controls.privateNote===true):undefined;
    if(note===null)return false;
    this.#privatePlan=restricted;
+   this.#subscriptionRawPlan=!restricted&&controls?.subscriptionRaw===true;
    return this.#execute(sql=>persistDecision(sql,this.#host.env,this.#sequence,iteration,route,actions,visibleIds,
      Date.now(),quietIds,sealed,controls&&{...controls,privatePlan:this.#privatePlan},note,this.#scope,this.#isolated,this.#conversation));
  }
@@ -331,17 +335,32 @@ class Channel extends RpcTarget{
      return r;
    }catch{return {ok:false,uncertain:true};}
  }
- async subscriptionModel(model,effort,system,context){
-   if(!this.#subscriptionMode||this.#workspace||this.#privatePlan===true||
-      !await this.#host.subscriptionAdmission(this.#sequence,this.#token)){
+ async subscriptionModel(model,effort,system,context,references){
+   const admitted=raw=>this.#host.subscriptionAdmission(this.#sequence,this.#token,this.#subscriptionMode,raw);
+   if(!this.#subscriptionMode||this.#workspace||!await admitted(false)){
      return model==="list"?{data:{available:false,models:[]}}:{status:403,resource:"subscription_not_admitted"};
    }
-   const listing=model==="list";
-   if(!listing&&!await this.#host.reserve(this.#sequence,subscriptionProvider,this.#token))return {status:403,resource:"expired"};
+   const listing=model==="list",raw=!listing&&!references;
+   const rawContext=this.#subscriptionRaw&&this.#subscriptionRawPlan===true&&this.#privatePlan===false&&await admitted(true);
+   if(raw&&!rawContext)return {status:403,resource:"subscription_evidence_required"};
+   let sourceReceipt;
+   if(!listing&&!raw){
+     if(system||context)return {status:403,resource:"subscription_evidence_required"};
+     const selected=await subscriptionEvidence(references,this.#host.subscriptionOwnerInputs(references.sourceIds??[]),this.#host.env.TELEGRAM_OWNER_ID,
+       this.#host.env.DEMO_SOURCE_SHA,(url,init)=>fetch(url,init),AbortSignal.timeout(8_000));
+     if(!selected)return {status:403,resource:"subscription_source_not_admitted"};
+     ({system,context,sourceReceipt}=selected);
+   }
+   if(!listing&&!await this.#host.reserveSubscription(this.#sequence,this.#token,this.#subscriptionMode,raw))return {status:403,resource:"expired"};
    const known=inferenceSecrets(this.#host.env);
    const request=listing?{model}:{model,effort,system:protectInference(system,known),context:protectInference(context,known)};
    const result=await localSubscriptionCall(this.#host.env,this.#subscriptionMode,request,AbortSignal.timeout(22_000));
-   if(!await this.#host.subscriptionAdmission(this.#sequence,this.#token))return {status:403,resource:"subscription_expired"};
+   if(!await admitted(raw))return {status:403,resource:"subscription_expired"};
+   if(listing&&result.data){
+     const sources=subscriptionSources(this.#host.subscriptionOwnerInputs(),this.#host.env.TELEGRAM_OWNER_ID,this.#host.env.DEMO_SOURCE_SHA);
+     result.data.sources={...sources,currentOwnerInputIds:sources.ownerInputIds.filter(id=>this.#inputIds?.has(id)),rawContext};
+   }
+   if(sourceReceipt&&result.raw)result.evidence=sourceReceipt;
    this.#note("response",{route:subscriptionProvider,model,effort,status:result.status,usage:result.usage,resource:result.resource},true);
    return result;
  }
@@ -418,14 +437,70 @@ export class FirstDemo extends DurableObject {
    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS event_inbox(id TEXT PRIMARY KEY,body TEXT)");
    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS updates(update_id INTEGER PRIMARY KEY,payload TEXT)");
    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS wake_replies(update_id INTEGER PRIMARY KEY,sequence INTEGER NOT NULL,chat_id INTEGER NOT NULL,status TEXT NOT NULL)");
+   ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS owner_transport_commands(update_id INTEGER PRIMARY KEY,status TEXT NOT NULL,at INTEGER NOT NULL)");
    setupExperience(ctx.storage.sql);
    setupLifecycle(ctx.storage.sql);
    setupWakeIngress(ctx.storage.sql);
  }
  isArchive(){return this.ctx.id.toString()===this.env.FirstDemo.idFromName(traceName).toString();}
+ isRelay(){return this.ctx.id.toString()===this.env.FirstDemo.idFromName("migration-ingress-v1").toString();}
+ migrationStatus(){return migrationStatus(this);}
+ migrationAuthority(){return migrationAuthority(this);}
+ migrationRecordAuthority(id,generation){return migrationRecordAuthority(this,id,generation);}
+ migrationFreeze(id){return migrationFreeze(this,id,async()=>!(await this.ctx.storage.get(key))?.pending?.running);}
+ migrationCommit(id){return migrationCommit(this,id);}
+ migrationHandoff(id,previous){return migrationHandoff(this,id,previous);}
+ migrationSnapshot(id){return migrationSnapshot(this,id);}
+ migrationRestore(id,snapshot){return migrationRestore(this,id,snapshot,this.env.MIGRATION_LOCAL_IMPORT);}
+ migrationThaw(id){return migrationThaw(this,id);}
+ async migrationBuffer(kind,payload){
+   const result=await bufferIngress(this.ctx.storage,kind,payload);
+   if(kind==="event"&&!await this.env.FirstDemo.getByName(instance).migrationStatus())await this.ctx.storage.setAlarm(Date.now()+1);
+   return result;
+ }
+ migrationClaim(){return claimIngress(this.ctx.storage);}
+ migrationAck(ids){return ackIngress(this.ctx.storage,ids);}
+ migrationDrain(){return drainRelay(this.env,this.ctx.storage);}
+ async receiveTelegram(update){return migrationWork(this,()=>this.#receiveTelegram(update),()=>({accepted:false,migrationFrozen:true}));}
+ async #receiveTelegram(update){
+   const env=this.env,item=event(update,env.TELEGRAM_OWNER_ID);
+   const help=item?.role==="owner"&&item.text.match(/^\/help_(ready|done|decline|retry) ([a-f0-9-]{36})$/);
+   const browserDone=item?.role==="owner"&&/^\/browser_done [A-Za-z0-9_-]+$/.test(item.text);
+   if(item?.role==="owner"&&(item.text==="/help_github"||help||browserDone)){
+     // Telegram may repeat a transport command when either the HTTP or relay
+     // acknowledgement was lost. Keep its claim before any external effect.
+     const claimed=this.sql.exec("INSERT OR IGNORE INTO owner_transport_commands VALUES(?,'claimed',?)",item.id,Date.now()).rowsWritten;
+     if(!claimed)return {accepted:false,duplicate:true};
+   }
+   const finish=receipt=>{
+     this.sql.exec("UPDATE owner_transport_commands SET status='finished' WHERE update_id=?",item.id);
+     return receipt;
+   };
+   if(item?.role==="owner"&&item.text==="/help_github"){
+     const r=await this.githubHelp();
+     await sendPart(env,r.active?"GitHub · misslea931-create\nCloudflare → Browser Run → Live Sessions → Open. Only sign in at https://github.com/login. Do not send codes here. Return to the GitHub home page, then send\n/help_done "+r.id+"\nCancel with /help_decline "+r.id:"Browser unavailable. Check the free quota.").catch(()=>{});
+     return finish({accepted:!!r.active});
+   }
+   if(help){
+     const result=await this.resolveHelp(help[2],help[1]);
+     if(help[1]==="done")await sendPart(env,result.wrongAccount?
+       "GitHub account not confirmed. Open https://github.com/ as misslea931-create and retry.":result.accepted?
+       (result.cookies?"Confirmed. Browser profile saved.":"Confirmed without a browser profile."):"Not confirmed. Check the session.").catch(()=>{});
+     if(help[1]==="ready")await sendPart(env,result.active?
+       "Cloudflare → Browser Run → Live Sessions → Open. After verification send /help_done "+help[2]+". For an expired session send /help_retry "+help[2]:
+       "Session unavailable. Check the ticket and free capacity.").catch(()=>{});
+     return finish(result);
+   }
+   if(browserDone){
+     const id=item.text.split(" ")[1],done=await env.OWNER_RETURN.release(id);
+     if(done)await this.enqueue({id:crypto.randomUUID(),source:"external",kind:"browser_return",role:"external",data:{id}});
+     return finish({accepted:done});
+   }
+   return item?this.enqueue(item):{accepted:false};
+ }
  async traceAppend(wake,seq,expires,events){
    if(!this.isArchive())throw Error("scope");
-   return append(this.ctx,this.env,wake,seq,expires,events);
+   return migrationWork(this,()=>append(this.ctx,this.env,wake,seq,expires,events));
  }
  async traceRead(wake){
    if(!this.isArchive())throw Error("scope");
@@ -714,6 +789,7 @@ export class FirstDemo extends DurableObject {
  }
  async dreamAdmission(token){
    if(!matches(token,this.env.DEMO_ADMIN_TOKEN))return {allowed:false};
+   if(await migrationStatus(this))return {allowed:false,active:true};
    return this.#dreamAvailability(await this.ctx.storage.get(key),Date.now());
  }
  async reserveDreamInference(token,estimate,generation){
@@ -753,7 +829,8 @@ export class FirstDemo extends DurableObject {
    return this.mutate((s,now)=>s.daily.date===hold.day?
      accountCloudflareInference(s.daily,now,hold.reservation,result,true,"probe"):undefined);
  }
- async benchmarkInference(request){
+ async benchmarkInference(request){return migrationWork(this,()=>this.#benchmarkInference(request),()=>({status:409,resource:"migration_frozen"}));}
+ async #benchmarkInference(request){
    const admitted=benchmarkAdmission(request,this.env);
    if(admitted.status)return admitted;
    const state=await this.ctx.storage.get(key),now=Date.now();
@@ -774,7 +851,8 @@ export class FirstDemo extends DurableObject {
    }
    return result;
  }
- async dreamCommit(basis,selections,token){
+ async dreamCommit(basis,selections,token){return migrationWork(this,()=>this.#dreamCommit(basis,selections,token),()=>({status:"deferred"}));}
+ async #dreamCommit(basis,selections,token){
    if(!matches(token,this.env.DEMO_ADMIN_TOKEN))return {status:"deferred"};
    return this.ctx.blockConcurrencyWhile(async()=>{
      const admission=await this.dreamAdmission(token);
@@ -783,12 +861,13 @@ export class FirstDemo extends DurableObject {
      const count=result?.retained??0;
      if(Number.isSafeInteger(count)&&count>0){
        this.journal("memory_revision",{origin:"dream",count,status:"confirmed"});
-       this.ctx.waitUntil(flushExperience(this));
+       this.ctx.waitUntil(migrationWork(this,()=>flushExperience(this)));
      }
      return result;
    });
  }
- async dreamMaintain(token){
+ async dreamMaintain(token){return migrationWork(this,()=>this.#dreamMaintain(token),()=>({ok:false}));}
+ async #dreamMaintain(token){
    if(!matches(token,this.env.DEMO_ADMIN_TOKEN))return {ok:false};
    const drained=await flushExperience(this);
    const now=Date.now();
@@ -811,13 +890,15 @@ export class FirstDemo extends DurableObject {
    });
    return {ok:drained};
  }
- async kickMemory(signal={}){
+ async kickMemory(signal={}){return migrationWork(this,()=>this.#kickMemory(signal),()=>false);}
+ async #kickMemory(signal={}){
    const drained=await flushExperience(this);
    const dream=this.dreamStub();
    if(dream)await dream.nudge({...signal,deliveryPending:!drained});
    return drained;
  }
- async startMemory(){
+ async startMemory(){return migrationWork(this,()=>this.#startMemory(),()=>({ready:false}));}
+ async #startMemory(){
    if(!await this.memoryHealth())return {ready:false};
    const state=await this.ctx.storage.get(key);
    if(state.pending)return {ready:false,busy:true};
@@ -841,10 +922,11 @@ export class FirstDemo extends DurableObject {
  }
  async mutate(fn){
    return this.ctx.storage.transaction(async t=>{
+     if(await t.get("portable-migration-v1"))throw Error("migration_frozen");
      const s=await t.get(key);
      if(!s)throw Error("existing_state_required");
-     // Only a new, explicitly local owner-only state can establish this grant.
-     // Existing production state and mixed history have unknown provenance.
+     // This marker authorizes free-form consultation content only. Restored
+     // and mixed state can still use independently sourced consultations.
      if(hasLocalSubscription(this.env)&&s.subscriptionOwnerOnly===undefined){
        const emptyHost=s.sequence===0&&s.wakes===0&&s.memoryWrites===0&&!s.pending&&
          !this.sql.exec("SELECT 1 FROM dialog UNION ALL SELECT 1 FROM event_inbox LIMIT 1").toArray().length;
@@ -864,10 +946,29 @@ export class FirstDemo extends DurableObject {
    if(this.cached?.asOf>Date.now()-240000)return this.cached;
    return this.cached=await snapshot(this,await this.ctx.storage.get(key));
  }
- async subscriptionAdmission(sequence,token){
+ async subscriptionAdmission(sequence,token,mode,raw=false){
    const state=await this.ctx.storage.get(key);
-   return hasLocalSubscription(this.env)&&state?.subscriptionOwnerOnly===true&&
-     !!state.pending?.astraMode&&liveSegment(state,sequence,token);
+   return this.#subscriptionAdmitted(state,sequence,token,mode,raw);
+ }
+ subscriptionOwnerInputs(ids){
+   if(ids!==undefined&&(!Array.isArray(ids)||ids.length>4||ids.some(id=>typeof id!=="string"||!/^telegram:[0-9]+$/.test(id))))return [];
+   const rows=this.sql.exec(`SELECT update_id,role,text,payload,coalesce(dialog_provenance.restricted,0) AS providerRestricted
+     FROM dialog JOIN updates USING(update_id) LEFT JOIN dialog_provenance USING(seq) WHERE role='owner' AND length(text)>0
+     AND (? OR 'telegram:'||update_id IN (SELECT value FROM json_each(?))) ORDER BY dialog.seq DESC LIMIT 64`,
+     Number(ids===undefined),JSON.stringify(ids??[])).toArray();
+   return rows.map(row=>historicalSubscriptionInput(row,this.env.TELEGRAM_OWNER_ID)).filter(Boolean).slice(0,24);
+ }
+ #subscriptionAdmitted(state,sequence,token,mode,raw){
+   const pending=state?.pending;
+   return hasLocalSubscription(this.env)&&(!raw||state?.subscriptionOwnerOnly===true)&&
+     !!mode&&pending?.astraMode===mode&&pending.subscriptionScopes?.[pending.scope]===mode&&liveSegment(state,sequence,token);
+ }
+ async reserveSubscription(sequence,token,mode,raw){
+   return this.mutate(state=>{
+     if(state.mode!=="active"||!this.#subscriptionAdmitted(state,sequence,token,mode,raw))return false;
+     state.daily[subscriptionProvider]=(state.daily[subscriptionProvider]??0)+1;
+     return true;
+   });
  }
  async status(){
    const s=await this.ctx.storage.get(key),physicalAlarm=await this.ctx.storage.getAlarm();
@@ -897,7 +998,8 @@ export class FirstDemo extends DurableObject {
      return {mode:s.mode};
    });
  }
- async enqueue(e){
+ async enqueue(e){return migrationWork(this,()=>this.#enqueue(e),()=>({accepted:false,migrationFrozen:true}));}
+ async #enqueue(e){
    const receivedAt=Date.now();
    const state=await this.ctx.storage.get(key);
    const active=["active","listening"].includes(state?.mode);
@@ -906,7 +1008,8 @@ export class FirstDemo extends DurableObject {
    const ingress={receivedAt,routeReason:route.reason,routeRule:route.rule};
    const result=await this.mutate((s,now)=>{
      if(s.mode==="stopped")return {accepted:false};
-     if((hasLocalSubscription(this.env)||s.subscriptionOwnerOnly===true)&&!astraOwnerInput(e))s.subscriptionOwnerOnly=false;
+     if((hasLocalSubscription(this.env)||s.subscriptionOwnerOnly===true)&&
+        !astraOwnerInput({...e,inputId:`telegram:${e.id}`},this.env.TELEGRAM_OWNER_ID))s.subscriptionOwnerOnly=false;
      if(e.source==="external"){
        if(e.kind==="gmail"&&e.id.startsWith("mail:")&&!this.sql.exec("INSERT OR IGNORE INTO mail_seen(id) VALUES(?)",e.id).rowsWritten)return {accepted:false,duplicate:true};
        if(this.sql.exec("SELECT 1 FROM event_inbox WHERE id=?",e.id).toArray().length)return {accepted:false,duplicate:true};
@@ -1051,7 +1154,8 @@ export class FirstDemo extends DurableObject {
    }}catch{notified=false;}
    return {id,status:item.status,notified};
  }
- async githubHelp(){
+ async githubHelp(){return migrationWork(this,()=>this.#githubHelp(),()=>({active:false,migrationFrozen:true}));}
+ async #githubHelp(){
    const storage=this.ctx.storage;
    const before=await storage.get("github-help");
    if(before){
@@ -1080,7 +1184,8 @@ export class FirstDemo extends DurableObject {
    }
    return result;
  }
- async resolveHelp(id,op){
+ async resolveHelp(id,op){return migrationWork(this,()=>this.#resolveHelp(id,op),()=>({accepted:false,migrationFrozen:true}));}
+ async #resolveHelp(id,op){
    const store=this.ctx.storage,key="help:"+id;
    const item=await store.get(key);
    if(!item||!["pending","active"].includes(item.status))return {accepted:false};
@@ -1107,7 +1212,8 @@ export class FirstDemo extends DurableObject {
    if(op!=="retry")await this.enqueue({source:"external",kind:"human_help",id:"help:"+id,role:"external",data:{id,status:item.status,cookies}});
    return {accepted:true,cookies};
  }
- async watch(start=false){
+ async watch(start=false){return migrationWork(this,()=>this.#watch(start),()=>({enabled:false,migrationFrozen:true}));}
+ async #watch(start=false){
    const store=this.ctx.storage;
    let state=await store.get("mailwatch");
    if(!state&&!start)return {enabled:false};
@@ -1146,7 +1252,9 @@ export class FirstDemo extends DurableObject {
      });
    }));
  }
- async alarm(){
+ async alarm(){return migrationWork(this,()=>this.#alarm());}
+ async #alarm(){
+   if(this.isRelay())return this.migrationDrain();
    if(this.isArchive())return purge(this.ctx);
    if(await this.ctx.storage.get("mailwatch"))return this.watch();
    let wake;
@@ -1184,15 +1292,20 @@ export class FirstDemo extends DurableObject {
      const {selected,otherAt,due}=chooseInferenceScope(this.sql,pending,claimed,s.wakeEventIds,now,resuming);
      if(!selected){scheduleWake(s,due,"continuation");return null;}
      const messages=selected.messages;
+     const triggerEventIds=s.wakeEventIds.filter(id=>messages.some(item=>item.inputId===id));
      if(hasLocalSubscription(this.env)){
-       pending.astraMode=s.subscriptionOwnerOnly===true&&claimed.every(astraOwnerInput)?
-         localAstraWake(trigger.cause,messages,resuming?prior:null):null;
+       const scopes=pending.subscriptionScopes??={};
+       pending.astraMode=localAstraWake({cause:trigger.cause,messages,claimed,scope:selected.id,ownerId:this.env.TELEGRAM_OWNER_ID,
+         triggerIds:triggerEventIds,previousMode:scopes[selected.id],authorizedSchedule:s.subscriptionSchedule});
+       if(pending.astraMode)scopes[selected.id]=pending.astraMode;else delete scopes[selected.id];
+       pending.subscriptionMixedTrigger||=claimed.some(item=>!astraOwnerInput(item,this.env.TELEGRAM_OWNER_ID));
+     }else if(pending.subscriptionScopes){
+       delete pending.subscriptionScopes;delete pending.astraMode;
      }
      const scopeContexts=pending.scopeContexts??={};
      const conversation=conversationFor(messages,selected.id)??scopeContexts[selected.id]??selected.id;
      scopeContexts[selected.id]=conversation;
      const isolated=otherAt!==null||pending.finishedInputIds?.length>0||Object.keys(pending.scopeTimes??{}).length>0;
-     const triggerEventIds=s.wakeEventIds.filter(id=>messages.some(item=>item.inputId===id));
      s.interrupt=false;
      s.interruptWake=null;
      wake=s.wakes;
@@ -1212,7 +1325,7 @@ export class FirstDemo extends DurableObject {
        this.pendingInputs("peer:telegram:"+this.env.TELEGRAM_OWNER_ID,"owner-work",[],{limit:12}):null;
      return {token,expires,logicalStartAt:pending.startedAt,job:{sequence,now,messages,wake:pending.cause,trigger,segment,
        scope:selected.id,conversation,isolated,otherAt,freshRemaining,providerRevision:pending.providerRevision??0,
-       ...(pending.astraMode?{subscriptionMode:pending.astraMode}:{}),
+       ...(hasLocalSubscription(this.env)&&pending.astraMode?{subscriptionMode:pending.astraMode,subscriptionRaw:s.subscriptionOwnerOnly===true}:{}),
        ...(openWork?{openWork:openWork.items,openWorkBefore:openWork.before}:{}),
        carry:lastWork(this.sql,sequence,conversation,selected.id,messages.some(workspaceEvent),!!pending.reopenedScopes?.[selected.id])}};
    });
@@ -1295,6 +1408,7 @@ export class FirstDemo extends DurableObject {
          delete p.scopeTimes?.[p.scope];
          delete p.scopeContexts?.[p.scope];
          delete p.reopenedScopes?.[p.scope];
+         delete p.subscriptionScopes?.[p.scope];
          switchExecutionScope(this.sql,current.sequence,p.scope,null);
          p.scope=null;p.scopeIds=[];
          delayUntil=Math.max(now,current.otherAt);
@@ -1315,6 +1429,7 @@ export class FirstDemo extends DurableObject {
        this.cached=null;
        note("segment_finish",{index:current.segment.index,code:r?"yielded":"interrupted",reason:continued.reason,
          stats:io.stats,ms,work:continued.usage,next:continued.next,lifecycle:continued.lifecycle},true);
+       this.ctx.waitUntil(migrationWork(this,()=>note.drain()));
        this.ctx.waitUntil(this.kickMemory({now:Date.now(),nextAt:continued.next}).catch(()=>{}));
        return;
      }
@@ -1353,6 +1468,8 @@ export class FirstDemo extends DurableObject {
      this.journal("wake_finished",{wake:current.sequence,status:code,route:s.lastRoute,ms:detail.ms,count:r?.stats?.recalls},now);
      s.recentWakes=[...(s.recentWakes??[]),entry].slice(-8);
      finishWakeSchedule(s,now,r,idle,Math.max(current.freshRemaining,pending.opted?s.wakeEventIds.length:0),retryDelay);
+     if(hasLocalSubscription(this.env)||s.subscriptionSchedule!==undefined)s.subscriptionSchedule=hasLocalSubscription(this.env)&&
+       s.alarmCause==="agent_schedule"&&!!pending.astraMode&&!pending.subscriptionMixedTrigger;
      // Commit the reading with the receipt. Network I/O starts only after rearming.
      try{enqueue(this,s,reading(this,s,mem,now));}catch{/* The permanent receipt survives a projection failure. */}
      return {next:s.nextAt,expected:expectedWakeAlarm(this.sql,s),lifecycle:lifecycleCounts(this.sql,now),usage,detail};
@@ -1360,13 +1477,15 @@ export class FirstDemo extends DurableObject {
    note(completed?"finish":"segment_finish",{index:current.segment.index,code:completed?executionCode(r):"superseded",
      outcome:r,stats:completed?.usage??io.stats,ms:completed?.detail.ms??ms,stored,next:completed?.next,
      lifecycle:completed?.lifecycle},true);
+   this.ctx.waitUntil(migrationWork(this,()=>note.drain()));
    if(completed){
-     this.ctx.waitUntil(publish(this,current.sequence,completed.expected));
+     this.ctx.waitUntil(migrationWork(this,()=>publish(this,current.sequence,completed.expected)));
      this.ctx.waitUntil(this.kickMemory({wake,now:logicalStartAt,nextAt:completed.expected,durationMs:completed.detail.ms}).catch(()=>{}));
    }
  }
  // Authenticated migration and recovery only. Never wake the agent to publish.
- async exportReading(){
+ async exportReading(){return migrationWork(this,()=>this.#exportReading(),()=>({ready:false}));}
+ async #exportReading(){
    const mem=await memory(this.env.MEMORY_DB,this.dreamStub());
    const s=await this.ctx.storage.get(key);
    if(s.pending||!s.wakes)return {ok:false};
@@ -1403,7 +1522,8 @@ export class FirstDemo extends DurableObject {
  async probe(){
    return this.env.AGENT.check(new Channel(this,null));
  }
- async verifyTools(phase){
+ async verifyTools(phase){return migrationWork(this,()=>this.#verifyTools(phase),()=>({ready:false}));}
+ async #verifyTools(phase){
    if(!["read","storage","mail","credentials","management","browser"].includes(phase))return {error:"verification_phase"};
    const state=await this.ctx.storage.get(key);
    if(!state||state.pending||state.nextAt!=null&&state.nextAt-Date.now()<120000)return {error:"foreground"};
@@ -1558,7 +1678,8 @@ export class FirstDemo extends DurableObject {
      return {ok:true,sequence,nextAt:s.nextAt};
    });
  }
- async evaluateDecisionFormats(){
+ async evaluateDecisionFormats(){return migrationWork(this,()=>this.#evaluateDecisionFormats(),()=>({ready:false}));}
+ async #evaluateDecisionFormats(){
    if(this.isArchive())return {ready:false,reason:"scope"};
    const state=await this.ctx.storage.get(key),now=Date.now();
    if(!state||state.pending&&state.pending.running!==false||state.nextAt!=null&&state.nextAt-now<90_000)return {ready:false,reason:"foreground"};
@@ -1631,7 +1752,13 @@ export class FirstDemo extends DurableObject {
 export class EventSink extends WorkerEntrypoint{
  async emit(kind,data){
    if(typeof kind!=="string"||!kind)return {accepted:false};
-   return this.env.FirstDemo.getByName(instance).enqueue({id:crypto.randomUUID(),source:"external",kind,role:"external",data});
+   const stub=this.env.FirstDemo.getByName(instance),item={id:crypto.randomUUID(),source:"external",kind,role:"external",data};
+   const migration=await stub.migrationStatus();
+   if(migration)return this.env.MIGRATION_LOCAL_IMPORT!=="yes"?
+     ingressQueue(this.env).migrationBuffer("event",item):{accepted:false,retry:true};
+   const receipt=await stub.enqueue(item);
+   if(receipt.migrationFrozen&&this.env.MIGRATION_LOCAL_IMPORT!=="yes")return ingressQueue(this.env).migrationBuffer("event",item);
+   return receipt;
  }
 }
 async function invoke(env,command){
@@ -1652,35 +1779,33 @@ export default {async fetch(req,env){
  }
  if(path==="/health")return json({demo:instance,sourceSha:env.DEMO_SOURCE_SHA});
  const stub=env.FirstDemo.getByName(instance);
+ if(path==="/local-runtime/bridge")return bridgeRequest(req,env,stub);
  if(path==="/observatory"&&req.method==="GET")return Response.redirect("https://raw.githubusercontent.com/misslea931/misslea931.github.io/observatory/latest.json",302);
  if(path==="/telegram"&&req.method==="POST"){
    if(!matches(req.headers.get("x-telegram-bot-api-secret-token"),env.TELEGRAM_WEBHOOK_SECRET))return json({},401);
-   const item=event(await req.json(),env.TELEGRAM_OWNER_ID);
-   if(item?.role==="owner"&&item.text==="/help_github"){
-     const r=await stub.githubHelp();
-     await sendPart(env,r.active?"GitHub · misslea931-create\nCloudflare → Browser Run → Live Sessions → Open. Only sign in at https://github.com/login. Do not send codes here. Return to the GitHub home page, then send\n/help_done "+r.id+"\nCancel with /help_decline "+r.id:"Browser unavailable. Check the free quota.").catch(()=>{});
-     return json({accepted:!!r.active});
+   const update=await req.json(),migration=await stub.migrationStatus();
+   if(migration){
+     if(migration.committed&&env.MIGRATION_LOCAL_IMPORT!=="yes")return json(await ingressQueue(env).migrationBuffer("telegram",update));
+     return json({accepted:false,retry:true},503);
    }
-   const help=item?.role==="owner"&&item.text.match(/^\/help_(ready|done|decline|retry) ([a-f0-9-]{36})$/);
-   if(help){
-     const result=await stub.resolveHelp(help[2],help[1]);
-     if(help[1]==="done")await sendPart(env,result.wrongAccount?
-       "GitHub account not confirmed. Open https://github.com/ as misslea931-create and retry.":result.accepted?
-       (result.cookies?"Confirmed. Browser profile saved.":"Confirmed without a browser profile."):"Not confirmed. Check the session.").catch(()=>{});
-     if(help[1]==="ready")await sendPart(env,result.active?
-       "Cloudflare → Browser Run → Live Sessions → Open. After verification send /help_done "+help[2]+". For an expired session send /help_retry "+help[2]:
-       "Session unavailable. Check the ticket and free capacity.").catch(()=>{});
-     return json(result);
-   }
-   if(item?.role==="owner"&&/^\/browser_done [A-Za-z0-9_-]+$/.test(item.text)){
-     const id=item.text.split(" ")[1];
-     const done=await env.OWNER_RETURN.release(id);
-     if(done)await stub.enqueue({id:crypto.randomUUID(),source:"external",kind:"browser_return",role:"external",data:{id}});
-     return json({accepted:done});
-   }
-   return json(item?await stub.enqueue(item):{accepted:false});
+   const receipt=await stub.receiveTelegram(update);
+   return json(receipt,receipt.migrationFrozen?503:200);
  }
  if(!matches(req.headers.get("authorization"),"Bearer "+env.DEMO_ADMIN_TOKEN)||!env.DEMO_ADMIN_TOKEN)return json({},401);
+ if(path.startsWith("/migration/")){
+   const op=path.slice("/migration/".length);
+   try{
+     if(op==="status"&&req.method==="GET")return json(await portableControl(env,op,{}));
+     if(req.method!=="POST")return json({},405);
+     const body=await req.json();
+     if(op==="ingress"&&env.MIGRATION_LOCAL_IMPORT==="yes"){
+       if(body?.source!=="external"||typeof body.id!=="string")return json({},400);
+       const receipt=await stub.enqueue(body);
+       return json(receipt,receipt.migrationFrozen?503:200);
+     }
+     return json(await portableControl(env,op,body));
+   }catch(error){return json({ready:false,error:/^migration_[a-z_]+$/.test(error?.message)?error.message:"migration_failure"},409);}
+ }
  if(path==="/status")return json(await stub.status());
  if(path==="/core-status"&&req.method==="GET"){
    return json({actor:await stub.status(),formats:await stub.decisionFormatHints()});
@@ -1689,6 +1814,7 @@ export default {async fetch(req,env){
    const dream=env.DREAMING?.getByName("memory-v1");
    return json({memory:await memory(env.MEMORY_DB),dream:await dream?.status()});
  }
+ if(await stub.migrationStatus())return json({error:"migration_frozen"},409);
  if(req.method!=="POST")return json({},405);
  if(path==="/core-evaluate")return json(await stub.evaluateDecisionFormats());
  if(path==="/core-tool-verify"){
