@@ -16,7 +16,7 @@ const telegramMessageKinds=["message","business_message","edited_message","edite
 const sqlRows=(sql,query,...args)=>sql.exec(query,...args).toArray();
 const first=(sql,query,...args)=>sqlRows(sql,query,...args)[0];
 const validId=value=>typeof value==="string"&&/^[1-9]\d{0,14}:[1-9]\d{0,14}:\d{1,15}$/.test(value);
-const routeName=route=>["cloudflare","gemini","groq","custom"].includes(route)?route:null;
+const routeName=route=>["cloudflare","gemini","groq","custom","subscription"].includes(route)?route:null;
 const validInputId=id=>typeof id==="string"&&id.length<=250;
 const validOffset=offset=>Number.isSafeInteger(offset)&&offset>=0;
 
@@ -279,7 +279,7 @@ export function finishInputScope(sql,sequence,code,result,now,scopeIds=null){
    }
  }
  if(result?.holdReason||result?.holdOpen===true){
-   const status=result.holdReason==="protocol"?"held_protocol":result.holdReason==="no_progress"?"held_no_progress":
+   const status=result.holdReason==="protocol"?"held_protocol":result.holdReason==="no_progress"?"held_no_progress":result.holdReason==="source_policy"?"held_source_policy":
      code==="partial_failure"||code==="execution_error"?"held_"+code:"held";
    // A terminal empty or successful plan releases the execution lease; it
    // cannot assert that an open Telegram request has been fulfilled.

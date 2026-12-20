@@ -6,7 +6,7 @@ import {listModelChoices,requestDecision} from "./responses.mjs";
 const minute = 60_000, hour = 60*minute;
 const requestSize = 64_000;
 const reviewCodes = new Set(["unexpected_completed_model_or_status","astra_http_404"]);
-const deadlines = {foreground:18_000,wake:18_000,dreaming:22_000};
+const deadlines = {foreground:85_000,wake:85_000,dreaming:55_000};
 
 function enabled(profile, mode) {
   const {session,billing,modes} = profile.value;

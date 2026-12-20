@@ -1,5 +1,5 @@
 import {currentCognitiveSnapshot} from "./cognitive-view.mjs";
-import {groqModels} from "./llm-router.mjs";
+import {groqModels,subscriptionOnly} from "./llm-router.mjs";
 import {hasLocalSubscription} from "./astra-route.mjs";
 import {wakeCauses} from "./wake-policy.mjs";
 
@@ -8,7 +8,7 @@ const timestamp=value=>Number.isSafeInteger(value)&&value>=0;
 const digest=(value,length)=>typeof value==="string"&&new RegExp("^[0-9a-f]{"+length+"}$","i").test(value)?value:null;
 const outcomes=new Set(["no_action","acted","unrecognized","decision_error","execution_error","partial_failure",
  "listening","self_scheduled","agent_pause","routes_unavailable","wake_failed"]);
-const routes=new Set(["cloudflare","gemini","groq","custom"]);
+const routes=new Set(["cloudflare","gemini","groq","custom","subscription"]);
 const platforms=new Set(["win32","linux","darwin","freebsd","openbsd","aix","sunos"]);
 const modes=new Set(["foreground","wake"]);
 const idle=7200000;
@@ -68,7 +68,7 @@ export function runtimeCognitiveSnapshot(env,state,{asOf,instance,subscriptionMo
  const cf=!!env.AI&&env.FREE_CLOUDFLARE_VERIFIED==="yes",gemini=!!env.GEMINI_FREE_KEY&&!!env.GEMINI_FREE_MODEL,
    groq=groqModels(env);
  const restricted=workspace||restrictedContext;
- add("access","freeInference",JSON.stringify({
+ add("access","freeInference",subscriptionOnly(env)?"Disabled by owner-selected subscription-only routing":JSON.stringify({
    cloudflare:cf?"free-admitted binding":"free admission or binding unavailable",
    gemini:restricted?"excluded by source policy":gemini?(env.GEMINI_PRIVATE_FREE_VERIFIED==="yes"?"configured, private verified":"configured, private use unverified"):"unconfigured",
    groq:restricted?"excluded by source policy":groq.length?groq:"private route unavailable",
@@ -77,8 +77,8 @@ export function runtimeCognitiveSnapshot(env,state,{asOf,instance,subscriptionMo
  const subscription=hasLocalSubscription(env);
  add("access","subscription",subscription?
    (!workspace&&modes.has(subscriptionMode)?
-     "Host scope admitted for "+subscriptionMode+" consultation. Component verifies authorization and entitlement; "+
-       (restricted?"only eligible reference sources":"eligible reference sources or separately approved clean context")+"."
+     "Host scope admitted for "+subscriptionMode+(subscriptionOnly(env)?" primary subscription cognition. Component verifies authorization and entitlement; ":" consultation. Component verifies authorization and entitlement; ")+
+       (subscriptionOnly(env)?"config models selects subscription model and effort; default GPT-6.3 Astra low":restricted?"only eligible reference sources":"eligible reference sources or separately approved clean context")+"."
      :
      "Local subscription component bound; this execution scope is not admitted"):
    "Local subscription binding unavailable","grant");

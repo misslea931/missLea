@@ -99,7 +99,7 @@ async function restoreFiles(root,directory,checkCurrent=true,preparePin) {
 // The caller keeps all authoritative objects frozen until the restart and
 // logical readback checks finish. The offline operation never opens state/.
 export async function installUpgrade(root,{id,oldSource,oldAgent,newSource,hostSource,agentSource,
-  crypt=codec,validate=validateAgent,preparePin}) {
+  crypt=codec,validate=validateAgent,preparePin,inferenceMode}) {
   require(validSha(oldSource)&&validSha(newSource)&&validId(oldAgent),"upgrade_expected_release");
   const old=await readRelease(root,crypt);
   require(old.settings.bindings.DEMO_SOURCE_SHA===oldSource&&old.pointer.active===oldAgent,
@@ -107,8 +107,8 @@ export async function installUpgrade(root,{id,oldSource,oldAgent,newSource,hostS
   require(typeof hostSource==="string"&&typeof agentSource==="string","upgrade_candidate");
   await validate(agentSource);
   const newHost=digest(hostSource),newAgent=digest(agentSource);
-  require(newHost!==old.settings.hostSha256||newAgent!==oldAgent,"upgrade_no_change");
-  const next=validateSettings({...old.settings,hostSha256:newHost,
+  require(newHost!==old.settings.hostSha256||newAgent!==oldAgent||inferenceMode!==undefined&&inferenceMode!==old.settings.inferenceMode,"upgrade_no_change");
+  const next=validateSettings({...old.settings,...(inferenceMode?{inferenceMode}:{}),hostSha256:newHost,
     bindings:{...old.settings.bindings,DEMO_SOURCE_SHA:newSource}});
   const newEncrypted=await crypt.encode(next);
   require(JSON.stringify(validateSettings(await crypt.decode(newEncrypted)))===JSON.stringify(next),
@@ -232,9 +232,9 @@ async function main() {
     // temporary file's ACL is verified before it replaces the previous pin.
     const preparePin=path=>verifyPrivateAcl(path,false,true);
     if (command==="install") {
-      const [id,oldSource,oldAgent,newSource]=args;
+      const [id,oldSource,oldAgent,newSource,inferenceMode]=args;
       const {hostSource,initialAgent:agentSource}=await buildUpgradeRelease();
-      const result=await installUpgrade(root,{id,oldSource,oldAgent,newSource,hostSource,agentSource,preparePin});
+      const result=await installUpgrade(root,{id,oldSource,oldAgent,newSource,hostSource,agentSource,preparePin,inferenceMode});
       await verifyPrivateAcl(paths(root).encrypted);
       return result;
     }

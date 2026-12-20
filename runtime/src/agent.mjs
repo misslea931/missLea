@@ -41,6 +41,7 @@ async function committed(write){
 }
 const fault=e=>({type:e?.name,status:e?.status});
 async function model(env,io,r,system="",context="",signal){
+ if(r.provider==="subscription"&&r.input&&io.subscriptionDecision)return io.subscriptionDecision(r.model,r.effort,system,context);
  if(r.provider==="subscription")return io.subscriptionModel?io.subscriptionModel(r.model,r.effort,system,context,
    r.sourceIds||r.path?{sourceIds:r.sourceIds,path:r.path,offset:r.offset}:undefined):{status:403,resource:"subscription_not_admitted"};
  if(r.profile||r.origin||r.handle){
@@ -249,7 +250,7 @@ export async function think(env,io,job){
  const readRoutes=()=>readModelRoutes(command=>broker(env,command),async error=>{
    failures++;
    await mark(io,"routes_error",fault(error));
- },job.groqModels);
+ },job.groqModels,job.subscriptionOnly===true);
  const finish=(code,holdReason)=>{
    const technicalFailure=["decision_error","routes_unavailable"].includes(code);
    return {code:partial||acted&&(failures||technicalFailure)?"partial_failure":failures?"execution_error":code,
@@ -334,7 +335,7 @@ export async function think(env,io,job){
    candidates:for(const candidate of plan?[]:routes){
      const candidateRoute=candidate.profile||candidate.origin||candidate.handle?"custom":candidate.provider;
      const ref={iteration,provider:candidate?.provider,model:candidate?.model};
-     if(!allowedInference(candidateRoute,personal,privateResults,privateRoutes)){
+     if(job.subscriptionOnly&&(!job.subscriptionMode||privateResults)||!allowedInference(candidateRoute,personal,privateResults,privateRoutes)){
        await mark(io,"skip",{...ref,reason:"private_policy"});continue;
      }
      const key=JSON.stringify(candidate);
@@ -400,7 +401,7 @@ export async function think(env,io,job){
        stats.externalUnits+=external;
        let result;
        try{
-         result=await withCallDeadline(segment,42_000,signal=>model(env,io,{...candidate,input:serializeRequest(encoded)},system,encoded,signal));
+         result=await withCallDeadline(segment,job.subscriptionOnly?95_000:42_000,signal=>model(env,io,{...candidate,input:serializeRequest(encoded)},system,encoded,signal));
          custom(candidate,result);
        }catch(e){
          custom(candidate);
@@ -428,7 +429,7 @@ export async function think(env,io,job){
          continue;
        }
        if([401,403,429].includes(result?.status)){
-         const retryAt=result.status===429?futureRetry(result.retryAt):Infinity;
+         const retryAt=result.status===429?(Number.isFinite(futureRetry(result.retryAt))?result.retryAt:Date.now()+3600000):Infinity;
          providerDelay[candidateRoute]={status:result.status,at:Date.now(),reason:result.resource??"provider_status",
            retryAt:Number.isFinite(retryAt)?retryAt:undefined};
          budgetRetryAt=Math.min(budgetRetryAt,retryAt);
@@ -518,6 +519,7 @@ export async function think(env,io,job){
      }
    }
    if(!plan){
+     if(job.subscriptionOnly&&(!job.subscriptionMode||privateResults))return finish("routes_unavailable","source_policy");
      // A ready route with a temporary failure can recover before another route's quota resets.
      if(segment&&providerRetryAt<budgetRetryAt)return yieldWork("provider_unavailable",providerRetryAt);
      if(segment&&Number.isFinite(budgetRetryAt))return yieldWork("provider_budget",budgetRetryAt);
@@ -563,7 +565,7 @@ export async function think(env,io,job){
          // Listing and exact source references carry no raw model-generated
          // payload. The Host reconstructs and proves the individual sources.
          const referencedSubscription=modelRoute==="subscription"&&(d.model==="list"||!!d.sourceIds||!!d.path);
-         result=binding.error?{error:binding.error}:d.action==="model"&&
+         result=binding.error?{error:binding.error}:job.subscriptionOnly&&d.action==="model"&&modelRoute!=="subscription"?{error:"subscription_only"}:d.action==="model"&&
            (referencedSubscription?!privateRoutes.has(modelRoute)&&d.model!=="list":
               !allowedInference(modelRoute,!!(d.input||d.context||d.system),privateResults,privateRoutes))?{error:"source_policy"}:
            hit?hit.result:await withCallDeadline(segment,d.action==="model"?42_000:25_000,

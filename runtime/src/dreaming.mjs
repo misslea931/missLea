@@ -1,4 +1,6 @@
-import {defaultGemma,dreamRoutes,groqModels,infer,readModelRoutes} from "./llm-router.mjs";
+import {defaultGemma,dreamRoutes,groqModels,infer,readModelRoutes,subscriptionOnly,defaultSubscription} from "./llm-router.mjs";
+import {localSubscriptionCall} from "./astra-route.mjs";
+import {protectInference,inferenceSecrets} from "./inference-policy.mjs";
 import {DurableObject} from "cloudflare:workers";
 import {migrationFreeze,migrationRestore,migrationSnapshot,migrationStatus,migrationThaw,migrationWork} from "./state-migration.mjs";
 import {dreamMemoryStatements,memoryMaintenance,memoryPolicy} from "./living-memory.mjs";
@@ -30,9 +32,17 @@ function dreamRouteModel(env,route){
  if(route==="groq")return groqModels(env)[0];
  return env.GEMINI_FREE_MODEL;
 }
-async function ask(env,route,evidence,generation){
+async function ask(env,route,evidence,generation,choice=defaultSubscription){
  const prompt=proposalPrompt(evidence);
  if(!prompt)return {code:"input_budget"};
+ if(subscriptionOnly(env)){
+   if(route!=="subscription")return {code:"provider",providerStatus:403,attempted:false};
+   const known=inferenceSecrets(env);
+   const v=await localSubscriptionCall(env,"dreaming",{model:choice.model,effort:choice.effort,
+     system:protectInference(prompt.system,known),context:protectInference(prompt.context,known)},AbortSignal.timeout(58_000));
+   return v.status?{code:v.status===429?"quota":"provider",providerStatus:v.status,retryAt:v.retryAt}:
+     {code:"ok",raw:v.raw,usage:clampUsage(v.usage)};
+ }
  const body=route==="cloudflare"?{
    messages:[{role:"system",content:prompt.system},{role:"user",content:prompt.context}],
    response_format:{type:"json_object"},chat_template_kwargs:{enable_thinking:false},temperature:0,max_tokens:outputLimit
@@ -116,8 +126,8 @@ export class Dreaming extends DurableObject {
      const next=addWakeStats(prior,observation);
      if(next!==prior)await t.put("wake-stats",next);
      if(observation.deliveryPending===true)await t.put("delivery-pending",crypto.randomUUID());
-     const due=now+20_000,previous=await t.getAlarm();
-     if(previous===null||previous>due)await t.setAlarm(due);
+     const due=now+(subscriptionOnly(this.env)?hour:20_000),previous=await t.getAlarm();
+     if(previous===null||!subscriptionOnly(this.env)&&previous>due)await t.setAlarm(due);
    });
    return {scheduled:true};
  }
@@ -166,7 +176,7 @@ export class Dreaming extends DurableObject {
    await store.put("cycle-log-v1",{total:prior.total+1,interruptions:prior.interruptions+(result.code==="interrupted"?1:0),
      calls:prior.calls+calls,tokens:prior.tokens+tokens,recent:[cycle,...prior.recent].slice(0,40)});
  }
- async call(route,evidence,generation){
+ async call(route,evidence,generation,choice){
    const now=Date.now();
    const day=nextUtcDay(now);
    const storage=this.ctx.storage;
@@ -174,19 +184,19 @@ export class Dreaming extends DurableObject {
    const attempts=budget.until===day?budget.attempts:0;
    const reserved={until:day,attempts:attempts+1,tokens:budget.until===day?budget.tokens:0};
    await storage.put("budget",reserved);
-   const result=await ask(this.env,route,evidence,generation);
+   const result=await ask(this.env,route,evidence,generation,choice);
    if(result.attempted===false)await storage.put("budget",{...reserved,attempts});
    else if(result.usage)await storage.put("budget",{...reserved,tokens:reserved.tokens+result.usage});
    return result;
  }
- async check(route,generation){
+ async check(route,generation,choice=defaultSubscription){
    const storage=this.ctx.storage;
-   const model=dreamRouteModel(this.env,route);
+   const model=route==="subscription"?choice.model+"/"+choice.effort:dreamRouteModel(this.env,route);
    if(!model||route==="gemini"&&!this.env.GEMINI_FREE_KEY)return {passed:false,code:"unconfigured"};
    const gates=await storage.get("gates")??{};
    const prior=gates[route], now=Date.now();
    if(prior?.model===model&&prior.version===policyVersion&&prior.validUntil>now)return prior;
-   const returned=await this.call(route,gateFixture.rows,generation);
+   const returned=await this.call(route,gateFixture.rows,generation,choice);
    if(returned.code==="foreground")return {passed:false,code:"foreground",validUntil:now+60_000};
    const score=scoreSelection(returned.raw,gateFixture);
    const code=returned.code==="ok"?(score.passed?"passed":score.valid?"semantic_reject":"schema_reject"):returned.code;
@@ -204,6 +214,7 @@ export class Dreaming extends DurableObject {
    try{
      const before=await host(this.env).dreamAdmission(this.env.DEMO_ADMIN_TOKEN);
      if(!wakeWindow({},before,now).canStart)return {code:"foreground"};
+     if(subscriptionOnly(this.env))return {subscription:await this.check("subscription",before.generation)};
      const cloudflare=await this.check("cloudflare",before.generation);
      const again=await host(this.env).dreamAdmission(this.env.DEMO_ADMIN_TOKEN);
      const gemini=wakeWindow({},again,Date.now()).canStart?await this.check("gemini",again.generation):{passed:false,code:"foreground"};
@@ -223,19 +234,20 @@ export class Dreaming extends DurableObject {
      const current=await host(this.env).dreamAdmission(this.env.DEMO_ADMIN_TOKEN);
      return current.generation===admission.generation&&wakeWindow(stats,current,Date.now()).canStart?current:null;
    };
-   for(const {id,privateEvidence} of routes){
+   for(const choice of routes){
+     const {id,privateEvidence}=choice;
      if(!privateEvidence){routing.push({route:id,code:"private_policy"});continue;}
      const now=Date.now();
      if(cooling[id]?.until>now){wait(id,"provider_cooldown",cooling[id].until);continue;}
      const current=await stillIdle();
      if(!current)return {next:Date.now()+3*minute,code:"foreground"};
-     if(Date.now()+providerTime+1000>=start+leaseTime){wait(id,"cycle_budget",Date.now()+20_000);break;}
-     const gate=await this.check(id,current.generation);
+     if(Date.now()+(subscriptionOnly(this.env)?58_000:providerTime)+1000>=start+leaseTime){wait(id,"cycle_budget",Date.now()+20_000);break;}
+     const gate=await this.check(id,current.generation,choice);
      if(!gate.passed){wait(id,"quality_gate_"+gate.code,gate.validUntil??Date.now()+retryQuality,gate.providerStatus);continue;}
      const ready=await stillIdle();
      if(!ready)return {next:Date.now()+3*minute,code:"foreground"};
-     if(Date.now()+providerTime+1000>=start+leaseTime){wait(id,"cycle_budget",Date.now()+20_000);break;}
-     const response=await this.call(id,eligible,ready.generation);
+     if(Date.now()+(subscriptionOnly(this.env)?58_000:providerTime)+1000>=start+leaseTime){wait(id,"cycle_budget",Date.now()+20_000);break;}
+     const response=await this.call(id,eligible,ready.generation,choice);
      if(response.code==="foreground")return {next:Date.now()+3*minute,code:"foreground"};
      const keep=response.code==="ok"?parseSelection(response.raw,eligible):null;
      if(keep){routing.push({route:id,code:"selected"});return {route:id,keep};}
@@ -302,7 +314,7 @@ export class Dreaming extends DurableObject {
          signal:AbortSignal.timeout(3000)});
        if(!response.ok)throw Error("router_unavailable");
        return response.json();
-     },undefined,groqModels(this.env));
+     },undefined,groqModels(this.env),subscriptionOnly(this.env));
      const result=await this.select(start,eligible,admission,stats,dreamRoutes(this.env,configured),routing);
      if(!result.keep)return {...result,...stat,routing,route:null};
      route=result.route;

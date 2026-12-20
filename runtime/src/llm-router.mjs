@@ -1,6 +1,8 @@
 import {requestBody} from "./context-builder.mjs";
 import {protectRequest} from "./inference-policy.mjs";
 
+export const subscriptionOnly=env=>env.LOCAL_SUBSCRIPTION_ONLY==="yes";
+export const defaultSubscription={provider:"subscription",model:"gpt-6.3-astra",effort:"low"};
 export const defaultGemma="@cf/google/gemma-4-26b-a4b-it";
 const defaults=[{provider:"cloudflare"},{provider:"gemini"}];
 export const supportedGroqModels=["openai/gpt-oss-120b","openai/gpt-oss-20b","qwen/qwen3.8-27b"];
@@ -11,16 +13,21 @@ export function groqModels(env){
 }
 
 export function privateInferenceRoutes(env){
+ if(subscriptionOnly(env))return ["subscription"];
  return ["cloudflare",...(env.GEMINI_PRIVATE_FREE_VERIFIED==="yes"?["gemini"]:[]),...(groqModels(env).length?["groq"]:[])];
 }
 
-export async function readModelRoutes(read,report=()=>{},groq=[]){
+export async function readModelRoutes(read,report=()=>{},groq=[],only=false){
  let list;
  try{
    const cfg=await read({action:"config",op:"get",id:"models"});
    if(cfg.error)throw Error();
    list=cfg.value;
  }catch(error){await report(error);}
+ if(only){
+   const eligible=Array.isArray(list)?list.filter(r=>r?.provider==="subscription"&&!r.profile&&!r.origin&&!r.handle&&typeof r.model==="string"&&["low","medium","high","xhigh","max"].includes(r.effort)):[];
+   return eligible.length?eligible:[defaultSubscription];
+ }
  const routes=Array.isArray(list)?list.filter(candidate=>candidate&&typeof candidate==="object"&&!Array.isArray(candidate)&&
    (candidate.origin||candidate.handle||candidate.profile||["cloudflare","gemini"].includes(candidate.provider)||
      candidate.provider==="groq"&&groq.includes(candidate.model??groq[0]))):defaults;
@@ -33,6 +40,7 @@ export async function readModelRoutes(read,report=()=>{},groq=[]){
 }
 
 export function dreamRoutes(env,configured=[]){
+ if(subscriptionOnly(env))return [{id:"subscription",privateEvidence:true,...(configured.find(r=>r.provider==="subscription")??defaultSubscription)}];
  // The editable foreground order can rank existing built-ins. It grants no
  // additional data-use rights and cannot replace the fixed Dreaming models.
  const admitted=privateInferenceRoutes(env);
@@ -48,6 +56,7 @@ export function dreamRoutes(env,configured=[]){
 }
 
 export async function infer(env,route,system,context,model,input,note=()=>{},signal){
+ if(subscriptionOnly(env))return {status:403,resource:"subscription_only"};
  try{
    if(route==="groq"){
      const models=groqModels(env),name=model??models[0];

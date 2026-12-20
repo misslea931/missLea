@@ -850,3 +850,22 @@ test("oversized exact pages retain a bounded recoverable prefix through a segmen
  assert.equal(r.result.workExact.json,json.slice(0,r.read.offset));
  assert.ok(r.read.offset>0&&r.read.offset<4000);
 });
+
+test("subscription-only foreground uses the primary subscription RPC and parks on quota without free fallback",async()=>{
+ const calls=[];
+ const retryAt=Date.now()+3600000;
+ const job={subscriptionOnly:true,subscriptionMode:"wake",privateInferenceRoutes:["subscription"],segment:segmentFixture()};
+ const a=await play([],[],false,{...segmentChannel,subscriptionDecision:async(model,effort)=>{
+   calls.push([model,effort]);return {status:429,retryAt};
+ }},[],jsonRoute,job);
+ assert.deepEqual(calls,[["gpt-6.3-astra","low"]]);
+ assert.equal(a.result.continuationReason,"provider_budget");
+ assert.equal(a.result.resumeAt,retryAt);
+ assert.equal(a.inputs.length,0);
+ const b=await play([],[],false,{...segmentChannel,subscriptionDecision:async(model,effort)=>({raw:'{"actions":[]}'})},[],jsonRoute,job);
+ assert.equal(b.result.route,"subscription");
+ assert.equal(b.result.code,"no_action");
+ const c=await play([],[],false,{...segmentChannel,subscriptionDecision:async()=>{throw Error("unauthorized");}},[],jsonRoute,{...job,subscriptionMode:undefined});
+ assert.equal(c.result.holdReason,"source_policy");
+ assert.equal(c.inputs.length,0);
+});

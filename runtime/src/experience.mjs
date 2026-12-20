@@ -41,7 +41,7 @@ export function experienceEvent(sql,kind,data={},now=Date.now(),pressure=false){
  if(data.mode==="reply"||data.mode==="send")compact.mode=data.mode;
  if(["telegram","event","scheduled"].includes(data.cause))compact.cause=data.cause;
  if(wakeCauses.includes(data.wakeTrigger))compact.wakeTrigger=data.wakeTrigger;
- if(["cloudflare","gemini","groq","custom"].includes(data.route))compact.route=data.route;
+ if(["cloudflare","gemini","groq","custom","subscription"].includes(data.route))compact.route=data.route;
  if(data.provenance==="workspace"||data.provenance==="independent")compact.provenance=data.provenance;
  const detail={...compact};
  for(const name of ["messageId","parts","index","count","ms","revision","providerStatus","sent","wakes","recalled","receivedAt","routeRule","alarmDueAt","coalesced",

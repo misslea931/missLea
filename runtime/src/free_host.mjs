@@ -1,4 +1,4 @@
-import {groqModels,infer,privateInferenceRoutes} from "./llm-router.mjs";
+import {groqModels,infer,privateInferenceRoutes,subscriptionOnly} from "./llm-router.mjs";
 import {astraOwnerInput,hasLocalSubscription,historicalSubscriptionInput,localAstraWake,localSubscriptionCall,subscriptionEvidence,subscriptionProvider,subscriptionSources} from "./astra-route.mjs";
 import {benchmarkAdmission} from "./benchmark-admission.mjs";
 export {infer} from "./llm-router.mjs";
@@ -362,6 +362,16 @@ class Channel extends RpcTarget{
      return r;
    }catch{return {ok:false,uncertain:true};}
  }
+ async subscriptionDecision(model,effort,system,context){
+   if(!subscriptionOnly(this.#host.env)||this.#workspace||!await this.#host.reserveSubscription(this.#sequence,this.#token,this.#subscriptionMode,false))return {status:403,resource:"subscription_not_admitted"};
+   const known=inferenceSecrets(this.#host.env);
+   const result=await localSubscriptionCall(this.#host.env,this.#subscriptionMode,{model,effort,system:protectInference(system,known),context:protectInference(context,known)},AbortSignal.timeout(90_000));
+   if(!await this.#host.subscriptionAdmission(this.#sequence,this.#token,this.#subscriptionMode))return {status:403,resource:"subscription_expired"};
+   this.stats.calls.subscription=(this.stats.calls.subscription??0)+1;
+   if(Number.isSafeInteger(result.usage)){this.stats.tokens+=result.usage;this.stats.reported++;}
+   this.#note("response",{route:subscriptionProvider,model,effort,status:result.status??200,usage:result.usage,resource:result.resource,retryAt:result.retryAt},true);
+   return result;
+ }
  async subscriptionModel(model,effort,system,context,references){
    const admitted=raw=>this.#host.subscriptionAdmission(this.#sequence,this.#token,this.#subscriptionMode,raw);
    if(!this.#subscriptionMode||this.#workspace||!await admitted(false)){
@@ -392,6 +402,7 @@ class Channel extends RpcTarget{
    return result;
  }
  async model(route,system="",context="",model,input){
+   if(subscriptionOnly(this.#host.env))return {status:403,resource:"subscription_only"};
    if(!["cloudflare","gemini","groq"].includes(route)||typeof system!=="string"||typeof context!=="string")return {};
    if(this.#workspace&&route!=="cloudflare")return {status:403,resource:"source_policy"};
    if(route==="cloudflare"&&this.#host.env.FREE_CLOUDFLARE_VERIFIED!=="yes")return {status:403,resource:"cloudflare_free_admission"};
@@ -821,6 +832,7 @@ export class FirstDemo extends DurableObject {
    return this.#dreamAvailability(await this.ctx.storage.get(key),Date.now());
  }
  async reserveDreamInference(token,estimate,generation){
+   if(subscriptionOnly(this.env))return {status:403,resource:"subscription_only"};
    if(!matches(token,this.env.DEMO_ADMIN_TOKEN)||this.env.FREE_CLOUDFLARE_VERIFIED!=="yes")
      return {status:403,resource:"cloudflare_free_admission"};
    if(typeof estimate!=="number"||!Number.isFinite(estimate)||estimate<0)return {status:400,resource:"invalid_reservation"};
@@ -1397,8 +1409,9 @@ export class FirstDemo extends DurableObject {
    if(job.routeChecks)return this.#retryWakeRoutes(job.routeChecks);
    const {token,expires,logicalStartAt,job:current}=job;
    current.decisionFormats=await this.decisionFormatHints();
+   current.subscriptionOnly=subscriptionOnly(this.env);
    current.privateInferenceRoutes=privateInferenceRoutes(this.env);
-   if(current.subscriptionMode)current.privateInferenceRoutes.push(subscriptionProvider);
+   if(current.subscriptionMode&&!current.privateInferenceRoutes.includes(subscriptionProvider))current.privateInferenceRoutes.push(subscriptionProvider);
    current.groqModels=groqModels(this.env);
    let r;
    let timedOut=false;
@@ -1517,7 +1530,7 @@ export class FirstDemo extends DurableObject {
      s.pending=null;s.lastOutcome=code;s.outcomes[code]=(s.outcomes[code]??0)+1;
      s.lastExecution={wake:current.sequence,outcome:code,at:now,provider:r?.providerDelay,
        previous:pending.previousSegment};
-     s.lastRoute=["cloudflare","gemini","groq","custom"].includes(r?.route)?r.route:pending.lastScopeRoute??null;
+     s.lastRoute=["cloudflare","gemini","groq","custom","subscription"].includes(r?.route)?r.route:pending.lastScopeRoute??null;
      s.memoryWrites+=(pending.writes??0)+(Number.isSafeInteger(r?.writes)&&r.writes>0?r.writes:0);
      const entry={wake:s.wakes,at:s.lastWake,code,route:s.lastRoute};
      const usage=captureUsage(pending.usage,io.stats);
@@ -1744,6 +1757,18 @@ export class FirstDemo extends DurableObject {
  }
  async evaluateDecisionFormats(){return migrationWork(this,()=>this.#evaluateDecisionFormats(),()=>({ready:false}));}
  async #evaluateDecisionFormats(){
+   if(subscriptionOnly(this.env)){
+     const catalog=await localSubscriptionCall(this.env,"foreground",{model:"list"},AbortSignal.timeout(10000));
+     if(catalog.data?.available!==true)return {ready:false,subscription:true,resource:catalog.resource,retryAt:catalog.retryAt};
+     const state=await this.ctx.storage.get(key);
+     if(!state||state.pending||state.nextAt!=null&&state.nextAt-Date.now()<90000)return {ready:false,reason:"foreground"};
+     const probe=await localSubscriptionCall(this.env,"foreground",{model:"gpt-6.3-astra",effort:"low",
+       system:"Return exactly one JSON object with an empty actions array.",context:"Synthetic owner transport check."},AbortSignal.timeout(40000));
+     let ready=false;
+     try{ready=Array.isArray(JSON.parse(probe.raw).actions)&&JSON.parse(probe.raw).actions.length===0;}catch{}
+     return {ready,subscription:true,models:catalog.data.models,model:probe.model,effort:probe.effort,
+       effortConfirmed:probe.effortConfirmed,usage:probe.usage,status:probe.status??200,resource:probe.resource,retryAt:probe.retryAt};
+   }
    if(this.isArchive())return {ready:false,reason:"scope"};
    const state=await this.ctx.storage.get(key),now=Date.now();
    if(!state||state.pending&&state.pending.running!==false||state.nextAt!=null&&state.nextAt-now<90_000)return {ready:false,reason:"foreground"};
@@ -1789,6 +1814,7 @@ export class FirstDemo extends DurableObject {
    )]));
  }
  async testGroqBinding(){
+   if(subscriptionOnly(this.env))return {ready:false,reason:"subscription_only"};
    if(this.isArchive())return {ready:false,reason:"scope"};
    const state=await this.ctx.storage.get(key);
    if(!state||state.pending?.running||state.nextAt!=null&&state.nextAt-Date.now()<60_000)return {ready:false,reason:"foreground"};

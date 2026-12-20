@@ -31,8 +31,8 @@ export async function buildRuntimeSource(path){
 }
 
 export function validateSettings(settings){
- const {bindings,bridgeUrl,bridgeToken,memoryId,port=8765,hostSha256,agentSha256}=settings??{};
- if(settings?.version!==1||!bindings||Array.isArray(bindings)||Object.keys(bindings).some(name=>!bindingNames.has(name))||
+ const {bindings,bridgeUrl,bridgeToken,memoryId,port=8765,hostSha256,agentSha256,inferenceMode}=settings??{};
+ if(![undefined,"subscription-only","mixed"].includes(inferenceMode)||settings?.version!==1||!bindings||Array.isArray(bindings)||Object.keys(bindings).some(name=>!bindingNames.has(name))||
     ["DEMO_ADMIN_TOKEN","DEMO_SOURCE_SHA","TELEGRAM_OWNER_ID","TELEGRAM_BOT_TOKEN","TELEGRAM_WEBHOOK_SECRET"].some(name=>typeof bindings[name]!=="string"||!bindings[name])||
     typeof bridgeToken!=="string"||bridgeToken.length<32||typeof memoryId!=="string"||!memoryId||
     !Number.isInteger(port)||port<1||port>65535||![hostSha256,agentSha256].every(id=>typeof id==="string"&&/^[0-9a-f]{64}$/.test(id)))
@@ -123,9 +123,15 @@ export async function startRuntime({root,settings,hostSource,initialAgent,call=r
    if(subscription===undefined){try{component=await openLocalAstra();}catch{log({subscription:"unavailable"});}}
    else component=subscription;
    let loaded=revisionStore.active;
+   const subscriptionOnly=settings.inferenceMode==="subscription-only";
    const broker=operation=>async request=>{
      try{
        const command=await request.json();
+       // Explicit inference endpoints also remain disabled through the general
+       // account adapter. Other delegated service permissions are retained.
+       if(subscriptionOnly&&["cloudflare","worker"].includes(command.action)&&
+          /(?:^|\/)ai\/(?:run|models)(?:[/?]|$)/i.test(command.path??""))
+         return json({error:"subscription_only"});
        if(command.action==="worker"&&command.name==="misslea-first-demo"){
          const hostId=settings.hostSha256;
          if(command.op==="active")return json({value:[{version:hostId,id:hostId,percentage:100,placement:"owner-local"}]});
@@ -143,6 +149,7 @@ export async function startRuntime({root,settings,hostSource,initialAgent,call=r
    const rpc=async request=>{
      try{
        const {operation,args}=await request.json();
+       if(subscriptionOnly&&["ai","groq"].includes(operation))return json(unavailable);
        if(!["ai","groq","ownerAssist","ownerRelease"].includes(operation))return json(unavailable);
        return json(await invoke(operation,args));
      }catch{return json(unavailable);}
@@ -151,7 +158,7 @@ export async function startRuntime({root,settings,hostSource,initialAgent,call=r
      const options={host:"127.0.0.1",port,resourcePersistencePath:join(root,"state"),workers:[
        {...common,name:workerNames.host,script:hostSource,outboundService:outbound,
          bindings:{...settings.bindings,LOCAL_RUNTIME_BRIDGE_TOKEN:settings.bridgeToken,MIGRATION_LOCAL_IMPORT:"yes",
-           LOCAL_HOST_REVISION:settings.hostSha256,LOCAL_AGENT_REVISION:id,LOCAL_RUNTIME_PLATFORM:process.platform},
+           LOCAL_SUBSCRIPTION_ONLY:subscriptionOnly?"yes":"no",LOCAL_HOST_REVISION:settings.hostSha256,LOCAL_AGENT_REVISION:id,LOCAL_RUNTIME_PLATFORM:process.platform},
          d1Databases:{MEMORY_DB:{id:settings.memoryId}},
          durableObjects:{FirstDemo:{className:"FirstDemo",useSQLite:true},DREAMING:{className:"Dreaming",useSQLite:true}},
          serviceBindings:{AGENT:workerNames.agent,BROKER:broker("broker"),TOOLS:broker("tools"),

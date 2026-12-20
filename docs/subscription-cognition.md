@@ -117,3 +117,19 @@ node local-astra/cli.mjs sign-out
 ## Verification
 
 The local regression suite exercises signed OAuth identity, Windows DPAPI persistence and exclusive profile access, token refresh and revocation, quota recovery, account-specific model and effort selection, completed SSE validation, and the trusted local binding. Workerd tests verify that other-user activity, its continuation and its explicit-schedule descendant cannot spend the owner's subscription; a later independent owner scope can consult eligible material; restored history is admitted by verified direct owner evidence; protected, forwarded and unverifiable records stay excluded; local background activity can select a pinned public architecture page; and free inference remains available in each case. Actual subscription use in the continuing instance is established by its ordinary consultation receipt.
+
+## Subscription-only owner-local operation (21 December 2026)
+
+The authorized local instance can be installed with the protected `inferenceMode` value `subscription-only`. Foreground and scheduled decisions use the same local SIWC connection, defaulting to `gpt-6.3-astra` with `low` effort. Dreaming uses the same default and existing selection gate. The Agent's opening instruction, Context Builder, memory schema and selection policy remain unchanged. No free or custom inference route is selected in this mode. The Host and local bridge reject ordinary free inference, including administrative free probes.
+
+Miss Lea can discover the current model catalog using `model provider=subscription model=list`. To select primary reasoning resources, use the existing `config set` operation with id `models` and an array of subscription entries, for example:
+
+~~~json
+[{"provider":"subscription","model":"gpt-6.3-astra","effort":"low"}]
+~~~
+
+Explicit subscription entries determine the foreground order. Dreaming selects the first entry and validates its model and effort against its semantic gate. If configuration contains no subscription entry, the default is used. Catalog validation applies on every call. Fixed levels are low, medium, high, xhigh and max when offered by the account. Ultra and Persistent require different execution protocols and are outside the current direct Responses transport.
+
+The existing authenticated owner activity and background consent fences remain authoritative. Other-user initiated scopes and Workspace-restricted contexts are held for review when they cannot be processed through the admitted route. Their stored inputs, receipts and memories remain accessible under existing authorization. Independent Dreaming alarms continue; ingress cannot accelerate those alarms in this mode. Quota errors retain the current decision checkpoint and provider retry time. The shared protected subscription profile persists backoff across process restarts. A provider denial cannot activate another model provider. Credit prevention relies on the existing confirmed ChatGPT app limit below 100 percent or disabled app credit use, enforced by ChatGPT.
+
+The owner can restore mixed inference through a verified owner upgrade with the final argument `mixed` instead of `subscription-only`. The selection is encrypted with Host settings and travels in recovery checkpoints. Existing provider bindings, configuration and credentials remain available for that operation.

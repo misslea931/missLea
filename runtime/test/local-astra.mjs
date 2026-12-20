@@ -419,3 +419,19 @@ test("the actual restored Host admits owner evidence and local routines while th
  assert.equal(submitted.length,7);
  assert.equal(submitted.some(body=>JSON.stringify(body).includes("Verified public architecture.")),true);
 });
+
+test("subscription-only routing uses Astra low, honors explicit fixed choices, and never invokes free inference",async()=>{
+ const {readModelRoutes,dreamRoutes,infer,privateInferenceRoutes}=await import("../src/llm-router.mjs");
+ const env={LOCAL_SUBSCRIPTION_ONLY:"yes",AI:{run(){throw Error("free provider called");}}};
+ const config=async()=>({value:[{provider:"cloudflare"},{provider:"groq"}]});
+ const routes=await readModelRoutes(config,undefined,["openai/gpt-oss-120b"],true);
+ assert.deepEqual(routes,[{provider:"subscription",model:"gpt-6.3-astra",effort:"low"}]);
+ assert.deepEqual(privateInferenceRoutes(env),["subscription"]);
+ assert.equal(dreamRoutes(env,routes)[0].id,"subscription");
+ assert.equal(dreamRoutes(env,routes)[0].effort,"low");
+ assert.deepEqual(await infer(env,"cloudflare","synthetic","fixture"),{status:403,resource:"subscription_only"});
+ const requested={provider:"subscription",model:"gpt-6.2-sol",effort:"high"};
+ const choices=await readModelRoutes(async()=>({value:[{provider:"gemini"},requested]}),undefined,[],true);
+ assert.deepEqual(choices,[requested]);
+ assert.equal(dreamRoutes(env,choices)[0].model,requested.model);
+});
