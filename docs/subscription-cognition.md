@@ -10,6 +10,8 @@ The local runner uses a private, in-process service binding, with its Workerd li
 
 On 20 December 2026 the owner confirmed submitting the remote-hosting interest form to OpenAI. Approval and the supported cloud transport are pending. The [production evidence](first-demo-status.md#20-december-2026-cognitive-autonomy-release) records the release of the cognitive identity and the independent free runtime.
 
+Later on 20 December UTC, the authoritative Host and Agent moved to the owner-local Windows environment using the [portable living state protocol](portable-runtime.md). The existing locally authorized SIWC profile was converted to protected machine DPAPI custody under the same Windows owner and exclusive profile lock. The old cloud execution remains fenced. Its relay and remote tools cannot originate an SIWC request. The application-specific usage cap and credit restrictions were verified in the owner's ChatGPT settings.
+
 - [SIWC placement and registration](https://developers.openai.com/siwc/token-sharing-open-source)
 - [User control and authorization requirements](https://openai.com/policies/sign-in-with-chatgpt-terms/)
 - [Application usage and credit settings](https://help.openai.com/en/articles/20001542-using-your-chatgpt-plan-in-other-apps-and-sites)

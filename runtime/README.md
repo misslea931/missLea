@@ -1,4 +1,6 @@
-# Cloudflare runtime
+# Miss Lea runtime
+
+The continuing agent now runs in the [owner-local Windows runtime](local-runtime/README.md). The same Host and Agent sources support the previous Cloudflare placement and the portable state protocol.
 
 The host is built from [free_host.mjs](src/free_host.mjs). [agent.mjs](src/agent.mjs) is the replaceable agent implementation. Run `npm test` after `npm ci` in the runtime directory to exercise host state, delivery, context, memory and the independent Dreaming alarm without provider credentials. See the [memory operating contract](../docs/memory-runtime.md) for deployment and verification.
 
