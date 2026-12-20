@@ -1,17 +1,17 @@
-# Miss Lea on Cloudflare
+# Miss Lea runtime
 
 [Documentation map](index.md) · [Current release evidence](first-demo-status.md)
 
 See the [current grant audit](grant-audit.md) for the deployed GitHub installation, Cloudflare data APIs, dedicated Drive and B2 bucket, credential retirement and cloud checks.
 
-Effective 2026-12-20, revision 4.2. The [infrastructure inventory](grant-audit.md) records the deployment and cleanup.
+Effective 2026-12-20, revision 5. The [portable living state contract](portable-runtime.md) records the transition of the continuing instance to the owner-local Windows runtime. Cloudflare retains the frozen predecessor, protected tool services, ingress relay and generation fence. The [infrastructure inventory](grant-audit.md) records the preceding cloud deployment and current remote service custody.
 
 **Freedom is the default.** Each remaining restriction needs a concrete reason. The risk of a bad decision about a delegated resource is insufficient. Miss Lea decides her goals and actions. There is no obligation to speak, initiate work, change code, seek resources, or choose another wake time. Silence is a complete decision. Dedicated free resources constitute the independent operating foundation. The owner has authorized optional cognitive capacity included in the owner's Codex subscription, with no paid credits or additional expenditure. It may be used through an admitted integration within the existing data boundaries. Personal accounts, payment authority, TinyFund and earlier instances stay outside this experiment.
 
 ## One continuing instance
 
-- The [host](../runtime/src/free_host.mjs) retains the original FirstDemo Durable Object, state key, SQLite namespace, physical alarm, D1 binding, bot and owner enrollment. It owns scheduling, Telegram delivery, model credentials and independent recovery. It passes a private RPC channel to the agent. The channel checks the live wake before inference or delivery.
-- The [initial agent](../runtime/src/agent.mjs) runs as the private Worker `misslea-free-agent`. It receives a private wake channel for communication and memory, plus bindings to the editable broker logic and isolated vault. See [Digital Independence III](digital-independence.md) for mail events, credentials, deferred human help and recovery. It can replace the whole JavaScript module, including the decision procedure, prompts, tools and model selection. Git records the seed. Routine wakes and Dreaming require neither GitHub Actions nor a workstation.
+- The [host](../runtime/src/free_host.mjs) retains the original FirstDemo identity and state key, recovered SQLite contents, logical clock, local D1 database, bot and owner enrollment. It owns scheduling, Telegram delivery, model routing and independent recovery. It passes a private RPC channel to the agent. The channel checks the live wake before inference or delivery. The authoritative state resides on Windows.
+- The [initial agent](../runtime/src/agent.mjs) runs as a private local Workerd module. It receives a private wake channel for communication and memory, plus a restricted authenticated transport to the existing editable broker logic and isolated remote vault. See [Digital Independence III](digital-independence.md) for mail events, credentials, deferred human help and recovery. It can replace its JavaScript module, including the decision procedure, prompts, tools and model selection. Git records the seed. Routine wakes and Dreaming execute locally without GitHub Actions.
 - The [private repository](https://github.com/misslea931/misslea-operator) holds the Secret Broker and owner recovery code. The broker stores encrypted credentials and uses them on the agent's behalf. It does not choose goals, compile programs, approve plans or schedule actions. The retired Operator and compiler are outside the execution path. The agent can inspect release versions and roll back compatible host and vault deployments.
 
 ## Decisions and continuity
