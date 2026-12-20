@@ -25,7 +25,11 @@ export async function readModelRoutes(read,report=()=>{},groq=[]){
    (candidate.origin||candidate.handle||candidate.profile||["cloudflare","gemini"].includes(candidate.provider)||
      candidate.provider==="groq"&&groq.includes(candidate.model??groq[0]))):defaults;
  const configuredGroq=routes.some(route=>route.provider==="groq"&&!route.origin&&!route.profile&&!route.handle);
- return configuredGroq?routes:[...routes,...groq.map(model=>({provider:"groq",model}))];
+ // Subscription consultations are optional tools. A subscription-only route
+ // configuration cannot remove the independent free decision path.
+ const independent=Array.isArray(list)&&list.some(route=>route?.provider==="subscription")?
+   [...routes,...defaults.filter(free=>!routes.some(route=>route.provider===free.provider))]:routes;
+ return configuredGroq?independent:[...independent,...groq.map(model=>({provider:"groq",model}))];
 }
 
 export function dreamRoutes(env,configured=[]){

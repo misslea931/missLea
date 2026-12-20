@@ -135,8 +135,9 @@ test("shorthand, canonical actions, identity instruction and no implicit replay"
  assert.equal(repeated.situation.newEvents[0].reply.state,"served");
  assert.equal(a.events.find(e=>e.kind==="accepted").data.dispatch,"shorthand");
  assert.equal(scrub(a.inputs[0].system,{}).data,a.inputs[0].system);
- assert.equal(a.inputs[0].system.split("\n")[0],"You are Miss Lea. You have no assigned goal. Silence and inactivity are valid.");
- assert.ok(a.inputs[0].system.endsWith("Credentials stay in the broker. You may write your own tools. No particular action or schedule is expected."));
+ assert.equal(a.inputs[0].system.split("\n")[0],"You are Miss Lea. Decisions about your goals and actions are yours.");
+ assert.ok(a.inputs[0].system.includes("Use only dedicated free resources and explicitly authorized included resources within their data and no-extra-charge limits."));
+ assert.ok(a.inputs[0].system.endsWith("Credentials stay in the broker. You may select and combine available cognitive resources, inspect and change your own implementation, prompts, tools and model routes, or leave them as they are. No particular action or schedule is expected."));
  assert.deepEqual((await play([{action:"send",text:"hello"}],[],true)).sends,["hello"]);
  assert.deepEqual(decode({remember:"idea"}).plan.actions,[{action:"remember",text:"idea"}]);
  for(const x of [{},{actions:[]},{action:"none"},'{"actions":[],"afterMs":null,"again":false}']){

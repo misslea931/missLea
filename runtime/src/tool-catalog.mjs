@@ -17,7 +17,7 @@ export const fields={
  secret:"op id origin path method body field candidate",infisical:"op id name environment folder replace",
  cloudflare:"path method body contentType upload query format select text base64",ackuna:"op",
  api:"origin path method headers body text base64 handle header prefix capture profile format select contentType fields form",
- model:"provider model input profile system context origin path method headers handle header prefix format select contentType"
+ model:"provider model effort input profile system context origin path method headers handle header prefix format select contentType"
 };
 export const operations={
  event:"read resolve defer cancel resume list",work:"list read close",journal:"list read create edit delete",
@@ -63,7 +63,7 @@ const types={
  memory:{query:str,scope:allowed("minimal","ordinary","deep"),type:allowed("related","supports","contradicts","derived_from")},
  telegram:{body:record}, github:{path:z.string().check(z.regex(/^\/[^\\#\r\n]*$/))},
  gmail:{message:str},
- model:{provider:allowed("cloudflare","gemini","groq")},
+ model:{provider:allowed("cloudflare","gemini","groq","subscription")},
  storage:{service:allowed("drive","b2")}
 };
 export const mandatory={
@@ -156,7 +156,11 @@ function valid(d){
  }
  case "worker":return d.op==="deploy"?text(d.source):["restore","compatible"].includes(d.op)?text(d.version):
    d.op==="visibility"?"public" in d:["account","api"].includes(d.op)?text(d.path)&&!readHasBody(d):true;
- case "model":return [!!(d.profile||d.origin||d.handle),["cloudflare","gemini","groq"].includes(d.provider)].filter(Boolean).length===1;
+ case "model":return d.provider==="subscription"?
+   Object.keys(d).every(key=>["action","provider","model","effort","system","context","fresh"].includes(key))&&
+   (d.model==="list"?!("effort" in d)&&!("system" in d)&&!("context" in d):
+     text(d.model)&&["low","medium","high","xhigh","max"].includes(d.effort)&&text(d.system)&&typeof d.context==="string"):
+   !("effort" in d)&&[!!(d.profile||d.origin||d.handle),["cloudflare","gemini","groq"].includes(d.provider)].filter(Boolean).length===1;
  case "config":return (d.op==="list"||text(d.id))&&("value" in d)===(d.op==="set");
  case "backup":return (d.op==="list"||text(d.id))&&(d.op!=="import"||text(d.archive))&&
    (!("keys" in d)||Array.isArray(d.keys)&&d.keys.every(text));

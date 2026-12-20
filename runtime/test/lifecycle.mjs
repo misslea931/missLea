@@ -254,6 +254,7 @@ test("wake controls stay staged until the finish transaction selects the final c
 
 test("interrupted clock controls retain exact intent and committed controls remain readable",async()=>{
  const {sql}=fixture();
+ const now=Date.now();
  const key=await crypto.subtle.generateKey({name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
  const sleep={action:"sleep",minutes:1.75};
  const sealed=await sealIntents(key,1,1,[sleep]);

@@ -1,4 +1,5 @@
 import {groqModels,infer,privateInferenceRoutes} from "./llm-router.mjs";
+import {astraOwnerInput,hasLocalSubscription,localAstraWake,localSubscriptionCall,subscriptionProvider} from "./astra-route.mjs";
 import {benchmarkAdmission} from "./benchmark-admission.mjs";
 export {infer} from "./llm-router.mjs";
 import {archive,traceName,setupArchive,purge,append,readArchive,reader,recorder,scrub,derivePrivateKey} from "./trace.mjs";
@@ -191,7 +192,7 @@ async function sendPart(env,text){
 }
 // RPC grants methods, never an environment or a credential.
 class Channel extends RpcTarget{
- #host;#sequence;#token;#key;#watch;#scope;#isolated;#inputIds;#workspace;#privatePlan;#conversation;
+ #host;#sequence;#token;#key;#watch;#scope;#isolated;#inputIds;#workspace;#privatePlan;#conversation;#subscriptionMode;
  #note;
  constructor(host,sequence,note=()=>{},token,watch,job){
    super();this.#host=host;this.#sequence=sequence;this.#note=note;this.#token=token;
@@ -201,6 +202,7 @@ class Channel extends RpcTarget{
    this.#conversation=job?.conversation;
    this.#inputIds=job?new Set(job.messages.map(message=>message.inputId)):undefined;
    this.#workspace=job?.messages.some(workspaceEvent);
+   this.#subscriptionMode=job?.subscriptionMode;
  }
  #intentKey(){return this.#key??=intentKey(this.#host.env);}
  #execute(run){return this.#host.execution(this.#sequence,run,this.#token);}
@@ -328,6 +330,20 @@ class Channel extends RpcTarget{
      }
      return r;
    }catch{return {ok:false,uncertain:true};}
+ }
+ async subscriptionModel(model,effort,system,context){
+   if(!this.#subscriptionMode||this.#workspace||this.#privatePlan===true||
+      !await this.#host.subscriptionAdmission(this.#sequence,this.#token)){
+     return model==="list"?{data:{available:false,models:[]}}:{status:403,resource:"subscription_not_admitted"};
+   }
+   const listing=model==="list";
+   if(!listing&&!await this.#host.reserve(this.#sequence,subscriptionProvider,this.#token))return {status:403,resource:"expired"};
+   const known=inferenceSecrets(this.#host.env);
+   const request=listing?{model}:{model,effort,system:protectInference(system,known),context:protectInference(context,known)};
+   const result=await localSubscriptionCall(this.#host.env,this.#subscriptionMode,request,AbortSignal.timeout(22_000));
+   if(!await this.#host.subscriptionAdmission(this.#sequence,this.#token))return {status:403,resource:"subscription_expired"};
+   this.#note("response",{route:subscriptionProvider,model,effort,status:result.status,usage:result.usage,resource:result.resource},true);
+   return result;
  }
  async model(route,system="",context="",model,input){
    if(!["cloudflare","gemini","groq"].includes(route)||typeof system!=="string"||typeof context!=="string")return {};
@@ -827,6 +843,14 @@ export class FirstDemo extends DurableObject {
    return this.ctx.storage.transaction(async t=>{
      const s=await t.get(key);
      if(!s)throw Error("existing_state_required");
+     // Only a new, explicitly local owner-only state can establish this grant.
+     // Existing production state and mixed history have unknown provenance.
+     if(hasLocalSubscription(this.env)&&s.subscriptionOwnerOnly===undefined){
+       const emptyHost=s.sequence===0&&s.wakes===0&&s.memoryWrites===0&&!s.pending&&
+         !this.sql.exec("SELECT 1 FROM dialog UNION ALL SELECT 1 FROM event_inbox LIMIT 1").toArray().length;
+       s.subscriptionOwnerOnly=emptyHost&&await this.env.MEMORY_DB.prepare(
+         "SELECT 1 FROM living_memory UNION ALL SELECT 1 FROM experience_stream LIMIT 1").first().then(row=>row===null,()=>false);
+     }
      const now=Date.now(),date=new Date(now).toISOString().slice(0,10);
      if(s.daily.date!==date)s.daily={date,wakes:0,cloudflare:0,gemini:0,ingress:0};
      const result=fn(s,now);
@@ -839,6 +863,11 @@ export class FirstDemo extends DurableObject {
  async observe(){
    if(this.cached?.asOf>Date.now()-240000)return this.cached;
    return this.cached=await snapshot(this,await this.ctx.storage.get(key));
+ }
+ async subscriptionAdmission(sequence,token){
+   const state=await this.ctx.storage.get(key);
+   return hasLocalSubscription(this.env)&&state?.subscriptionOwnerOnly===true&&
+     !!state.pending?.astraMode&&liveSegment(state,sequence,token);
  }
  async status(){
    const s=await this.ctx.storage.get(key),physicalAlarm=await this.ctx.storage.getAlarm();
@@ -877,6 +906,7 @@ export class FirstDemo extends DurableObject {
    const ingress={receivedAt,routeReason:route.reason,routeRule:route.rule};
    const result=await this.mutate((s,now)=>{
      if(s.mode==="stopped")return {accepted:false};
+     if((hasLocalSubscription(this.env)||s.subscriptionOwnerOnly===true)&&!astraOwnerInput(e))s.subscriptionOwnerOnly=false;
      if(e.source==="external"){
        if(e.kind==="gmail"&&e.id.startsWith("mail:")&&!this.sql.exec("INSERT OR IGNORE INTO mail_seen(id) VALUES(?)",e.id).rowsWritten)return {accepted:false,duplicate:true};
        if(this.sql.exec("SELECT 1 FROM event_inbox WHERE id=?",e.id).toArray().length)return {accepted:false,duplicate:true};
@@ -1154,6 +1184,10 @@ export class FirstDemo extends DurableObject {
      const {selected,otherAt,due}=chooseInferenceScope(this.sql,pending,claimed,s.wakeEventIds,now,resuming);
      if(!selected){scheduleWake(s,due,"continuation");return null;}
      const messages=selected.messages;
+     if(hasLocalSubscription(this.env)){
+       pending.astraMode=s.subscriptionOwnerOnly===true&&claimed.every(astraOwnerInput)?
+         localAstraWake(trigger.cause,messages,resuming?prior:null):null;
+     }
      const scopeContexts=pending.scopeContexts??={};
      const conversation=conversationFor(messages,selected.id)??scopeContexts[selected.id]??selected.id;
      scopeContexts[selected.id]=conversation;
@@ -1178,6 +1212,7 @@ export class FirstDemo extends DurableObject {
        this.pendingInputs("peer:telegram:"+this.env.TELEGRAM_OWNER_ID,"owner-work",[],{limit:12}):null;
      return {token,expires,logicalStartAt:pending.startedAt,job:{sequence,now,messages,wake:pending.cause,trigger,segment,
        scope:selected.id,conversation,isolated,otherAt,freshRemaining,providerRevision:pending.providerRevision??0,
+       ...(pending.astraMode?{subscriptionMode:pending.astraMode}:{}),
        ...(openWork?{openWork:openWork.items,openWorkBefore:openWork.before}:{}),
        carry:lastWork(this.sql,sequence,conversation,selected.id,messages.some(workspaceEvent),!!pending.reopenedScopes?.[selected.id])}};
    });
@@ -1186,6 +1221,7 @@ export class FirstDemo extends DurableObject {
    const {token,expires,logicalStartAt,job:current}=job;
    current.decisionFormats=await this.decisionFormatHints();
    current.privateInferenceRoutes=privateInferenceRoutes(this.env);
+   if(current.subscriptionMode)current.privateInferenceRoutes.push(subscriptionProvider);
    current.groqModels=groqModels(this.env);
    let r;
    let timedOut=false;
@@ -1769,7 +1805,8 @@ export default {async fetch(req,env){
    return json({bot:bot.result?.username?.toLowerCase()==="missleademobot",webhook:info.result?.url==="https://misslea-first-demo.misslea931.workers.dev/telegram",
      chat:chat.result?.type==="private"&&String(chat.result.id)===env.TELEGRAM_OWNER_ID,status:info.status??200,db:probe.db===true,rpc:probe.rpc===true,
      vault:probe.vault===true,decisionContract:probe.decisionContract===true,journalReady:probe.journalReady===true,
-     contextFidelity:probe.contextFidelity===true,
+     contextFidelity:probe.contextFidelity===true,identityOpening:probe.identityOpening===true,
+     localSubscriptionBinding:hasLocalSubscription(env),
      executionVersion:probe.executionVersion==="segments-v1"?"segments-v1":Number.isSafeInteger(probe.executionVersion)?probe.executionVersion:null});
  }
  return json({},404);

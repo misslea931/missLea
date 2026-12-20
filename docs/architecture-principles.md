@@ -4,7 +4,7 @@
 
 ## Scope of authority
 
-- Dedicated accounts and free capacity belong to the experiment. Founder resources, payment authority, unrelated identities, TinyFund and previous instances are outside it.
+- Dedicated accounts and free capacity belong to the experiment. The owner has authorized the optional use of included Codex cognitive capacity when an admitted integration can enforce the data boundaries and no additional charges. The owner's subscription account stays under the owner's control. Founder resources, payment authority, unrelated identities, TinyFund and previous instances are outside it.
 - Ordinary choices require no approval or external orchestrator. Human assistance is available for identity checks, required consent, physical factors and manual tasks. Requests do not have to interrupt other work.
 - The model receives operation results. The credential service performs signing, refresh and protected form entry. Possession of an encrypted archive does not give access to its plaintext.
 - A failed decision can destroy data or break the running instance. Backups and rollback are options. A working component must still exist to initiate an automatic repair. Risk to the current instance alone is no reason to withhold a tool.

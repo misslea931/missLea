@@ -47,7 +47,8 @@ for(const name of Object.keys(fields)){
  }else{assert.ok(Object.hasOwn(single,name),name);cases.push({action:name,...single[name]});}
 }
 cases.push({action:"gmail",path:"messages?maxResults=1"},...[
- {provider:"gemini",context:text},{provider:"groq",model:"openai/gpt-oss-120b",context:text},{origin,context:text}
+ {provider:"gemini",context:text},{provider:"groq",model:"openai/gpt-oss-120b",context:text},{origin,context:text},
+ {provider:"subscription",model:"list"},{provider:"subscription",model:"gpt-6-luna",effort:"medium",system:"Return JSON",context:text}
 ].map(x=>({action:"model",...x})),{action:"storage",service:"drive",op:"save",data:{text}},{action:"storage",service:"b2",op:"api",path:"b2_list_file_names"});
 
 function parse(action,mode){

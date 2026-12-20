@@ -39,7 +39,7 @@ const semantics={
  cloudflare:"Delegated account REST path.",
  ackuna:"Signup adapter start, verify, use.",
  api:"Requires origin OR profile OR handle; HTTPS, body/text/base64 alternatives. capture:{id,field:[keys]} or array stores credential; fields:{name:{handle,totp?}}; form:true. format status/text/base64/JSON; select path.",
- model:"provider cloudflare/gemini/groq OR profile/origin/handle; host admission applies."
+ model:"provider cloudflare/gemini/groq OR profile/origin/handle; host admission applies. Optional local subscription: model=list discovers currently available choices; model + effort + system + context requests a bounded JSON consultation if admitted. Consultations can be combined in your decisions."
 };
 
 export function toolSignature(tool){
