@@ -6,11 +6,12 @@ export const agentName="misslea-free-agent";
 export const digest=source=>createHash("sha256").update(source).digest("hex");
 const validId=id=>typeof id==="string"&&/^[0-9a-f]{64}$/.test(id);
 
-export async function writeAtomic(path,body){
+export async function writeAtomic(path,body,prepare){
  const next=path+"."+randomUUID()+".tmp";
  try{
    const file=await open(next,"wx",0o600);
    try{await file.writeFile(body);await file.sync();}finally{await file.close();}
+   await prepare?.(next);
    await rename(next,path);
  }
  finally{await unlink(next).catch(()=>{});}

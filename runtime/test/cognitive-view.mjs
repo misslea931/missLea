@@ -141,7 +141,7 @@ test("all current fields receive a chance before a frequent source spends budget
  assert.deepEqual(packet,projectCognitiveView(snapshot([...rows].reverse(),heads),{budget:1000}));
 });
 test("packing honors the exact caller-provided representation cost and omits the entire frame if necessary",()=>{
- const rows=[row("unicode","past/memo",'"слово"\\'.repeat(20)),row("clock","present/clock","100")];
+ const rows=[row("unicode","past/memo",'"\u0441\u043b\u043e\u0432\u043e"\\'.repeat(20)),row("clock","present/clock","100")];
  const s=snapshot(rows,{"past/memo":["unicode"],"present/clock":["clock"]});
  // A serialized JSON object embedded within the provider's JSON string.
  const measure=value=>Buffer.byteLength(JSON.stringify(JSON.stringify({cognitive:value})));

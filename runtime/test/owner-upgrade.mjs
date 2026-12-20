@@ -1,16 +1,18 @@
 import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
 import {createRequire} from "node:module";
+import {execFileSync} from "node:child_process";
 import {mkdtemp, mkdir, readFile, realpath, rm, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import test from "node:test";
 import {build} from "esbuild";
-import {installUpgrade, logicalDatabase, rollbackUpgrade, frozenSnapshot} from "../local-runtime/owner-upgrade.mjs";
+import {installUpgrade, logicalDatabase, rollbackUpgrade, frozenSnapshot, buildUpgradeRelease} from "../local-runtime/owner-upgrade.mjs";
 import {buildRelease, lockRuntime, startRuntime, validateAgent} from "../local-runtime/runner.mjs";
-import {digest, openRevisions} from "../local-runtime/revisions.mjs";
+import {digest, openRevisions, writeAtomic} from "../local-runtime/revisions.mjs";
 import {controlRequest, controlServer} from "../local-runtime/control.mjs";
+import {verifyPrivateAcl} from "../local-astra/profile.mjs";
 
 const initial="fixture agent base";
 const acquired="fixture agent revision";
@@ -56,7 +58,12 @@ async function prepare(t) {
 test("owner upgrade retains source history, exact authority and initial agent and state",async t=>{
   const {root,settings,read,options,originalIndex}=await prepare(t);
   const migration=await read("migration.json");
-  const installed=await installUpgrade(root,options);
+  const prepared=[];
+  const preparePin=async path=>{
+    assert.match(path,/host\.machine\.dpapi\.[a-f0-9-]+\.tmp$/);
+    prepared.push(JSON.parse(await readFile(path,"utf8")));
+  };
+  const installed=await installUpgrade(root,{...options,preparePin});
   assert.equal(installed.agent,digest(candidate));
   assert.equal(installed.previous,digest(acquired));
   assert.equal(installed.authorityId,authority);
@@ -69,12 +76,60 @@ test("owner upgrade retains source history, exact authority and initial agent an
   assert.equal(pointer.history.at(-1).id,digest(candidate));
   assert.deepEqual(JSON.parse(await read("host.machine.dpapi")),{...settings,hostSha256:digest(newHost),
     bindings:{...settings.bindings,DEMO_SOURCE_SHA:newSha}});
-  await rollbackUpgrade(root,id);
+  await rollbackUpgrade(root,id,preparePin);
   assert.equal(await read("release/host.mjs"),oldHost);
   assert.equal(await read("release/agent-revisions/revisions.json"),originalIndex);
   assert.deepEqual(JSON.parse(await read("host.machine.dpapi")),settings);
   assert.equal(await read("migration.json"),migration);
   assert.equal(await read("state/state.bin"),"persistent state");
+  assert.equal(prepared.length,3);
+  assert.deepEqual(prepared[0],settings);
+  assert.equal(prepared[1].bindings.DEMO_SOURCE_SHA,newSha);
+  assert.deepEqual(prepared[2],settings);
+});
+
+test("the owner utility builds the same release from different caller directories",async t=>{
+  const {root}=await prepare(t);
+  const original=process.cwd();
+  const expected=await buildUpgradeRelease();
+  try{
+    process.chdir(root);
+    const observed=await buildUpgradeRelease();
+    assert.equal(process.cwd(),root);
+    assert.equal(digest(observed.hostSource),digest(expected.hostSource));
+    assert.equal(digest(observed.initialAgent),digest(expected.initialAgent));
+  }finally{process.chdir(original);}
+});
+
+test("Windows atomic pin replacement verifies the machine-custody owner before rename",{skip:process.platform!=="win32"},async t=>{
+  const root=await realpath(await mkdtemp(join(tmpdir(),"misslea-pin-acl-")));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const script=String.raw`
+$ErrorActionPreference='Stop'
+$directory=$env:MISSLEA_TEST_PRIVATE_ROOT
+$user=[Security.Principal.WindowsIdentity]::GetCurrent().User
+$system=[Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+$acl=[Security.AccessControl.DirectorySecurity]::new()
+$acl.SetOwner($user)
+$acl.SetAccessRuleProtection($true,$false)
+foreach ($sid in @($user,$system)){
+ $rule=[Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow')
+ $acl.AddAccessRule($rule)
+}
+Set-Acl -LiteralPath $directory -AclObject $acl
+`;
+  execFileSync(join(process.env.SystemRoot,"System32","WindowsPowerShell","v1.0","powershell.exe"),
+    ["-NoProfile","-NonInteractive","-Command",script],
+    {env:{...process.env,PSModulePath:join(process.env.SystemRoot,"System32","WindowsPowerShell","v1.0","Modules"),
+      MISSLEA_TEST_PRIVATE_ROOT:root},windowsHide:true,stdio:"pipe"});
+  await verifyPrivateAcl(root,true);
+  const pin=join(root,"host.machine.dpapi");
+  const preparePin=path=>verifyPrivateAcl(path,false,true);
+  for(const synthetic of ["previous encrypted fixture","next encrypted fixture"]){
+    await writeAtomic(pin,synthetic,preparePin);
+    await verifyPrivateAcl(pin);
+    assert.equal(await readFile(pin,"utf8"),synthetic);
+  }
 });
 
 test("wrong installed revision and failed validation leave original release intact",async t=>{

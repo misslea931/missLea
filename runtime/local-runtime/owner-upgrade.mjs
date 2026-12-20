@@ -1,7 +1,7 @@
 import {createHash, randomUUID} from "node:crypto";
 import {mkdir, readFile, readdir, realpath} from "node:fs/promises";
 import {join, resolve} from "node:path";
-import {pathToFileURL} from "node:url";
+import {fileURLToPath,pathToFileURL} from "node:url";
 import {DatabaseSync} from "node:sqlite";
 import {buildRelease, lockRuntime, validateAgent, validateSettings} from "./runner.mjs";
 import {digest, openRevisions, writeAtomic} from "./revisions.mjs";
@@ -60,17 +60,18 @@ async function readRelease(root,crypt) {
   return {p,encrypted,host,initial,index,migration,settings,pointer,authority};
 }
 
-async function saveBackup(directory,old,manifest) {
+async function saveBackup(directory,old,manifest,preparePin) {
   await mkdir(resolve(directory,".."),{recursive:true});
   // An existing journal is never overwritten, including an incomplete one.
   await mkdir(directory);
   const files={"host.mjs":old.host,"host.machine.dpapi":old.encrypted,"revisions.json":old.index};
-  for (const [name,bytes] of Object.entries(files)) await writeAtomic(join(directory,name),bytes);
+  for (const [name,bytes] of Object.entries(files))
+    await writeAtomic(join(directory,name),bytes,name==="host.machine.dpapi"?preparePin:undefined);
   await writeAtomic(join(directory,"journal.json"),JSON.stringify({...manifest,
     checksums:Object.fromEntries(Object.entries(files).map(([name,bytes])=>[name,hash(bytes)]))}));
 }
 
-async function restoreFiles(root,directory,checkCurrent=true) {
+async function restoreFiles(root,directory,checkCurrent=true,preparePin) {
   const p=paths(root);
   const journal=JSON.parse(await readFile(join(directory,"journal.json"),"utf8"));
   const restored={};
@@ -90,7 +91,7 @@ async function restoreFiles(root,directory,checkCurrent=true) {
   }
   // The runtime lock excludes live readers until every release file is restored.
   await writeAtomic(p.host,restored["host.mjs"]);
-  await writeAtomic(p.encrypted,restored["host.machine.dpapi"]);
+  await writeAtomic(p.encrypted,restored["host.machine.dpapi"],preparePin);
   await writeAtomic(p.index,restored["revisions.json"]);
   return {restored:true,source:journal.oldSource,host:journal.oldHost,agent:journal.oldAgent};
 }
@@ -98,7 +99,7 @@ async function restoreFiles(root,directory,checkCurrent=true) {
 // The caller keeps all authoritative objects frozen until the restart and
 // logical readback checks finish. The offline operation never opens state/.
 export async function installUpgrade(root,{id,oldSource,oldAgent,newSource,hostSource,agentSource,
-  crypt=codec,validate=validateAgent}) {
+  crypt=codec,validate=validateAgent,preparePin}) {
   require(validSha(oldSource)&&validSha(newSource)&&validId(oldAgent),"upgrade_expected_release");
   const old=await readRelease(root,crypt);
   require(old.settings.bindings.DEMO_SOURCE_SHA===oldSource&&old.pointer.active===oldAgent,
@@ -115,14 +116,14 @@ export async function installUpgrade(root,{id,oldSource,oldAgent,newSource,hostS
   const directory=backupPath(root,id);
   await saveBackup(directory,old,{id,oldSource,newSource,oldAgent,newAgent,oldHost:old.settings.hostSha256,
     newHost,newCipher:hash(newEncrypted),migration:hash(old.migration),initial:hash(old.initial),authorityId:old.authority.authorityId,
-    generation:old.authority.generation});
+    generation:old.authority.generation},preparePin);
   let store;
   try {
     store=await openRevisions(old.p.revisions,old.initial.toString("utf8"));
     require(await store.publish(agentSource,validate)===newAgent,"upgrade_agent_readback");
     await store.close();store=undefined;
     await writeAtomic(old.p.host,hostSource);
-    await writeAtomic(old.p.encrypted,newEncrypted);
+    await writeAtomic(old.p.encrypted,newEncrypted,preparePin);
     const installed=await readRelease(root,crypt);
     require(JSON.stringify(installed.settings)===JSON.stringify(next)&&installed.pointer.active===newAgent&&
       installed.pointer.previous===(newAgent===oldAgent?old.pointer.previous:oldAgent)&&
@@ -133,13 +134,24 @@ export async function installUpgrade(root,{id,oldSource,oldAgent,newSource,hostS
       authorityId:old.authority.authorityId,generation:old.authority.generation,id};
   } catch(error) {
     await store?.close();
-    await restoreFiles(root,directory,false);
+    await restoreFiles(root,directory,false,preparePin);
     throw error;
   }
 }
 
-export async function rollbackUpgrade(root,id) {
-  return restoreFiles(root,backupPath(root,id));
+export async function rollbackUpgrade(root,id,preparePin) {
+  return restoreFiles(root,backupPath(root,id),true,preparePin);
+}
+
+// The standalone CLI can be invoked from any operator working directory.
+// esbuild writes relative source paths into its bundles, so anchor the build
+// at the tested application runtime rather than the caller's directory.
+export async function buildUpgradeRelease() {
+  const previous=process.cwd();
+  try {
+    process.chdir(fileURLToPath(new URL("../",import.meta.url)));
+    return await buildRelease();
+  } finally {process.chdir(previous);}
 }
 
 function typedJson(value) {
@@ -224,14 +236,21 @@ async function main() {
   }
   const unlock=await lockRuntime(root);
   try {
+    // Machine DPAPI ciphertext must be owned by the account or SYSTEM. The
+    // temporary file's ACL is verified before it replaces the previous pin.
+    const preparePin=path=>verifyPrivateAcl(path,false,true);
     if (command==="install") {
       const [id,oldSource,oldAgent,newSource]=args;
-      const {hostSource,initialAgent:agentSource}=await buildRelease();
-      const result=await installUpgrade(root,{id,oldSource,oldAgent,newSource,hostSource,agentSource});
+      const {hostSource,initialAgent:agentSource}=await buildUpgradeRelease();
+      const result=await installUpgrade(root,{id,oldSource,oldAgent,newSource,hostSource,agentSource,preparePin});
       await verifyPrivateAcl(paths(root).encrypted);
       return result;
     }
-    if (command==="rollback")return rollbackUpgrade(root,args[0]);
+    if (command==="rollback") {
+      const result=await rollbackUpgrade(root,args[0],preparePin);
+      await verifyPrivateAcl(paths(root).encrypted);
+      return result;
+    }
     throw Error("upgrade_command");
   } finally {await unlock();}
 }
