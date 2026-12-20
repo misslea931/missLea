@@ -1,0 +1,49 @@
+# Cognitive context
+
+The cognitive context combines the existing execution, dialogue and memory evidence with a bounded observation of the continuing instance. The opening identity instruction is `You are Miss Lea. Decisions about your goals and actions are yours.` The decision grammar permits an array of zero or more actions. A private working note remains optional and may be changed or cleared.
+
+## Sources and interpretation
+
+The ordinary context retains the active input, open work, prior decisions and execution receipts, dialogue with speaker attribution, selected Living Memory records and a working note when present. Source IDs, revisions and validity fields are preserved. Past dialogue, memory and outcomes can be inspected with their existing history, experience, memory and work interfaces. A reported belief, an action attempt, an uncertain result and a confirmed result have different evidential standing. A past goal record or working note does not by itself establish an active objective.
+
+At a decision boundary the Host supplies a local observation, subject to the live execution lease. The observation describes the following domains.
+
+| Domain | Source and contents |
+| --- | --- |
+| Self | Identity and logical instance, hosting placement, pinned source commit and attested loaded Host and Agent digests when the local runner supplies them |
+| Past | Latest completed wake from Host state and up to two independently timestamped earlier completed-wake receipts from the canonical wake log |
+| Present | Execution sequence and trigger, scheduling intervals, locally sampled memory and experience counts when available |
+| World | Installed local bindings, observation coverage and the last locally recorded mail watcher state when available |
+| Access | Configured free inference routes, applicable evidence restrictions, locally bound subscription component and current scope admission, local Agent version operations |
+
+The observation contains no arbitrary external document content, dialogue, credentials, owner identifiers or remote file list. Local binding presence and a prior successful mail check describe what was observed. Current remote availability requires a separate tool result. Memory and Experience counts describe the retained collections, including records absent from the current input. The public Life Observatory remains an aggregate publication with its own observation time and does not receive the new private context.
+
+## Representation and limits
+
+[`cognitive-view.mjs`](../runtime/src/cognitive-view.mjs) validates the scope, read revision, deletion and retention markers, lineage and authoritative head IDs before selecting records. A head witness for a current-only field is constructed from a fresh trusted Host reading. For the past wake field the current head comes from Host state, independently of the retained wake log. A missing required head invalidates the field and its dependent records. For any future persistent observation source the head witness must come from the authoritative current state and survive loss of older retained versions.
+
+The packet has a shared `columns` header and compact `records`. Each row includes a source ID, domain, key, value, source kind, effective time (`at`), time known to the system (`seen`), optional exclusive validity end (`until`), and status. Statuses distinguish current competent evidence, earlier versions, unresolved competing values, expired evidence, disputed historical versions and reports. The source kinds are assigned in the trusted Host projection. The model cannot change authority by writing a claim into a text field.
+
+The selector offers the newest version of each field before offering deeper versions. Competing records at the same effective time are packed atomically. A field whose current version cannot fit cannot contribute an older version or an isolated report. The packet reports omitted authorized records. A missing packet or partial view gives no negative knowledge about the world. The reader metadata identifies the requested provider and explicit model where specified.
+
+The existing context builder completes its protected selection first. The additional projection uses up to 3,900 bytes in the remaining normalized evidence and actual provider envelope, including serialized escaping and framing. When the complete observation fits after the existing selection, all original evidence is preserved. Under pressure the builder may reallocate space from the optional older dialogue and additional recollections after preserving the selected input, working note, dialogue anchors, first fitting recollection, current receipts and carried work. Their omitted counts and detail tools remain available. The observation may still be smaller or absent. Runtime Trace records coverage and the observation time/counts, with the established private trace controls for request bodies.
+
+The Host performs local reads with bounded waiting. Local D1 counts and mail watcher status are sampled only on owner-local placement. A failed or delayed sample is represented as unavailable. Automatic observation performs no external provider consultation, file listing, mail fetch or tool action. Personal operational metadata is attached only for an inference route admitted for personal evidence under the existing policy. A failed snapshot does not block ordinary decisions. The full evidence and route budget checks still apply at dispatch.
+
+## Tool interfaces
+
+* `observe()` retains the Life Observatory metrics, including its original `asOf`. An active lease can also return a separately timestamped `cognitiveView` from the local observation source.
+* `observe(fresh:true)` explicitly refreshes Observatory metrics. The local view is sampled again irrespective of the metrics cache. Mere timestamps and the passive view itself do not manufacture progress.
+* `inventory()` discovers registered adapters and opaque identifiers. The executor checks live access and service responses for actual requests.
+* `model(provider:subscription,model:list)` discovers the actual account-specific choices and admitted sources using the existing authorization path. The current context describes scope admission, which is independently checked at submission. The pinned public source catalog includes this document and the new implementation modules.
+* The default `worker` operations and `patch` refer to Miss Lea's own Agent. In owner-local placement, the selected and loaded revisions can differ until a safe activation boundary. The installed Host digest and active Agent digest are separate facts.
+
+These are capabilities Miss Lea may use. A passive snapshot creates neither a work item nor an obligation to explore, monitor, report, improve or schedule a continuation.
+
+## Verification
+
+The existing runtime suite tests actual decision formats, tool dispatch, SQLite execution and memory persistence, provider restrictions, migration and restart behavior. New context regressions cover scope and lineage, missing and revoked heads, temporal ordering, byte ceilings, atomic conflicts, original evidence equivalence, a new observation after a decision and the fresh observation tool path. Separate synthetic source tests verify the Host field contract. None of the automated local tests requires access to the live owner's records or paid inference.
+
+The December 20 Cognitive Context Research measured source coverage independently from model reading, compared packing strategies and tested unassigned 48-hour decision trajectories. Its version-depth rule and compact format informed this implementation. The supported operational sources are intentionally limited to the currently available trusted local data. A general cross-store version ledger, externally observed world state and sustained personal interests need their own evidence before they can be represented as facts.
+
+A separate integration measurement used the actual Context Builder and the production projection with six basic and four transfer worlds, each read by Codex Astra 6.3 and Sol 6.2 at medium effort. The 20 vectors contained 272 checks. All 226 known-answer sources were present, all 46 genuinely unknown items were answered with an unknown, and 271 answers were exact. One Sol answer copied a value incorrectly despite citing the correct visible source. The escaped supplemental provider cost ranged from 2,641 to 3,899 bytes. Every request retained the existing mandatory body and respected both ceilings. The final implementation reproduced all saved requests and scores without inference. An additional 448 mechanical projections over the two related generators preserved all 754 required sources at 3,900 raw projection bytes, with no excluded source leakage or incomplete current conflict in the fixtures. The model measurement used explicit questions only in separate synthetic sessions. It establishes reading under the measurement instruction and does not establish a change in freely chosen behavior.

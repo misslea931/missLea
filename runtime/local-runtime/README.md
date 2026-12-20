@@ -49,4 +49,22 @@ The `restore-release <instance> --machine` command accepts a decrypted checkpoin
 
 Miss Lea's own `worker source`, `active`, `versions`, `compatible`, `deploy`, and `restore` operations apply to the continuing local Agent. `patch` uses this same source and version path. The Agent can publish a replacement ES module with the existing isolated bindings. A candidate is validated in a separate Workerd process with network access disabled; its digest and previous version are retained. The next safe idle boundary loads the committed version. A failed runtime launch restores a prior usable version. The owner can also select the preceding revision using `rollback-agent <instance>`. Named remote Worker resources remain under their existing broker grants. The retired Cloudflare Host cannot be restored by a local agent tool that would create a second active instance.
 
+## Owner upgrade of the local Host and Agent
+
+The owner may upgrade both bundles in the same authoritative local installation. The existing state directory, initial Agent bundle, protected bindings, authority generation and complete Agent revision history remain part of that installation. The active Agent revision must be inspected before preparing a candidate. Incorporate any intervening autonomous revision and validate the resulting candidate. The published source commit must also be available for the existing verified public-source subscription references.
+
+The Windows machine-custody upgrade utility uses the existing protected Host credentials and authenticated migration endpoints. It never outputs credentials, retained text or database row values. The operator runs the candidate's tests, prepares the new pinned application and its lockfile dependencies, and verifies an encrypted independent recovery checkpoint of the current installation before the upgrade.
+
+1. Run `node local-runtime/owner-upgrade.mjs freeze <instance>` from the tested candidate checkout while the old runtime is running. Save its returned identifier and readback summary. The operation freezes all four authoritative objects when idle and records their original alarms. The summary includes logical digests of the objects and D1 tables.
+2. Stop the runtime's supervised process and confirm the process and its Workerd child have exited. Temporarily prevent the previous scheduled task action from restarting the old process while the code changes. Run the following command using the exact expected installed source and active Agent digests. The candidate must be from the new source commit.
+
+   ```powershell
+   node local-runtime/owner-upgrade.mjs install <instance> <freeze-id> <old-source-sha> <old-active-agent-digest> <new-source-sha>
+   ```
+
+3. Keep the same instance root and launch the new application with its updated code and unchanged authoritative state. The old migration freeze is still in effect. Run `node local-runtime/owner-upgrade.mjs snapshot <instance> <freeze-id>`. Compare the previous and current authority ID, generation, per-object digest, alarm, table counts and D1 digest. Confirm the new loaded and selected Agent digest through `status`.
+4. On matching results, run `node local-runtime/owner-upgrade.mjs thaw <instance> <freeze-id>`. Observe the restored schedule and subsequent natural decisions. Retain the old application, update the independent backup task to the new pinned CLI, and authenticate a new independent checkpoint of the upgraded installation.
+
+The offline install is protected by the same runtime lock as startup. It records an exclusive private rollback journal in `release/owner-upgrades/<freeze-id>` and keeps the original initial Agent bundle and earlier Agent revisions. If the readback or startup fails while the runtime is still frozen, stop the new application and run `node local-runtime/owner-upgrade.mjs rollback <instance> <freeze-id>`. Restart the preceding application, compare frozen state again and thaw the same marker. Rollback restores the previous Host, encrypted settings and Agent revision pointer. It should be performed before thaw, while the verified state and authority are still unchanged.
+
 Run `node --test test/local-runtime.mjs` for offline regression checks including persistence, D1 transfer, generation rotation, previous-source fencing, free provider RPC and code restoration.

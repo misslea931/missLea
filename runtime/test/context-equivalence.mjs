@@ -3,6 +3,7 @@ import test from "node:test";
 import {buildContext,contextCoverage,currentEvents,decisionReferences,receiptReference} from "../src/context-builder.mjs";
 import {decisionProfile,decisionRequest,readDecision,wireInstruction} from "../src/decision-protocol.mjs";
 import {toolContractInstruction} from "../src/tool-contract.mjs";
+import {currentCognitiveSnapshot} from "../src/cognitive-view.mjs";
 
 const systemPrefix="Current work and remembered context. Keep all tool references explicit.\n"+toolContractInstruction();
 const evidenceSystem=systemPrefix+wireInstruction("json");
@@ -62,6 +63,54 @@ test("an explicit measured request cap remains authoritative and reports capacit
  const json=build("groq","json",{contextBytes:18000});
  assert.ok(json.evidenceCeiling>capped.evidenceCeiling);
  assert.ok(json.inputBytes<=json.maxRequestBytes);
+});
+
+test("the cognitive view uses residual capacity and shares the optional tail without replacing protected evidence",()=>{
+ const asOf=100000;
+ const rows=[
+   {id:"build",facet:"self",key:"build",value:"revision-21",source:"host"},
+   {id:"receipt",facet:"past",key:"last-result",value:"confirmed",source:"receipt"},
+   {id:"pending",facet:"present",key:"open",value:"0",source:"host"},
+   {id:"world",facet:"world",key:"coverage",value:"remote state not read",source:"sensor"},
+   {id:"grant",facet:"access",key:"consultation",value:"scope not admitted",source:"grant"}
+ ].map(row=>({...row,at:asOf,seen:asOf,scope:"runtime"}));
+ const cognitiveSnapshot=currentCognitiveSnapshot(rows,{asOf,scope:"runtime",revision:1});
+ assert.ok(cognitiveSnapshot);
+ const fixture={...sharedInput,history:sharedInput.history.slice(0,2),memories:sharedInput.memories.slice(0,1)};
+ for(const route of ["cloudflare","groq","gemini"])for(const mode of ["json","structured","native"]){
+   const base=build(route,mode,{fixture});
+   const integrated=build(route,mode,{fixture:{...fixture,cognitiveSnapshot,cognitiveExpected:true}});
+   const context=JSON.parse(integrated.encoded);
+   assert.equal(context.observations.asOf,asOf);
+   assert.equal(context.observations.records.length,5);
+   assert.equal(context.observations.omitted,0);
+   assert.equal(contextCoverage(integrated.encoded).observations.records,5);
+   delete context.observations;
+   assert.deepEqual(context,JSON.parse(base.encoded));
+   assert.ok(integrated.inputBytes<=integrated.maxRequestBytes);
+ }
+ let reserved=false;
+ for(const cap of [8000,10000,15000,18000,24000]){
+   const base=build("groq","json",{contextBytes:cap,fixture:sharedInput});
+   const integrated=build("groq","json",{contextBytes:cap,
+     fixture:{...sharedInput,cognitiveSnapshot,cognitiveExpected:true}});
+   const context=JSON.parse(integrated.encoded);
+   const original=JSON.parse(base.encoded);
+   assert.deepEqual(context.situation,original.situation);
+   assert.deepEqual(context.work,original.work);
+   for(const anchor of original.history.pastDialogue.filter(x=>[1,23,24].includes(x.dialogSeq)))
+     assert.deepEqual(context.history.pastDialogue.find(x=>x.dialogSeq===anchor.dialogSeq),anchor);
+   if(original.memory.recollections[0]&&!original.memory.recollections[0].detailsOmitted)
+     assert.deepEqual(context.memory.recollections[0],original.memory.recollections[0]);
+   if(context.observations?.records.length&&context.history.omitted>original.history.omitted)reserved=true;
+   // A cap below the baseline framing is already rejected by Agent Core.
+   // The supplemental view cannot worsen or conceal that rejection.
+   if(base.inputBytes>base.maxRequestBytes)assert.equal(integrated.inputBytes,base.inputBytes);
+   else assert.ok(integrated.inputBytes<=integrated.maxRequestBytes);
+ }
+ assert.equal(reserved,true);
+ const missing=build("cloudflare","json",{fixture:{...fixture,cognitiveExpected:true}});
+ assert.deepEqual(JSON.parse(missing.encoded).observations,{unavailable:true});
 });
 
 test("open related work keeps all fitting IDs before selecting preview text",()=>{

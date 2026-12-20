@@ -6,6 +6,8 @@ import {archive,traceName,setupArchive,purge,append,readArchive,reader,recorder,
 import {enqueue,publish} from "./publish.mjs";
 import {snapshot,setup,metrics,memory,reading} from "./observatory.mjs";
 import {requestBody} from "./context-builder.mjs";
+import {projectCognitiveView} from "./cognitive-view.mjs";
+import {runtimeCognitiveSnapshot} from "./cognitive-sources.mjs";
 import {inferenceScopes,inferenceSecrets,protectInference,workspaceEvent} from "./inference-policy.mjs";
 import {decisionProbe} from "./decision-protocol.mjs";
 import {setupExperience,experienceEvent,flushExperience,readExperience,maintainExperience,initialRetention} from "./experience.mjs";
@@ -41,6 +43,17 @@ const dayMs=86400000;
 const gemmaModel="@cf/google/gemma-4-26b-a4b-it";
 const segmentTimedOut=Symbol("segment_watchdog");
 const bytes=new TextEncoder();
+// Optional owner-local readings must not delay the foreground decision when
+// a database or auxiliary runtime object is unavailable. No provider request
+// or external observation is made by these sampling functions.
+async function localReading(read){
+ let timer;
+ try{return await Promise.race([
+   Promise.resolve().then(read).catch(()=>null),
+   new Promise(resolve=>{timer=setTimeout(()=>resolve(null),250);})
+ ]);}
+ finally{clearTimeout(timer);}
+}
 function estimateGemma(input){
  const requested=input?.max_completion_tokens??input?.max_tokens;
  const cap=Number.isSafeInteger(requested)&&requested>0?Math.min(requested,32768):4096;
@@ -229,7 +242,21 @@ class Channel extends RpcTarget{
    return archive(this.#host.env).traceRead(wake);
  }
  stats={calls:{gemma:0,gemini:0,otherCF:0,otherGoogle:0,groq:0},tokens:0,reported:0,sent:0};
- observe(){return this.#host.observe();}
+ cognitiveSnapshot(restrictedContext=false){
+   return this.#host.cognitiveSnapshot(this.#sequence,this.#token,this.#subscriptionMode,this.#workspace,
+     this.#privatePlan===true||restrictedContext===true);
+ }
+ async observe(fresh=false,restrictedContext=false){
+   const metrics=await this.#host.observe(fresh===true);
+   // The existing Observatory keeps its original timestamp and API. The
+   // cognitive view has its own current observation time and live lease.
+   try{
+     const current=await this.cognitiveSnapshot(restrictedContext===true);
+     const cognitiveView=current&&projectCognitiveView(current,{budget:3900});
+     if(cognitiveView)return {...metrics,cognitiveView};
+   }catch{}
+   return metrics;
+ }
  async help(d){
    if(!await this.#host.reserve(this.#sequence,"help",this.#token))return {error:"expired"};
    return this.#host.help(d);
@@ -942,9 +969,45 @@ export class FirstDemo extends DurableObject {
      return result;
    });
  }
- async observe(){
-   if(this.cached?.asOf>Date.now()-240000)return this.cached;
+ async observe(fresh=false){
+   if(fresh!==true&&this.cached?.asOf>Date.now()-240000)return this.cached;
    return this.cached=await snapshot(this,await this.ctx.storage.get(key));
+ }
+ async cognitiveSnapshot(sequence,token,mode,workspace,restrictedContext){
+   if(!Number.isSafeInteger(sequence)||typeof token!=="string"||!token)return undefined;
+   let state=await this.ctx.storage.get(key);
+   if(!liveSegment(state,sequence,token))return undefined;
+   let retained=null,mail=null;
+   if(this.env.MIGRATION_LOCAL_IMPORT==="yes"){
+     [retained,mail]=await Promise.all([
+       localReading(async()=>{
+         const db=this.env.MEMORY_DB;
+         const [memory,experience]=await db.batch([
+           db.prepare("SELECT count(*) n FROM living_memory"),
+           db.prepare("SELECT count(*) n FROM experience_stream")
+         ]);
+         return {memories:memory.results[0]?.n,experience:experience.results[0]?.n,at:Date.now()};
+       }),
+       localReading(async()=>{
+         const status=await this.env.FirstDemo.getByName("gmail-watch-v1").watchStatus();
+         return {enabled:status.enabled,ok:status.ok,checked:status.checked,at:Date.now()};
+       })
+     ]);
+     state=await this.ctx.storage.get(key);
+     if(!liveSegment(state,sequence,token))return undefined;
+   }
+   const earlierWakes=[];
+   if(Number.isSafeInteger(state.lastExecution?.wake)){
+     try{
+       for(const entry of this.sql.exec("SELECT sequence,receipt FROM wake_log WHERE sequence<? ORDER BY sequence DESC LIMIT 2",state.lastExecution.wake)){
+         const {code,route,at,wallMs}=JSON.parse(entry.receipt);
+         earlierWakes.push({sequence:entry.sequence,outcome:code,route,at,wallMs});
+       }
+     }catch{}
+   }
+   const asOf=Date.now();
+   return runtimeCognitiveSnapshot(this.env,state,{asOf,instance,workspace:workspace===true,restrictedContext:restrictedContext===true,retained,mail,earlierWakes,
+     subscriptionMode:!workspace&&this.#subscriptionAdmitted(state,sequence,token,mode)?mode:null});
  }
  async subscriptionAdmission(sequence,token,mode,raw=false){
    const state=await this.ctx.storage.get(key);

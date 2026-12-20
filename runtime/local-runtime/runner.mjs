@@ -148,7 +148,8 @@ export async function startRuntime({root,settings,hostSource,initialAgent,call=r
    const optionsFor=async id=>{
      const options={host:"127.0.0.1",port,resourcePersistencePath:join(root,"state"),workers:[
        {...common,name:workerNames.host,script:hostSource,outboundService:outbound,
-         bindings:{...settings.bindings,LOCAL_RUNTIME_BRIDGE_TOKEN:settings.bridgeToken,MIGRATION_LOCAL_IMPORT:"yes"},
+         bindings:{...settings.bindings,LOCAL_RUNTIME_BRIDGE_TOKEN:settings.bridgeToken,MIGRATION_LOCAL_IMPORT:"yes",
+           LOCAL_HOST_REVISION:settings.hostSha256,LOCAL_AGENT_REVISION:id,LOCAL_RUNTIME_PLATFORM:process.platform},
          d1Databases:{MEMORY_DB:{id:settings.memoryId}},
          durableObjects:{FirstDemo:{className:"FirstDemo",useSQLite:true},DREAMING:{className:"Dreaming",useSQLite:true}},
          serviceBindings:{AGENT:workerNames.agent,BROKER:broker("broker"),TOOLS:broker("tools"),
@@ -280,7 +281,7 @@ export async function startRuntime({root,settings,hostSource,initialAgent,call=r
        else maintenancePaused=false;
      }
    }
-   return {get runtime(){return runtime;},get loadedRevision(){return loaded;},get authority(){return imported?{id:imported.authorityId,generation:imported.generation,handedOff:!!imported.handedOff}:null;},authorityLost,revisions:revisionStore,manage,tick,importState,activate,checkpoint,
+   return {get runtime(){return runtime;},get loadedRevision(){return loaded;},get subscriptionBound(){return !!component;},get authority(){return imported?{id:imported.authorityId,generation:imported.generation,handedOff:!!imported.handedOff}:null;},authorityLost,revisions:revisionStore,manage,tick,importState,activate,checkpoint,
      importMemory:async sql=>importD1(await database(),sql),exportMemory:async()=>exportD1(await database()),
      async close(){clearInterval(timer);await maintenanceWork;await runtime.dispose();await publicOutbound?.close();await revisionStore.close();await component?.close();await unlock();}};
  }catch(error){clearInterval(timer);await runtime?.dispose();await publicOutbound?.close();await revisionStore?.close();await component?.close();await unlock();throw error;}

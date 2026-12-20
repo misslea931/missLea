@@ -58,6 +58,19 @@ test("scope, method, result size and confirmation gate read reuse",async()=>{
  assert.equal(progress.view().unavailableReads,1);
 });
 
+test("observation clocks and passive views do not manufacture progress or a reusable grant",async()=>{
+ const progress=createProgress();
+ const observe={action:"observe"};
+ assert.equal(isContinuityRead({...observe,fresh:true}),true);
+ assert.equal(readKey(observe),null);
+ const first={asOf:100,total:7,cognitiveView:{asOf:101,records:[]}};
+ assert.equal((await progress.record(observe,first,{ok:true})).kind,"changed");
+ assert.equal(progress.lookup(observe),null);
+ const next={asOf:200,total:7,cognitiveView:{asOf:201,records:[["a","self","build","new"]]}};
+ assert.equal((await progress.record({...observe,fresh:true},next,{ok:true})).kind,"unchanged");
+ assert.equal((await progress.record(observe,{...next,total:8},{ok:true})).kind,"changed");
+});
+
 test("new execution segments preserve progress fingerprints while refreshing result data",async()=>{
  const first=createProgress();
  const result={matches:[{id:"private",revision:2,text:"sensitive content",strength:0.6}]};

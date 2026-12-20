@@ -9,8 +9,8 @@ const semantics={
  listen:"Wait for eligible events.",
  sleep:"Schedule after minutes.",
  history:"Dialogue, before=sequence cursor.",
- observe:"Own Life Observatory.",
- inventory:"Discover available adapters, config IDs, opaque handles.",
+ observe:"Life Observatory metrics with their observation time; fresh:true refreshes metrics. The separate current cognitiveView, when available, contains local scoped observations. Remote service data requires its own tool read.",
+ inventory:"Discover registered adapters, config IDs and opaque handles. A registered adapter does not establish a current grant or service health.",
  event:"list(beforeOrdinal?,limit<=16?) open work with previews; use full inputId (telegram:123 or external:mail:abc). resolve/cancel close explicitly; cancel relatedIds (<=15 other explicitly chosen inputs) atomically; resume schedules held work; defer(afterMs?); read(offset?) can inspect related past Telegram inputs.",
  work:"list(before?); read/close(id=actionId, read offset?). nextOffset pages details.",
  journal:"list(beforeSlug?), read(id), create(id,title,text), edit(id,revision,title/text), delete(id,revision). Public lower-case slug writing.",
@@ -23,11 +23,11 @@ const semantics={
  experience:"Recent structured experience; filter by id/wake/kind or material:true for recorded material events; before cursor. Unfiltered reads include execution telemetry.",
  telegram:"Bot API; files:[{field,type,name,base64}], download body.file_path.",
  fetch:"HTTPS; no credentials.",
- patch:"Replace unique source match and deploy.",
+ patch:"Replace a unique match in own Agent source and publish. In owner-local placement activation occurs at a safe idle boundary.",
  runtime:"set provided ms or null defaults; mailMs=null disables polling.",
  help:"request(text,url?,session?); status/cancel(id). Async human help.",
  github:"REST relative /path or api:true full path, own repo by default; asUser/renew for user grant.",
- worker:"Own Worker. deploy(source), compatible/restore(version), visibility(public), api/account(path). Protected bindings checked.",
+ worker:"Own Agent by default. deploy(source), compatible/restore(version), visibility(public), api/account(path). Owner-local Agent deploy accepts a bundled module and activates at safe idle; active distinguishes selected and loaded revisions. Named remote resources use their own grants. Host changes use owner recovery.",
  config:"list; get/delete(id); set(id,value). Non-secret models route order and wake rules.",
  session:"GitHub session.",
  backup:"Except list requires id; import(archive,fileId?). keys limit restore, encrypted B2 archives.",
@@ -39,7 +39,7 @@ const semantics={
  cloudflare:"Delegated account REST path.",
  ackuna:"Signup adapter start, verify, use.",
  api:"Requires origin OR profile OR handle; HTTPS, body/text/base64 alternatives. capture:{id,field:[keys]} or array stores credential; fields:{name:{handle,totp?}}; form:true. format status/text/base64/JSON; select path.",
- model:"provider cloudflare/gemini/groq OR profile/origin/handle; host admission applies. Optional local subscription: model=list discovers model/effort choices and admitted sources. model + effort + sourceIds (verified direct owner Telegram IDs from the catalog or retained history) and/or path (pinned public architecture source, offset for pages) requests analysis of exact eligible material. system + context is accepted only with verified clean context. Consultations can be combined in your decisions."
+ model:"provider cloudflare/gemini/groq OR profile/origin/handle; host admission applies. Optional local provider=subscription: model=list discovers model/effort choices and admitted sources. model + effort + sourceIds (verified direct owner Telegram IDs from the catalog or retained history) and/or path (pinned public architecture source, offset for pages) requests analysis of exact eligible material. system + context is accepted only with verified clean context. Consultations can be combined in your decisions."
 };
 
 export function toolSignature(tool){

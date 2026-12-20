@@ -34,6 +34,8 @@ An external event exposes its canonical `inputId` for lifecycle operations. Gmai
 
 ## Context and progress
 
+The [cognitive context](cognitive-context.md) adds a bounded, lease-scoped observation packet at each ordinary decision. It preserves current and historical source distinctions, represents gaps, and shares the residual serialized evidence capacity with optional older dialogue and extra recollections. The decision envelope admits zero or more actions. A pending execution segment alone establishes neither an assignment nor an intention.
+
 The context builder selects original content or an explicit reference. It reserves space for the active input, an explicit working note, substantive results, the recent exchange and an open turn. It prioritizes a fitting full Living Memory record ahead of optional older history. Recall can use recent owner dialogue alongside the current message, so a short follow-up can retrieve records relevant to the conversation. Oversized records and results remain addressable through the existing paged tools. Equivalent observations can refer to an identical result already present in the request.
 
 Identical text in a selected dialogue turn, input, action or receipt can share one original string. `textRef`, `titleRef` and `captionRef` identify that string in the context content tables. `argumentsFrom` identifies exact arguments on the matching action ID. Action IDs, receipt states, dialogue order and delivery provenance remain independent even when values are equal. Protected tool text stays in a separate table masked by Runtime Trace. The builder measures the byte savings on the serialized provider body and can allocate them to further original context within the same ceiling.

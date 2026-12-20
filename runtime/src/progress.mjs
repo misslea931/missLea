@@ -18,6 +18,7 @@ const githubGet=action=>methodOf(action)==="GET"&&!action.renew&&!action.upload&
 
 export function isContinuityRead(action){
  if(!action||typeof action!=="object")return false;
+ if(action.action==="observe")return true;
  if(action.action==="memory")return action.op==="search";
  if(action.action==="journal")return action.op==="list";
  if(action.action!=="github"||!githubGet(action)||typeof action.path!=="string")return false;
@@ -65,9 +66,17 @@ function observationKey(action){
  return canonical(command);
 }
 
-export const readKey=action=>isContinuityRead(action)?observationKey(action):null;
+// Observe has its own Host cache for Observatory metrics. The local view
+// must be regenerated under the current lease even on a repeated read.
+export const readKey=action=>action?.action!=="observe"&&isContinuityRead(action)?observationKey(action):null;
 
 function observationValue(action,result){
+ if(action.action==="observe"&&result&&typeof result==="object"){
+   // The local view is supplied automatically at the next decision boundary.
+   // Acquiring a different asOf by itself is not evidence of advancing work.
+   const {asOf,cognitiveView,...metrics}=result;
+   return metrics;
+ }
  if(action.action==="github")return {status:responseStatus(result),data:result?.value?.data};
  if(action.action==="memory"&&Array.isArray(result?.matches)){
    // Decay and ranking can move between equivalent reads. Revisions and content

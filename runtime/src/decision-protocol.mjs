@@ -4,7 +4,7 @@ import {requestBody} from "./context-builder.mjs";
 import {toolContractLine} from "./tool-contract.mjs";
 
 const submit="submit_decision";
-const description="Submit one decision containing ordered tools. Use an empty actions array for a quiet decision.";
+ const description="Submit one decision with an ordered array of zero or more tools.";
 const known={cloudflare:"@cf/google/gemma-4-26b-a4b-it",gemini:"gemini-3.5-flash-lite"};
 const controls={
  again:z.optional(z.boolean()),
@@ -98,7 +98,7 @@ export function wireInstruction(mode,failure){
  const detail=issue?" "+issue.path+" ("+issue.code+"). "+(guidance[issue.code]??"Check the declared type and operation."):"";
  const contract=tool&&Object.hasOwn(fields,tool)?"\nTool contract to use for correction: "+toolContractLine(tool):"";
  const repair=reason?" The preceding decision attempt was rejected before execution ("+reason+")."+detail+contract+" Submit a complete replacement decision.":"";
- return "\n"+output+' Use {"actions":[{"tool":"history","arguments":{"limit":5}}],"again":true} for an ordered decision. For silence submit {"actions":[]}. Optional workingNote records your current intent or progress. Use "" to clear it. Keys under arguments are the named tool arguments. A work actionId locates an execution receipt (work read), while memory read uses the stored record id, including those in memoryMatches.'+repair;
+ return "\n"+output+' The actions array may contain zero or more objects with tool and arguments fields. Optional workingNote records your current intent or progress. Use "" to clear it. Keys under arguments are the named tool arguments. A work actionId locates an execution receipt (work read), while memory read uses the stored record id, including those in memoryMatches.'+repair;
 }
 
 export function decisionProfile(route,mode,verified){

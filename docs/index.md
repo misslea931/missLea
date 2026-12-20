@@ -7,6 +7,7 @@
 | Experiment | [Principles](architecture-principles.md) and [launch intent](first-demo-launch.md) |
 | Agent and scheduling | [Agent Core](agent-core.md), [runtime](free-runtime.md), [host](../runtime/src/free_host.mjs), [agent seed](../runtime/src/agent.mjs) |
 | Cognitive resources | [Optional subscription cognition](subscription-cognition.md) |
+| Cognitive context | [Current and historical observations](cognitive-context.md) |
 | Access | [Digital Independence III](digital-independence.md), [interface and exceptions](delegated-access.md), [grant audit](grant-audit.md) |
 | Diagnostics | [Private runtime trace](runtime-trace.md), [decision execution](decision-integrity.md) |
 | Recovery | [Runbook](first-demo-runbook.md), [private deployment](https://github.com/misslea931/misslea-operator) |

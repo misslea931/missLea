@@ -47,6 +47,7 @@ export async function controlServer(root,token,runner){
          runner.manage("/memory-status").catch(()=>null)]);
        const actor=core?.actor;
        return {migration,authority:runner.authority,loadedRevision:runner.loadedRevision,selectedRevision:runner.revisions.active,
+         subscriptionBound:runner.subscriptionBound===true,
          ...(actor?{core:Object.fromEntries(["sourceSha","status","mode","nextAt","physicalAlarm","expectedPhysicalAlarm","wakes",
            "replies","memoryWrites","sequence","lastOutcome","lifecycle","queuedEvents","hasInFlight","execution","privateInferenceRoutes"].map(key=>[key,actor[key]]))}:{}),
          memory:memory?.memory??null,dream:memory?.dream?{next:memory.dream.next,checkpoint:memory.dream.checkpoint}:null};

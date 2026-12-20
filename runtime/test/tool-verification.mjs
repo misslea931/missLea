@@ -147,3 +147,31 @@ test("Agent dispatch preserves ordinary mixed context and sends only a source re
  assert.deepEqual(calls.map(([chosen])=>chosen),[model,"list"]);
  assert.deepEqual(calls[0].slice(2),["","",{sourceIds:["telegram:123"],path:undefined,offset:undefined}]);
 });
+
+test("the decision context refreshes only on a new iteration, and observe honors an explicit refresh",async()=>{
+ const seen=[],reads=[];
+ let snapshots=0;
+ const io={
+   history:async()=>[],
+   cognitiveSnapshot:async()=>{
+     const asOf=100+snapshots++;
+     const id="runtime:"+asOf;
+     return {asOf,scope:"runtime",revision:1,readRevision:1,heads:{"present/sample":[id]},
+       rows:[{id,facet:"present",key:"sample",value:String(asOf),source:"host",at:asOf,seen:asOf,scope:"runtime"}]};
+   },
+   observe:async fresh=>{reads.push(fresh);return {asOf:100,total:1};},
+   model:async(_provider,system,encoded)=>{
+     seen.push({system,context:JSON.parse(encoded)});
+     return {raw:JSON.stringify(seen.length===1?{actions:[{tool:"observe",arguments:{fresh:true}}],again:true}:{actions:[]})};
+   }
+ };
+ const env={BROKER:{fetch:async()=>Response.json({value:[{provider:"cloudflare",decisionMode:"json"}]})}};
+ const result=await think(env,io,{sequence:1,now:100,messages:[],wake:"scheduled",privateInferenceRoutes:["cloudflare"]});
+ assert.equal(result.code,"acted");
+ assert.deepEqual(reads,[true]);
+ assert.deepEqual(seen.map(x=>x.context.observations.asOf),[100,101]);
+ assert.ok(seen.every(x=>x.system.startsWith("You are Miss Lea. Decisions about your goals and actions are yours.")));
+ assert.ok(seen.every(x=>!x.system.includes("The situation contains active work.")));
+ assert.ok(seen.every(x=>x.context.situation.newEvents.length===0&&x.context.situation.pendingEvents.length===0));
+ assert.equal(seen[1].context.work.receipts[0].state,"confirmed");
+});

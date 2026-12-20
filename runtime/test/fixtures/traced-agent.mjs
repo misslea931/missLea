@@ -4,6 +4,15 @@ const pendingPatch={action:"patch",find:"original fixture marker",replacement:"r
 export default class FixtureAgent extends MissLea {
  async wake(job,io){
    if(job.sequence===1){
+     const snapshot=await io.cognitiveSnapshot();
+     if(snapshot?.rows?.find(row=>row.key==="identity")?.value!=="Miss Lea"||
+        snapshot.rows.some(row=>row.key==="lastCompletedWake")||snapshot.revision!==snapshot.readRevision)
+       throw Error("cognitive_snapshot");
+     const observation=await io.observe();
+     const fresh=await io.observe(true);
+     if(!observation?.cognitiveView||fresh?.cognitiveView?.asOf<observation.cognitiveView.asOf||
+        fresh.asOf<observation.asOf||fresh.cognitiveView?.asOf<fresh.asOf)
+       throw Error("cognitive_observe");
      const owner=job.messages.find(message=>message.role==="owner");
      const result=await io.experience({id:owner.experienceId});
      if(this.env.MEMORY_DB||result.items?.length!==1||result.items[0].source?.text!=="Hello")throw Error("experience_scope");
@@ -15,6 +24,10 @@ export default class FixtureAgent extends MissLea {
      if(current.eventExact?.text!=="Hello")throw Error("input_scope");
    }
    if(job.sequence===2){
+     const snapshot=await io.cognitiveSnapshot();
+     const priorWake=snapshot?.rows?.find(row=>row.key==="lastCompletedWake");
+     if(!priorWake||JSON.parse(priorWake.value).sequence!==1||priorWake.source!=="receipt")
+       throw Error("cognitive_continuity");
      const answered=job.messages.find(message=>message.role==="owner");
      if(answered?.text!=="Hello"||answered.replyStatus!=="confirmed")throw Error("answered_input_carry");
      let resultOffset=0,exact="";

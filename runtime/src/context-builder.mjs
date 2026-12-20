@@ -1,5 +1,6 @@
 import {isProtectedTraceTool} from "./trace.mjs";
 import {protectInference} from "./inference-policy.mjs";
+import {projectCognitiveView} from "./cognitive-view.mjs";
 
 const encoder=new TextEncoder();
 const bytes=value=>encoder.encode(value).byteLength;
@@ -309,7 +310,7 @@ export function shareContent(selection){
 }
 
 function selectContext({job,iteration,events,decisions,receipts,history,memories,system,candidate,serializeRequest,
- evidenceSystem,restrictedContext,reduction=1,progress},extra=0){
+ evidenceSystem,restrictedContext,reduction=1,progress,cognitiveSnapshot,cognitiveReader},extra=0,includeObservations=false){
  const route=candidate.profile||candidate.origin||candidate.handle?"custom":candidate.provider;
  const configured=candidate.contextBytes;
  const serialize=serializeRequest??(encoded=>requestBody(route,system,encoded,candidate.model));
@@ -418,6 +419,20 @@ function selectContext({job,iteration,events,decisions,receipts,history,memories
  context.work.previous.decisions.reverse();
  context.work.previous.more||=previous.receipts.length>context.work.previous.actions.length;
  room=Math.floor(room*reduction);
+ // Under pressure give the local observation a share of the remaining space
+ // before the optional older dialogue and additional recollections. The input,
+ // note, anchors, current receipts and carried work have already been selected.
+ if(includeObservations&&cognitiveSnapshot&&room>0){
+   try{
+     const describe=view=>cognitiveReader?{...view,reader:cognitiveReader}:view;
+     const cost=view=>size({observations:protectInference(describe(view))})+1;
+     const view=projectCognitiveView(cognitiveSnapshot,{budget:Math.min(3900,room),measure:cost});
+     if(view?.records.length){
+       context.observations=describe(view);
+       room-=cost(view);
+     }
+   }catch{}
+ }
  const remainingHistory=recentHistory.filter(row=>!includedHistory.has(row));
  const remainingMemory=memories.filter(row=>!includedMemory.has(row));
  const usedMemory=append(remainingMemory,context.memory.recollections,
@@ -468,11 +483,64 @@ export function buildContext(input){
      textReferences:shared.textReferences,argumentReferences:shared.argumentReferences,duplicateBytes,reinvestedBytes:0}};
  };
  const baseline=encode(selectContext(input));
- if(!baseline.fidelity.duplicateBytes)return baseline;
- const expanded=encode(selectContext(input,baseline.fidelity.duplicateBytes));
- if(expanded.inputBytes>expanded.maxRequestBytes||expanded.inputBytes<baseline.inputBytes)return baseline;
- expanded.fidelity.reinvestedBytes=expanded.inputBytes-baseline.inputBytes;
- return expanded;
+ let selected=baseline;
+ if(baseline.fidelity.duplicateBytes){
+   const expanded=encode(selectContext(input,baseline.fidelity.duplicateBytes));
+   if(expanded.inputBytes<=expanded.maxRequestBytes&&expanded.inputBytes>=baseline.inputBytes){
+     expanded.fidelity.reinvestedBytes=expanded.inputBytes-baseline.inputBytes;
+     selected=expanded;
+   }
+ }
+ const supplemental=appendCognitiveView(selected,input);
+ if(!input.cognitiveSnapshot)return supplemental;
+ const firstView=JSON.parse(supplemental.encoded).observations;
+ if(firstView&&firstView.omitted===0&&firstView.records?.length)return supplemental;
+ // When everything already fits, preserve the original selection exactly.
+ // Otherwise retry packing only the optional tail with a bounded observation
+ // allowance. Preserve the same earlier selection and enforce both ceilings.
+ const extra=selected===baseline?0:baseline.fidelity.duplicateBytes;
+ const withView=encode(selectContext(input,extra,true));
+ const secondView=JSON.parse(withView.encoded).observations;
+ if(!secondView||secondView.records.length<=(firstView?.records?.length??0))return supplemental;
+ const route=input.candidate.profile||input.candidate.origin||input.candidate.handle?"custom":input.candidate.provider;
+ const normalized=typeof input.evidenceSystem==="string"?requestBody("cloudflare",input.evidenceSystem,withView.encoded):
+   (input.serializeRequest??(encoded=>requestBody(route,input.system,encoded,input.candidate.model)))(withView.encoded);
+ if(withView.inputBytes>withView.maxRequestBytes||bytes(JSON.stringify(normalized))>withView.evidenceCeiling)return supplemental;
+ withView.fidelity.reinvestedBytes=extra?Math.max(0,withView.inputBytes-baseline.inputBytes):0;
+ return withView;
+}
+
+// The existing selection is immutable here. Its input, note, continuity and
+// receipt guarantees therefore hold even when a new observation cannot fit.
+function appendCognitiveView(selected,input){
+ if(!input.cognitiveExpected&&!input.cognitiveSnapshot)return selected;
+ const route=input.candidate.profile||input.candidate.origin||input.candidate.handle?"custom":input.candidate.provider;
+ const serialize=input.serializeRequest??(encoded=>requestBody(route,input.system,encoded,input.candidate.model));
+ const measure=typeof input.evidenceSystem==="string"?
+   encoded=>requestBody("cloudflare",input.evidenceSystem,encoded):serialize;
+ const normalizedBytes=bytes(JSON.stringify(measure(selected.encoded)));
+ const context=JSON.parse(selected.encoded);
+ const budget=Math.min(3900,selected.maxRequestBytes-selected.inputBytes,selected.evidenceCeiling-normalizedBytes);
+ if(budget<=0)return selected;
+ const describe=view=>input.cognitiveReader?{...view,reader:input.cognitiveReader}:view;
+ const encode=view=>JSON.stringify({...context,observations:protectInference(describe(view))});
+ const cost=view=>{
+   const encoded=encode(view);
+   return Math.max(bytes(JSON.stringify(describe(view))),bytes(JSON.stringify(serialize(encoded)))-selected.inputBytes,
+     bytes(JSON.stringify(measure(encoded)))-normalizedBytes);
+ };
+ let view;
+ try{
+   if(input.cognitiveSnapshot)view=projectCognitiveView(input.cognitiveSnapshot,{budget,measure:cost});
+ }catch{}
+ // A missing frame is distinct from an authoritative view with no observations.
+ if(!view){
+   view={unavailable:true};
+   if(cost(view)>budget)return selected;
+ }
+ const encoded=encode(view),inputBytes=bytes(JSON.stringify(serialize(encoded)));
+ if(inputBytes>selected.maxRequestBytes||bytes(JSON.stringify(measure(encoded)))>selected.evidenceCeiling)return selected;
+ return {...selected,encoded,inputBytes};
 }
 
 // Store what was selected, not another copy of the private dialogue. Stable
@@ -489,7 +557,9 @@ export function contextCoverage(encoded){
      result:row.result!==undefined?"whole":row.resultDetailOmitted||row.detailsOmitted?"reference":undefined})),
    workingNote:typeof c.work.progress?.workingNote==="string",
    openInputs:c.work.openInputs?.map(row=>({id:row.inputId,state:row.workState,preview:typeof row.preview==="string"})),
-   openInputsOmitted:c.work.openInputsOmitted,openInputsBefore:c.work.openInputsBefore
+   openInputsOmitted:c.work.openInputsOmitted,openInputsBefore:c.work.openInputsBefore,
+   ...(c.observations?{observations:c.observations.unavailable?{unavailable:true}:
+     {asOf:c.observations.asOf,records:c.observations.records?.length,omitted:c.observations.omitted}}:{})
  };
 }
 
