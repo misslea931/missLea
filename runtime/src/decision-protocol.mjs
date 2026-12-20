@@ -1,5 +1,5 @@
 import * as z from "zod/mini";
-import {actionDiagnostic,argumentSchemas,decode,fields,object,readJson,workingNoteSchema} from "./tool-catalog.mjs";
+import {actionDiagnostic,argumentSchemas,decode,fields,object,operationRequirements,readJson,workingNoteSchema} from "./tool-catalog.mjs";
 import {requestBody} from "./context-builder.mjs";
 import {toolContractLine} from "./tool-contract.mjs";
 
@@ -77,12 +77,18 @@ export function decisionModes(route,candidate,verified,preferredMode){
 }
 
 const guidance={
+ use_action_id:"Use the execution actionId from a receipt or work list, in wake:iteration:index form.",
+ clock_conflict:"Choose at most one clock control per decision, including afterMs.",
+ mixed_none:"none stands alone. An empty actions array is valid.",
+ read_payload:"GET and HEAD take no body. Check the intended method and payload.",
+ runtime_intervals:"Set one or more of fallbackMs, retryMs or mailMs to a nonnegative integer or null.",
+ subscription_arguments:"Use model=list alone with provider=subscription, or model and effort with eligible references or verified clean text. Keep references separate from free text.",
  use_input_id:"Use the complete inputId from the situation, for example telegram:123. For a Telegram reply, set event_id to its inputId or numeric id.",
  use_memory_id:"Use the stored memory record id from memory.recollections, memoryMatches, or a memory search result. To read an execution receipt actionId, use work read instead.",
  github_rest_path:"Use a GitHub REST path, for example /contents/README.md. For repository metadata use api:true and /repos/misslea931/missLea.",
  invalid_working_note:'Use nonblank text up to 600 characters for workingNote. Use "" to clear it.',
  fresh_requires_read:"Supply fresh only for supported repeated reads.",
- unknown_field:"Use only the declared fields. GitHub selects a repository through its REST path with api:true.",
+ unknown_field:"Use only declared fields for the selected operation.",
  required:"Supply this required argument using the tool contract.",
  gmail_message_id:"Supply the message ID from Gmail notification data.id. An exact mail:/external:mail: reference also works.",
  gmail_arguments:"Use op with its named arguments, or a REST path with method/body.",
@@ -94,11 +100,13 @@ const guidance={
 };
 export function wireInstruction(mode,failure){
  const output=mode==="native"?"Call submit_decision exactly once.":"Return the decision as a single JSON object.";
- const {reason,issue,tool}=typeof failure==="string"?{reason:failure}:failure??{};
+ const {reason,issue,tool,operation}=typeof failure==="string"?{reason:failure}:failure??{};
  const detail=issue?" "+issue.path+" ("+issue.code+"). "+(guidance[issue.code]??"Check the declared type and operation."):"";
- const contract=tool&&Object.hasOwn(fields,tool)?"\nTool contract to use for correction: "+toolContractLine(tool):"";
+ const required=Object.hasOwn(operationRequirements,tool)&&Object.hasOwn(operationRequirements[tool],operation)?
+   operationRequirements[tool][operation]:null;
+ const contract=required?" Required for "+tool+" "+operation+": "+required.split(" ").join(", ")+".":tool&&Object.hasOwn(fields,tool)?"\nTool contract to use for correction: "+toolContractLine(tool):"";
  const repair=reason?" The preceding decision attempt was rejected before execution ("+reason+")."+detail+contract+" Submit a complete replacement decision.":"";
- return "\n"+output+' The actions array may contain zero or more objects with tool and arguments fields. Optional workingNote records your current intent or progress. Use "" to clear it. Keys under arguments are the named tool arguments. A work actionId locates an execution receipt (work read), while memory read uses the stored record id, including those in memoryMatches.'+repair;
+ return "\n"+output+' Shape: {"actions":[{"tool":"NAME","arguments":{}}]}. Zero or more tools. Put named arguments inside arguments. Optional again (boolean), afterMs (nonnegative integer) and workingNote (1..600 characters, "" clears) are top-level. Work uses actionId, memory uses record id from recollections or memoryMatches.'+repair;
 }
 
 export function decisionProfile(route,mode,verified){

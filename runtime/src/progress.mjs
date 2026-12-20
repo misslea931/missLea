@@ -36,15 +36,34 @@ export function isObservation(action){
    action.op==="policy"&&!["scope","dreaming"].some(key=>Object.hasOwn(action,key));
  case "journal":case "work":return ["list","read"].includes(action.op);
  case "event":return ["list","read"].includes(action.op);
- case "secret":case "infisical":return ["list","describe"].includes(action.op);
+ case "secret":return ["list","describe"].includes(action.op)||
+   action.op==="use"&&["GET","HEAD"].includes(methodOf(action))&&!hasBody(action);
+ case "infisical":return ["list","describe"].includes(action.op);
  case "storage":return ["list","read","inspect","grant"].includes(action.op)||action.op==="api"&&methodOf(action)==="GET"&&!action.upload&&!hasBody(action);
  case "gmail":return ["grant","parts","fileRead","changes"].includes(action.op)||!action.op&&methodOf(action)==="GET"&&!hasBody(action);
  case "runtime":return action.op==="status";
+ case "help":return ["list","status"].includes(action.op);
+ case "worker":return ["source","active","versions","compatible","list"].includes(action.op)||
+   ["account","api"].includes(action.op)&&methodOf(action)==="GET"&&!action.upload&&!hasBody(action);
+ case "backup":return ["list","inspect"].includes(action.op);
+ case "model":return action.model==="list"&&["subscription","gemini"].includes(action.provider)&&!action.profile&&!action.origin&&!action.handle;
+ case "api":return !action.profile&&!action.capture&&!action.fields&&["GET","HEAD"].includes(methodOf(action))&&!hasBody(action);
+ case "cloudflare":return ["GET","HEAD"].includes(methodOf(action))&&!action.upload&&!hasBody(action);
  case "config":return ["list","get"].includes(action.op);
  case "fetch":return ["GET","HEAD"].includes(methodOf(action))&&!hasBody(action);
  case "history":case "experience":case "observe":case "sql":case "inventory":return true;
  default:return false;
  }
+}
+
+// Shared between the in-flight Agent and the durable Host ledger. This
+// also normalizes receipts produced by older compatible Agent revisions.
+export const ambiguousTransport=(error,status)=>status>=500||
+ ["broker_http","bridge_unavailable","broker_transport","unavailable"].includes(error);
+export function dispatchState(action,state,error,status){
+ if(state==="confirmed"&&["pause","listen","sleep"].includes(action))return "staged";
+ if(state==="failed"&&error!=="read_unavailable"&&ambiguousTransport(error,status))return "uncertain";
+ return state;
 }
 
 function canonical(value){
@@ -78,6 +97,15 @@ function observationValue(action,result){
    return metrics;
  }
  if(action.action==="github")return {status:responseStatus(result),data:result?.value?.data};
+ if(action.action==="memory"&&result?.memory){
+   const {strength,...memory}=result.memory;
+   return {...result,memory};
+ }
+ if(action.action==="memory"&&Array.isArray(result?.memories)){
+   // The export checksum also changes with passive decay.
+   const {sha256,memories,...rest}=result;
+   return {...rest,memories:memories.map(({strength,...memory})=>memory)};
+ }
  if(action.action==="memory"&&Array.isArray(result?.matches)){
    // Decay and ranking can move between equivalent reads. Revisions and content
    // are the meaningful changes for continuity.
@@ -94,6 +122,12 @@ function evidenceRows(action,result,wake,ownDialogue){
  if(action.action==="experience"&&Array.isArray(result?.items)){
    return result.items.filter(row=>!Number.isSafeInteger(wake)||row.wake!==wake||["input_accepted","external_action"].includes(row.kind))
      .map(row=>Number.isSafeInteger(row.sequence)?row.sequence:row.id).filter(id=>id!=null).map(id=>"experience:"+id);
+ }
+ // A work listing contains its own dispatch and all previous listings.
+ // Only independently created or updated entries can advance that read.
+ if(action.action==="work"&&action.op==="list"&&Array.isArray(result?.items)){
+   return result.items.filter(row=>row.wake!==wake||row.action!=="work")
+     .map(row=>"work:"+row.id+":"+row.state);
  }
  if(action.action==="history"&&Array.isArray(result)&&result.every(row=>Number.isSafeInteger(row?.seq))){
    return result.filter(row=>!ownDialogue.has(row.seq)).map(row=>"dialog:"+row.seq);

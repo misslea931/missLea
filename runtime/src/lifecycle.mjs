@@ -1,5 +1,5 @@
 import {scrub} from "./trace.mjs";
-import {createProgress} from "./progress.mjs";
+import {createProgress,dispatchState} from "./progress.mjs";
 
 const page=16;
 const day=86400000;
@@ -10,7 +10,6 @@ const checkpointLimit=96*1024;
 const completedDetailLifetime=3*day;
 const encoder=new TextEncoder(),decoder=new TextDecoder();
 const states=["confirmed","failed","partial","uncertain","rejected","staged"];
-const clockActions=["pause","listen","sleep"];
 const actionId=(wake,iteration,index)=>`${wake}:${iteration}:${index}`;
 const inputId=(source,id)=>source+":"+String(id);
 const telegramMessageKinds=["message","business_message","edited_message","edited_business_message","channel_post","edited_channel_post"];
@@ -234,7 +233,7 @@ export function settleInput(sql,sequence,id,op,afterMs,now,related=false){
        next_at=?,visible=0,lease=NULL WHERE id=? AND source='telegram' AND settled_at IS NOT NULL AND outcome='quiet' AND dialog_seq IS NOT NULL`,now,id).rowsWritten)
      return {id,status:"resumed",reopened:true};
    const settled=["resolve","cancel"].includes(op)&&first(sql,"SELECT outcome FROM execution_inputs WHERE id=? AND settled_at IS NOT NULL",id);
-   return settled?{id,status:"resolved",already:true,priorOutcome:settled.outcome}:{error:"event_not_current"};
+   return settled?{id,status:settled.outcome,already:true,priorOutcome:settled.outcome}:{error:"event_not_current"};
  }
  if(op==="resolve"||op==="cancel"){
    const status=op==="resolve"?"resolved":"cancelled";
@@ -248,7 +247,7 @@ export function settleInput(sql,sequence,id,op,afterMs,now,related=false){
  }
  sql.exec(`UPDATE execution_inputs SET next_at=?,outcome='deferred',visible=?,lease=CASE WHEN ? THEN NULL ELSE lease END WHERE id=?`,
    now+(afterMs??0),related?0:-1,Number(related),id);
- return {id,status:"deferred"};
+ return {id,status:"deferred",nextAt:now+(afterMs??0)};
 }
 
 export function readInput(sql,sequence,id,offset=0,now=Date.now(),related=false){
@@ -326,7 +325,8 @@ export function finishLifecycle(sql,sequence,code,result,now,scopeIds=null,parke
    WHERE lease=? AND settled_at IS NULL`,sequence);
  sql.exec("UPDATE execution_actions SET state='uncertain',updated_at=? WHERE wake=? AND state='dispatching'",now,sequence);
  const staged=sqlRows(sql,"SELECT id,action,intent FROM execution_actions WHERE wake=? AND state='staged' ORDER BY ordinal DESC",sequence);
- const applied=staged.find(row=>result?.pause?row.action==="pause":result?.listen?row.action==="listen":
+ const applied=staged.find(row=>result?.scheduleActionId!==undefined?row.id===result.scheduleActionId:
+   result?.pause?row.action==="pause":result?.listen?row.action==="listen":
    row.action==="sleep"&&Number.isFinite(result?.afterMs)&&JSON.parse(row.intent??"{}").minutes*60000===result.afterMs)?.id;
  for(const {id} of staged)sql.exec("UPDATE execution_actions SET state=?,updated_at=? WHERE id=?",
    id===applied?"confirmed":"superseded",now,id);
@@ -494,8 +494,7 @@ export function completeAction(sql,env,sequence,id,receipt,now,sealed){
  if(!validId(id)||!states.includes(receipt?.state))return false;
  const {eventId,error,delivered,result}=receipt;
  const protocolStatus=result?.status??result?.value?.status;
- const state=receipt.state==="confirmed"&&clockActions.includes(receipt.action)?"staged":
-   receipt.state==="failed"&&error!=="read_unavailable"&&(protocolStatus>=500||error==="broker_http")?"uncertain":receipt.state;
+ const state=dispatchState(receipt.action,receipt.state,error,protocolStatus);
  const projection={state,eventId,error,delivered,exactResult:sealed instanceof Uint8Array||undefined,
    result:result&&{ok:result.ok,status:result.status??result.value?.status,sent:result.sent,id:result.id,revision:result.revision,
      receipts:Array.isArray(result.receipts)?result.receipts.slice(0,8).map(r=>({messageId:r.messageId,status:r.status})):undefined}};
@@ -506,8 +505,11 @@ export function completeAction(sql,env,sequence,id,receipt,now,sealed){
 }
 
 function actionView(row){
+ const receipt=JSON.parse(row.receipt??"null");
+ // The clock is committed after dispatch. The row carries its final state.
+ if(receipt&&receipt.state!==row.state)receipt.state=row.state;
  return {id:row.id,wake:row.wake,iteration:row.iteration,index:row.position,action:row.action,state:row.state,
-   at:row.updated_at,intent:JSON.parse(row.intent??"null"),receipt:JSON.parse(row.receipt??"null")};
+   at:row.updated_at,intent:JSON.parse(row.intent??"null"),receipt};
 }
 
 export async function sealCheckpoint(key,sequence,encoded){

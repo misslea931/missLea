@@ -628,7 +628,8 @@ export class FirstDemo extends DurableObject {
        // Current inputs whose terminal disposition already exists are idempotent.
        const results=rows.map(({id,current})=>this.#disposition(s,sequence,activeIds,{op:"cancel",id},now,!current));
        if(results.some(result=>result.error))throw Error("event_batch_state");
-       return {id:d.id,status:"cancelled",items:results,...(rows.some(item=>item.row?.restricted)?{privateContext:true}:{})};
+       return {id:d.id,status:results[0].status,items:results,
+         ...(results.every(item=>item.already)?{already:true}:{}),...(rows.some(item=>item.row?.restricted)?{privateContext:true}:{})};
      }
      const current=activeIds.includes(d?.id);
      if(!current&&!this.relatedInput(conversation,scope,d?.id))return {error:"event_not_current"};

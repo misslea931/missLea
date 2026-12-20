@@ -760,3 +760,93 @@ test("calibration shares exact text while retaining action and dialogue identiti
  assert.ok(Object.values(protectedContext.privateContent).includes(protectedText));
  assert.equal(JSON.stringify(scrub(protectedContext,{})).includes(protectedText),false);
 });
+
+test("each new clock choice replaces the entire staged mode, including across a checkpoint",async()=>{
+ const choices=[
+   [{action:"sleep",minutes:3},"delay",180000],[{action:"listen"},"listen"],
+   [{action:"pause"},"pause"],[{actions:[],afterMs:0},"delay",0]
+ ];
+ for(const [initial,mode,delay] of choices)for(const [final,next,ms] of choices){
+   let saved;
+   const a=await play([{...initial,again:true}],[],false,{...segmentChannel,
+     checkpoint:async encoded=>{saved=JSON.parse(encoded);return true;}},[],jsonRoute,{segment:segmentFixture({models:1})});
+   assert.equal(a.result.continuationReason,"model_budget");
+   const b=await play([final],[],false,segmentChannel,[],jsonRoute,{segment:segmentFixture(),resume:saved});
+   const work=JSON.parse(b.inputs[0].context).work;
+   assert.equal(work.stagedSchedule.mode,mode);
+   assert.equal(work.stagedSchedule.afterMs,delay);
+   if(initial.action)assert.equal(work.receipts[0].state,"staged");
+   assert.deepEqual([b.result.pause,b.result.listen,b.result.afterMs,b.result.scheduleActionId],
+     [next==="pause",next==="listen",ms,final.action?"10:2:0":null]);
+ }
+});
+
+test("in-flight uncertain effects and failed reads agree with durable receipts and invalidate cached evidence",async()=>{
+ const outcomes=[],read={action:"memory",op:"search",query:"z"};
+ let reads=0;
+ const a=await play([{actions:[read,{action:"send",text:"x"},read,{action:"history"}],again:true},{actions:[]}],[],false,{
+   memoryAction:async()=>({matches:[{id:"updated",revision:++reads}]}),
+   send:async()=>({ok:false,status:503}),contextHistory:async()=>[],history:async()=>({status:503}),
+   finishAction:async(id,encoded)=>{outcomes.push(JSON.parse(encoded).state);return true;}
+ });
+ assert.equal(reads,2);
+ assert.deepEqual(outcomes,["confirmed","uncertain","confirmed","failed"]);
+ assert.deepEqual(JSON.parse(a.inputs[1].context).work.receipts.map(row=>row.state),outcomes);
+ assert.equal(a.sends.length,0);
+});
+
+test("settled batches retire all projections, retaining distinct prior dispositions",async()=>{
+ const id=i=>"telegram:"+i;
+ const openWork=[51,52,53].map(i=>({inputId:id(i),workState:"held"}));
+ const history=[51,52,53].map(i=>({seq:i,role:"owner",update_id:i,workOpen:true,workState:"held",replyStatus:"open"}));
+ const a=await play([{action:"event",op:"cancel",id:id(51),relatedIds:[id(52)],again:true},{actions:[]}],
+   history,false,{settleEvent:async()=>({id:id(51),status:"resolved",items:[
+     {id:id(51),status:"resolved",already:true,priorOutcome:"resolved"},{id:id(52),status:"cancelled"}]})},[],jsonRoute,{openWork});
+ const c=JSON.parse(a.inputs[1].context);
+ assert.deepEqual(c.work.openInputs.map(row=>row.inputId),[id(53)]);
+ assert.deepEqual(c.history.pastDialogue.map(row=>[row.workOpen,row.workState,row.replyStatus]),
+   [[false,"resolved","closed"],[false,"cancelled","closed"],[true,"held","open"]]);
+});
+
+test("fresh live reads survive all envelopes and cannot change cache policy or mutations",()=>{
+ for(const mode of ["native","structured","json"]){
+   for(const [tool,op] of [["memory","read"],["memory","inspect"],["journal","read"]]){
+     const plan={actions:[{tool,arguments:{op,id:"entry",fresh:true}}]};
+     const raw=JSON.stringify(plan);
+     const result=mode==="native"?{data:{tool_calls:[{name:"submit_decision",arguments:raw}]}}:{raw};
+     assert.equal(readDecision(mode,"cloudflare",result).plan.actions[0].fresh,true);
+   }
+ }
+ assert.equal(decode({action:"memory",op:"policy",scope:"ordinary",fresh:true}).issue.code,"fresh_requires_read");
+ assert.equal(decode({action:"journal",op:"delete",id:"entry",revision:1,fresh:true}).issue.code,"fresh_requires_read");
+});
+
+test("a pressure-limited result page keeps the original cursor and never splits a surrogate pair",async()=>{
+ const id="8:2:1",offset=71;
+ const raw="a"+"\u{1f310}".repeat(1950);
+ const a=await play([{action:"work",op:"read",id,offset,again:true},{actions:[]}],[],false,{
+   executionWork:async()=>({item:{id},workExact:{json:raw,offset,nextOffset:null},privateContext:false})
+ },[],[{provider:"cloudflare",decisionMode:"json",contextBytes:17000}]);
+ const c=JSON.parse(a.inputs[1].context),r=c.work.receipts[0],p=r.result.workExact;
+ assert.ok(p.partialPage&&p.json.isWellFormed()&&p.json.length>0&&p.json.length<raw.length);
+ assert.equal(p.nextOffset,offset+p.json.length);
+ assert.equal(p.json+raw.slice(p.nextOffset-offset),raw);
+ assert.deepEqual(r.read,{tool:"work",op:"read",id,offset:p.nextOffset});
+ assert.equal(a.events.filter(e=>e.kind==="context").at(-1).data.coverage.receipts[0].result,"partial");
+});
+
+
+test("oversized exact pages retain a bounded recoverable prefix through a segment checkpoint",async()=>{
+ const id="9:2:1",json="\u6d77".repeat(4000);
+ let saved;
+ const result=await play([{action:"work",op:"read",id,again:true}],[],false,{
+   ...segmentChannel,checkpoint:async encoded=>{saved=JSON.parse(encoded);return true;},
+   executionWork:async()=>({item:{id},workExact:{json,offset:0,nextOffset:4000},privateContext:false})
+ },[],jsonRoute,{segment:segmentFixture({models:1})});
+ assert.equal(result.result.continuationReason,"model_budget");
+ const restored=await play([{actions:[]}],[],false,segmentChannel,[],jsonRoute,{segment:segmentFixture(),resume:saved});
+ const r=JSON.parse(restored.inputs[0].context).work.receipts[0];
+ assert.equal(r.read.id,id);
+ assert.equal(r.result.workExact.json,json.slice(0,r.read.offset));
+ assert.ok(r.read.offset>0&&r.read.offset<4000);
+});

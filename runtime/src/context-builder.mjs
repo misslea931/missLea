@@ -1,3 +1,4 @@
+import {dispatchState} from "./progress.mjs";
 import {isProtectedTraceTool} from "./trace.mjs";
 import {protectInference} from "./inference-policy.mjs";
 import {projectCognitiveView} from "./cognitive-view.mjs";
@@ -99,15 +100,21 @@ function outbound(action,result){
 }
 
 export function workReceipt(step,action,result,ok,target,rejected=false){
- const state=rejected?"rejected":ok?"confirmed":result?.uncertain?"uncertain":result?.sent>0?"partial":"failed";
+ const status=result?.status??result?.value?.status;
+ const uncertain=result?.error!=="read_unavailable"&&(result?.uncertain||result?.value?.uncertain);
+ const state=dispatchState(action.action,rejected?"rejected":ok?"confirmed":uncertain?"uncertain":
+   result?.sent>0?"partial":"failed",result?.error,status);
  return {...step,action:action.action,operation:action.op??action.method,eventId:target?.id,state,
-   ...(state!=="confirmed"?{error:result?.error??(state==="uncertain"?"unconfirmed":undefined)}:{}),
+   ...(!["confirmed","staged"].includes(state)?{error:result?.error??(state==="uncertain"?"unconfirmed":undefined)}:{}),
    ...(rejected?{}:outbound(action,result)),result};
 }
 
 export function receiptReference(receipt,includeMatches=true){
  const {actionId,iteration,index,action,operation,eventId,state,error,observation,reused}=receipt;
+ const status=receipt.status??receipt.result?.status??receipt.result?.value?.status;
  const reference={actionId,iteration,index,action,operation,eventId,state,error,observation,reused,
+   ...(Number.isInteger(status)?{status}:{}),
+   ...(receipt.already||receipt.result?.already?{already:true,priorOutcome:receipt.priorOutcome??receipt.result?.priorOutcome}:{}),
    resultDetailOmitted:true,read:{tool:"work",op:"read",id:actionId}};
  return includeMatches?searchReference(receipt,reference):reference;
 }
@@ -223,18 +230,43 @@ function searchReference(receipt,reference){
    memoryMatchReferences(receipt.result):undefined);
  return records?.length?{...reference,memoryMatches:records}:reference;
 }
+// Exact reads must have a way forward even if the escaped page would
+// displace its own contents. Preserve the original target and UTF-16 cursor.
+// Never invent a cursor in a redacted or otherwise transformed string.
+function pageChoices(receipt,reference){
+ const {result,arguments:args,action}=receipt;
+ const field=action==="work"?(result?.workExact?"workExact":"intentExact"):action==="event"?"eventExact":null;
+ const page=result?.[field],key=field==="eventExact"?"text":"json",raw=page?.[key];
+ if(!field||args?.op!=="read"||typeof args.id!=="string"||!Number.isSafeInteger(page?.offset)||
+    typeof raw!=="string"||raw.length<2||protectInference(raw)!==raw)return [];
+ const choices=[];
+ for(const n of [2048,1024,512,256,128,64]){
+   if(n>=raw.length)continue;
+   const end=/[\uDC00-\uDFFF]/u.test(raw[n])?n-1:n;
+   const nextOffset=page.offset+end;
+   choices.push({...reference,read:{tool:action,op:"read",id:args.id,offset:nextOffset},
+     result:{[field]:{...page,[key]:raw.slice(0,end),nextOffset,partialPage:true}}});
+ }
+ return choices;
+}
+export function checkpointReceipt(receipt){
+ if(bytes(JSON.stringify(receipt))<=8000)return receipt;
+ const reference=receiptReference(receipt);
+ return pageChoices(receipt,reference).find(choice=>bytes(JSON.stringify(choice))<=8000)??reference;
+}
 function receiptChoices(receipt){
  const reference=receiptReference(receipt,false);
  const delivery=receipt.delivered&&!receipt.delivered.textTruncated?{...reference,delivered:receipt.delivered}:reference;
  const indexed=searchReference(receipt,delivery);
- if(receipt.resultDetailOmitted)return [indexed,delivery,reference];
+ if(receipt.resultDetailOmitted)return receipt.result?[receipt,indexed,delivery,reference]:[indexed,delivery,reference];
  const resultWithReference={...delivery,resultDetailOmitted:undefined,result:receipt.result,argumentsDetailOmitted:true};
- return [receipt,resultWithReference,{...resultWithReference,delivered:undefined},indexed,delivery,reference];
+ return [receipt,resultWithReference,{...resultWithReference,delivered:undefined},...pageChoices(receipt,reference),indexed,delivery,reference];
 }
 
 function priorChoices({intent,receipt,arguments:args,result,privateArguments,...row},route){
  const read={tool:"work",op:"read",id:row.id};
- const reference={...row,read,detailsOmitted:true,error:receipt?.error};
+ const reference={...row,read,detailsOmitted:true,error:receipt?.error,
+   ...(Number.isInteger(receipt?.result?.status)?{status:receipt.result.status}:{})};
  const original=privateArguments&&route!=="cloudflare"?undefined:args;
  const indexed=searchReference({...row,result},reference);
  return original===undefined&&result===undefined?[indexed,reference]:[
@@ -338,7 +370,7 @@ function selectContext({job,iteration,events,decisions,receipts,history,memories
    situation:{wake:job.wake,trigger:job.trigger,sequence:job.sequence,now:job.now,segment,
      ...(job.subscriptionMode?{subscription:{admitted:true,origin:job.subscriptionMode,catalog:{tool:"model",provider:"subscription",model:"list"}}}:{}),
      newEvents:[],pendingEvents:[],omitted:events.length},
-   work:{iteration,decisions:[],omittedDecisions:decisions.length,receipts:[],omittedReceipts:receipts.length,
+   work:{iteration,...(job.stagedSchedule?{stagedSchedule:job.stagedSchedule}:{}),decisions:[],omittedDecisions:decisions.length,receipts:[],omittedReceipts:receipts.length,
      previous:{decisions:[],actions:[],more:!!previous.more},
      openInputsOmitted:job.openWork?.length||undefined,openInputsBefore:job.openWorkBefore??undefined},
    history:{pastDialogue:[],omitted:history.length},
@@ -554,7 +586,7 @@ export function contextCoverage(encoded){
      open:row.workOpen,afterActiveInput:row.afterActiveInput})),
    memories:c.memory.recollections.map(row=>({id:row.id,revision:row.revision,coverage:text(row)})),
    receipts:[...c.work.receipts,...c.work.previous.actions].map(row=>({id:row.actionId??row.id,state:row.state,
-     result:row.result!==undefined?"whole":row.resultDetailOmitted||row.detailsOmitted?"reference":undefined})),
+     result:row.result!==undefined?(row.resultDetailOmitted?"partial":"whole"):row.resultDetailOmitted||row.detailsOmitted?"reference":undefined})),
    workingNote:typeof c.work.progress?.workingNote==="string",
    openInputs:c.work.openInputs?.map(row=>({id:row.inputId,state:row.workState,preview:typeof row.preview==="string"})),
    openInputsOmitted:c.work.openInputsOmitted,openInputsBefore:c.work.openInputsBefore,

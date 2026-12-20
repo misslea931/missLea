@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {DatabaseSync} from "node:sqlite";
 import {buildContext,currentEvents} from "../src/context-builder.mjs";
-import {createProgress,isContinuityRead,isObservation,readKey} from "../src/progress.mjs";
+import {createProgress,isContinuityRead,isObservation,readKey,dispatchState} from "../src/progress.mjs";
 import {readExperience} from "../src/experience.mjs";
 
 const github={action:"github",path:"/contents/README.md"};
@@ -190,4 +190,44 @@ test("the initiating event and pending references survive large histories and re
  assert.equal(situation.segment.index,2);
  assert.ok(situation.pendingEvents.some(event=>event.detailsOmitted));
  assert.ok(built.quietEligibleInputIds.includes("telegram:4"));
+});
+
+test("inspection and catalog reads are observations and self-referential work listings do not advance",async()=>{
+ const p=createProgress({},{wake:8});
+ for(const d of [{action:"worker",op:"source"},{action:"worker",op:"versions"},{action:"model",provider:"subscription",model:"list"},
+   {action:"help",op:"status"},{action:"backup",op:"inspect"},{action:"api",path:"/",handle:"local"}]){
+   assert.ok(isObservation(d));
+   assert.equal(readKey(d),null);
+ }
+ for(const d of [{action:"worker",op:"deploy"},{action:"api",profile:"configured"},
+   {action:"api",capture:{id:"local"}},{action:"model",provider:"subscription",model:"consult"}])assert.equal(isObservation(d),false);
+ const list={action:"work",op:"list"};
+ const items=[{id:"7:4:2",action:"reply",wake:7,state:"confirmed"}];
+ assert.equal((await p.record(list,{items},{ok:true})).kind,"changed");
+ for(let i=1;i<=5;i++){
+   items.unshift({id:"8:"+i+":0",wake:8,action:"work",state:"dispatching"});
+   assert.equal((await p.record(list,{items},{ok:true})).kind,"unchanged");
+ }
+});
+
+test("decay, ranking and export checksums are independent of revisions, edges and provenance",async()=>{
+ const p=createProgress();
+ for(const op of ["read","inspect","export"]){
+   const record=(strength,revision)=>{
+     const memory={id:"m",text:"A note",strength,revision,strengthAnchor:{value:1}};
+     return p.record({action:"memory",op},op==="export"?{memories:[memory],sha256:"hash"+strength}:{memory},{ok:true});
+   };
+   assert.equal((await record(1,1)).kind,"changed");
+   assert.equal((await record(.8,1)).kind,"unchanged");
+   assert.equal((await record(.7,2)).kind,"changed");
+ }
+});
+
+test("a lost bridge response never proves that an attempted write failed",()=>{
+ for(const error of ["bridge_unavailable","broker_transport","unavailable","broker_http"])
+   assert.equal(dispatchState("storage","failed",error),"uncertain");
+ assert.equal(dispatchState("storage","failed","read_unavailable",503),"failed");
+ assert.equal(dispatchState("storage","failed","bad_operation",400),"failed");
+ assert.ok(isObservation({action:"secret",op:"use",method:"HEAD"}));
+ assert.equal(isObservation({action:"secret",op:"revoke",method:"GET"}),false);
 });

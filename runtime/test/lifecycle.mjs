@@ -76,7 +76,7 @@ test("carries answered inputs independently of reply eligibility and respects a 
  sql.exec("UPDATE wake_replies SET status='confirmed' WHERE update_id=11");
  assert.equal(completeAction(sql,{},1,"1:1:0",{state:"confirmed",eventId:11,result:{sent:1,receipts:[{messageId:7,status:"confirmed"}]}},now),true);
  assert.equal(startAction(sql,1,"1:1:1",now),true);
- assert.deepEqual(settleInput(sql,1,"telegram:13","defer",120000,now),{id:"telegram:13",status:"deferred"});
+ assert.deepEqual(settleInput(sql,1,"telegram:13","defer",120000,now),{id:"telegram:13",status:"deferred",nextAt:now+120000});
  sql.exec("UPDATE wake_replies SET status='dispatching' WHERE update_id=12");
  recoverInterrupted(sql,now+60000);
  const active=claimInputs(sql,2,now+60000).messages;
@@ -287,7 +287,7 @@ test("an incomplete event can be explicitly deferred but is never silently ackno
  assert.deepEqual(context.visibleInputIds,["telegram:71"]);
  assert.deepEqual(context.quietEligibleInputIds,[]);
  assert.equal(persistDecision(sql,{},3,1,"cloudflare",[],context.visibleInputIds,now,context.quietEligibleInputIds),true);
- assert.deepEqual(settleInput(sql,3,"telegram:71","defer",60000,now),{id:"telegram:71",status:"deferred"});
+ assert.deepEqual(settleInput(sql,3,"telegram:71","defer",60000,now),{id:"telegram:71",status:"deferred",nextAt:now+60000});
  finishLifecycle(sql,3,"no_action",{lifecycle:true,quietInputIds:context.visibleInputIds},now);
  assert.deepEqual(claimInputs(sql,4,now+1).messages,[]);
  assert.equal(claimInputs(sql,5,now+60000).messages[0].inputId,"telegram:71");
@@ -328,4 +328,28 @@ test("reads long current input privately in stable pages after exposure to the m
  assert.deepEqual(JSON.parse(readAll("external:large","json")),external);
  assert.equal(settleInput(sql,3,"telegram:72","defer",60000,now).status,"deferred");
  assert.deepEqual(readInput(sql,3,"telegram:72",0,now),{error:"event_not_current"});
+});
+
+test("final clock identity disambiguates equivalent top-level delays and receipt state",()=>{
+ const {sql}=fixture();
+ for(const wake of [1,2]){
+   const id=wake+":1:0";
+   persistDecision(sql,{},wake,1,"cloudflare",[{action:"sleep",minutes:1}],[],now);
+   startAction(sql,wake,id,now);
+   completeAction(sql,{},wake,id,{action:"sleep",state:"confirmed"},now);
+   assert.equal(inspectWork(sql,wake,{op:"read",id},now).item.receipt.state,"staged");
+   finishLifecycle(sql,wake,"self_scheduled",{afterMs:60000,scheduleActionId:wake===1?null:id},now);
+   const item=inspectWork(sql,wake,{op:"read",id},now).item;
+   assert.equal(item.state,wake===1?"superseded":"confirmed");
+   assert.equal(item.receipt.state,item.state);
+ }
+});
+
+test("idempotent resolution preserves cancellation and cannot rewrite the original work outcome",()=>{
+ const {sql,incoming}=fixture();
+ incoming(33);claimInputs(sql,1,now);
+ persistDecision(sql,{},1,1,"groq",[],["telegram:33"],now);
+ assert.equal(settleInput(sql,1,"telegram:33","cancel",undefined,now).status,"cancelled");
+ assert.deepEqual(settleInput(sql,1,"telegram:33","resolve",undefined,now),
+   {id:"telegram:33",already:true,status:"cancelled",priorOutcome:"cancelled"});
 });

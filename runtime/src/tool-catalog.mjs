@@ -1,7 +1,7 @@
 import * as z from "zod/mini";
 import {memoryFields,validMemoryAction} from "./living-memory.mjs";
 import {validJournalAction} from "./journal.mjs";
-import {isContinuityRead} from "./progress.mjs";
+import {isContinuityRead,isObservation} from "./progress.mjs";
 
 // Decision boundary. Validate the entire batch before performing any effects.
 export const fields={
@@ -198,16 +198,16 @@ function valid(d){
  default:return true;
  }
 }
-const operationRequirements={
+export const operationRequirements={
  event:{read:"id",resolve:"id",defer:"id",resume:"id",cancel:"id"},
  work:{read:"id",close:"id"},journal:{read:"id",create:"id title text",edit:"id revision",delete:"id revision"},
  memory:{read:"id",inspect:"id",remember:"text",revise:"id revision",redact:"id revision text",pin:"id revision",unpin:"id revision",link:"id revision target type",unlink:"id revision target type"},
  worker:{deploy:"source",restore:"version",compatible:"version",visibility:"public",account:"path",api:"path"},
  help:{request:"text",status:"id",cancel:"id"},config:{get:"id",set:"id value",delete:"id"},
- backup:{create:"id",read:"id",inspect:"id",restore:"id",delete:"id",export:"id",import:"id archive"},
+ backup:{create:"id",inspect:"id",restore:"id",delete:"id",export:"id",import:"id archive"},
  secret:{generate:"id origin",describe:"id",promote:"id candidate",acquire:"id path field",rotate:"id",use:"id path",revoke:"id path",forget:"id"},
  infisical:{create:"name id",update:"name id",describe:"name",restore:"name id",delete:"name"},
- browser:{open:"id",go:"id url",newTab:"id url",read:"id",click:"id selector",fill:"id selector",press:"id key",save:"id",restore:"id",close:"id",status:"id"},
+ browser:{tabs:"id",handoff:"id",forgetProfile:"id",githubIdentity:"id",open:"id",go:"id url",newTab:"id url",read:"id",click:"id selector",fill:"id selector",press:"id key",save:"id",restore:"id",close:"id",status:"id"},
  gmail:{parts:"message",mime:"message",attachment:"message",proof:"message origin kind",fileRead:"file",fileDelete:"file",insert:"mimeFile",import:"mimeFile"},
  storage:{save:"data",api:"path",delete:"fileId"}
 };
@@ -231,6 +231,10 @@ function operationIssue(d,path){
    return issue(at(path,"op"),"drive_api_operation");
  if(d.action==="storage"&&d.service==="drive"&&["body","text","base64","data"].filter(k=>k in d).length>1)
    return issue(at(path,"body"),"drive_multipart_arguments");
+ if(d.action==="runtime"&&d.op==="set")return issue(path,"runtime_intervals");
+ if(d.action==="model"&&d.provider==="subscription")return issue(path,"subscription_arguments");
+ if(["api","github","cloudflare","secret","fetch"].includes(d.action)&&!d.profile&&readHasBody(d))
+   return issue(at(path,"method"),"read_payload");
  if(d.action==="browser"&&d.op==="fill")return issue(at(path,"handle"),"handle_or_text");
  if(d.action==="api"&&!d.profile&&!d.origin&&!d.handle)return issue(at(path,"origin"),"profile_origin_or_handle");
  return null;
@@ -240,6 +244,8 @@ function actionIssue(d,path,toolPath,references){
  const {action,...args}=d;
  if(typeof action!=="string"||!Object.hasOwn(argumentSchemas,action))return issue(toolPath,"unknown_tool");
  if(action==="github"&&!githubPath(args.path))return issue(at(path,"path"),"github_rest_path");
+ if(action==="work"&&typeof args.id!=="undefined"&&!(typeof args.id==="string"&&workIdPattern.test(args.id)))
+   return issue(at(path,"id"),"use_action_id");
  if(action==="event"&&typeof args.id!=="undefined"&&!(typeof args.id==="string"&&sourceIdPattern.test(args.id)))
    return issue(at(path,"id"),"use_input_id");
  if(["memory","revise"].includes(action)&&typeof args.id==="string"&&workIdPattern.test(args.id)&&
@@ -247,7 +253,7 @@ function actionIssue(d,path,toolPath,references){
    return issue(at(path,"id"),"use_memory_id");
  const checked=argumentSchemas[action].safeParse(args);
  if(!checked.success)return typeIssue(checked.error,path,args);
- if(Object.hasOwn(args,"fresh")&&!isContinuityRead(d))return issue(at(path,"fresh"),"fresh_requires_read");
+ if(Object.hasOwn(args,"fresh")&&!isContinuityRead(d)&&!(["journal","memory"].includes(action)&&isObservation(d)))return issue(at(path,"fresh"),"fresh_requires_read");
  if(valid(d))return null;
  const specific=operationIssue(d,path);
  if(specific)return specific;
@@ -335,7 +341,8 @@ export function decode(raw,{wire=false,eventReadIds,references}={}){
    if(problem)return {reason:problem.code==="github_rest_path"?"github_rest_path":"invalid_action",issue:problem,...actionDiagnostic(entry)};
  }
  const control=actions.filter(d=>["pause","listen","sleep"].includes(d.action));
- if(control.length+(afterMs!==undefined?1:0)>1||actions.length>1&&actions.some(d=>d.action==="none"))return {reason:"conflict"};
+ if(control.length+(afterMs!==undefined?1:0)>1)return {reason:"conflict",issue:issue("actions","clock_conflict")};
+ if(actions.length>1&&actions.some(d=>d.action==="none"))return {reason:"conflict",issue:issue("actions","mixed_none")};
  return {parsed,dispatch,canonicalizedEventReads:canonicalizedEventReads||undefined,canonicalizedGmailMessages:canonicalizedGmailMessages||undefined,
    plan:{actions,afterMs,again,...(workingNote===undefined?{}:{workingNote})}};
 }
