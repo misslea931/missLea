@@ -52,7 +52,7 @@ export function runtimeCognitiveSnapshot(env,state,{asOf,instance,subscriptionMo
    ...(wakeCauses.includes(current.logicalTrigger?.cause)?{trigger:current.logicalTrigger.cause}:{})}),"host");
  add("present","schedule",JSON.stringify({fallbackMs:timestamp(state.fallbackMs)?state.fallbackMs:idle,
    retryMs:timestamp(state.retryMs)?state.retryMs:idle,
-   meaning:"Host intervals; an active alarm is an execution deadline or retry"}),"host");
+   meaning:"fallbackMs applies to idle, listen and pause unless timed explicitly. During execution the alarm is a deadline or retry."}),"host");
  if(retained&&timestamp(retained.at)&&retained.at<=asOf&&timestamp(retained.memories)&&timestamp(retained.experience)){
    add("present","retainedRecords",JSON.stringify({livingMemory:retained.memories,experience:retained.experience,
      meaning:"Record counts, not recall coverage"}),"host",retained.at);

@@ -190,11 +190,12 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
  for(let i=0;i<100&&(await status()).mode!=="listening";i++)await new Promise(r=>setTimeout(r,50));
  const waiting=await status();
  assert.equal(waiting.mode,"listening");
- assert.equal(waiting.physicalAlarm,null);
+ assert.equal(waiting.physicalAlarm,waiting.nextAt);
+ assert.ok(waiting.nextAt>Date.now());
  await object.enqueue({id:"external",source:"external",data:{sender:10},kind:"example",role:"external"});
  await post(31,102);
  assert.equal((await status()).queuedEvents,waiting.queuedEvents+2);
- assert.equal((await status()).physicalAlarm,null);
+ assert.equal((await status()).physicalAlarm,waiting.nextAt);
  await post(42,103);
  let completed=await status();
  for(let i=0;i<100&&(completed.wakes===waiting.wakes||completed.hasInFlight);i++){

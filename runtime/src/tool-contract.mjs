@@ -7,8 +7,8 @@ const requiredOps=tool=>Object.entries(operationRequirements[tool]).map(([op,key
  op+"("+keys.split(" ").join(",")+")").join(" ");
 const semantics={
  none:"No operation.",
- pause:"Block scheduled and reactive wakes until resumed externally.",
- listen:"Wait for eligible events without an idle timer.",
+ pause:"Suppress reactive wakes until the next autonomous wake (optional minutes, default fallbackMs).",
+ listen:"Wait for an eligible event or the next autonomous wake (optional minutes, default fallbackMs), whichever comes first.",
  sleep:"Schedule after minutes.",
  history:"Dialogue before sequence, up to 100. Earlier pages use smallest seq.",
  observe:"Timestamped metrics and current scoped cognitiveView if available. Remote data needs a separate read.",

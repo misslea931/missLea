@@ -66,13 +66,14 @@ export async function migrationFreeze(object,id,check=async()=>true){
     });
   });
 }
-export async function migrationThaw(object,id){
+export async function migrationThaw(object,id,restoreClock){
   return object.ctx.blockConcurrencyWhile(()=>object.ctx.storage.transaction(async t=>{
     const marker=await t.get(markerKey);
     if(!marker)return true;
     if(marker.id!==id||marker.committed)return false;
     await t.delete(markerKey);
-    if(marker.alarm!==null)await t.setAlarm(Math.max(Date.now()+1,marker.alarm));
+    const alarm=restoreClock?await restoreClock(t,marker.alarm):marker.alarm;
+    if(alarm!==null)await t.setAlarm(Math.max(Date.now()+1,alarm));
     return true;
   }));
 }

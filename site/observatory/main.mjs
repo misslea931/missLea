@@ -88,9 +88,9 @@ function render(){
  const total=k=>sum(a.map(r=>r.actions[k]??0));
  const routes=w.filter(r=>r.route);
  const successful=k=>routes.filter(r=>r.route===k).length;
- const models=[["Gemma 4 · Cloudflare","gemma"],["Gemini 3.5 Flash-Lite · Google","gemini"],["Other · Cloudflare","otherCF"],["Other · Google","otherGoogle"]].map(([n,k])=>[n,sum(t.map(r=>r.calls[k]))]);
+ const models=[["Codex subscription","subscription"],["Gemma 4 · Cloudflare","gemma"],["Gemini 3.5 Flash-Lite · Google","gemini"],["Other · Cloudflare","otherCF"],["Other · Google","otherGoogle"]].map(([n,k])=>[n,sum(t.map(r=>r.calls[k]))]);
  models.push(["Custom route",total("customCalls")]);
- const tools="telegram model send reply history remember revise memory experience sql fetch patch github worker session inventory secret storage config api pause sleep observe journal".split(" ").map(k=>[k,total(k)]).filter(x=>x[1]);
+ const tools="telegram model send reply history remember revise memory experience sql fetch patch github worker session inventory secret storage config api pause listen sleep observe journal".split(" ").map(k=>[k,total(k)]).filter(x=>x[1]);
  const usage=sum(t.map(r=>r.reported+(r.actions?.customUsage||0)));
  const breakdown=t.map(r=>{
    const n=Object.values(r.calls).reduce((a,b)=>a+b,0)+(r.actions?.customCalls||0);
@@ -102,7 +102,7 @@ function render(){
  const timed=t.filter(r=>r.ms!=null);
  const rest=w.flatMap((r,i)=>i&&r.wake===w[i-1].wake+1&&w[i-1].ms!=null?[r.at-w[i-1].at-(w[i-1].wallMs??w[i-1].ms)]:[]);
  const mean=arr=>arr.length?span(Math.round(sum(arr)/arr.length)):"—";
- const status=d.active?"Awake":d.mode==="listening"?"Waiting for event":d.mode==="active"?(d.next>d.asOf?"At rest":"Wake due"):"Paused";
+ const status=d.active?"Awake":d.mode==="listening"?"Listening":d.mode==="agent_paused"?"Paused until timer":d.mode==="active"?(d.next>d.asOf?"At rest":"Wake due"):"Paused";
  const stale=failed||(d.next!=null&&Date.now()>d.next);
  root.innerHTML=`
  ${document.querySelector(".site-header")?"":`<header><a class="brand" href="/">${star}Miss Lea</a><nav><a href="/">Journal</a><a href="/missLea/">Architecture</a></nav><span class="sync">${stale?"Last reading":"Updated"} · ${time(d.asOf)} UTC</span></header>`}

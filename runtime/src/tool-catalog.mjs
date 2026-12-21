@@ -5,7 +5,7 @@ import {isContinuityRead,isObservation} from "./progress.mjs";
 
 // Decision boundary. Validate the entire batch before performing any effects.
 export const fields={
- none:"",pause:"",listen:"",sleep:"minutes",history:"before limit",observe:"fresh",inventory:"",event:"op id relatedIds afterMs offset before limit",work:"op id before offset",journal:"op id before title text revision fresh",
+ none:"",pause:"minutes",listen:"minutes",sleep:"minutes",history:"before limit",observe:"fresh",inventory:"",event:"op id relatedIds afterMs offset before limit",work:"op id before offset",journal:"op id before title text revision fresh",
  reply:"text chat_id event_id",send:"text chat_id",...memoryFields,memory:memoryFields.memory+" fresh",sql:"sql args",experience:"id before limit wake kind material",
  telegram:"method body files",fetch:"url method body headers",patch:"find replacement",
  runtime:"op fallbackMs retryMs mailMs",help:"op id text url session",
@@ -145,6 +145,7 @@ function valid(d){
  case "experience":return ["limit","before","wake"].every(k=>!(k in d)||int(d[k])&&d[k]>0)&&
    (!("kind" in d)||text(d.kind));
  case "sql":return text(d.sql)&&(!("args" in d)||Array.isArray(d.args));
+ case "listen":case "pause":return !("minutes" in d)||Number.isFinite(d.minutes)&&delay(d.minutes*60000);
  case "sleep":return Number.isFinite(d.minutes)&&delay(d.minutes*60000);
  case "telegram":return text(d.method)&&/^[a-z][a-z0-9]*$/i.test(d.method)&&(!("body" in d)||object(d.body));
  case "fetch":return httpsUrl(d.url)&&!readHasBody(d,["body"]);

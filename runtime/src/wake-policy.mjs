@@ -119,27 +119,41 @@ export function routeAcceptedWake(state,route,source,now){
  return result;
 }
 
+const deliberateWait=state=>state.mode==="listening"||state.mode==="agent_paused";
+
+// Upgrade only an unarmed, agent-selected wait. Preserve operator controls,
+// existing timers, pending continuations and the last committed decision.
+export function rearmLegacyWait(state,now,idle){
+ if(!state||!deliberateWait(state)||state.pending||state.nextAt!=null)return false;
+ const at=state.lastExecution?.at;
+ const start=Number.isSafeInteger(at)&&at>=0&&at<=now?at:now;
+ const due=start+(state.fallbackMs??idle);
+ scheduleWake(state,Number.isFinite(new Date(due).getTime())?Math.max(now+coalesceMs,due):now+idle,"scheduled");
+ return true;
+}
+
+export function claimWakeClock(state,now){
+ if(!Number.isSafeInteger(state.nextAt)||state.nextAt>now)return false;
+ if(deliberateWait(state))state.mode="active";
+ return state.mode==="active";
+}
+
 export function finishWakeSchedule(state,now,decision,idle,freshRemaining=0,retryDelay=null){
+ if(state.mode==="paused"||state.mode==="stopped")return;
  const explicit=Number.isFinite(decision?.afterMs)&&decision.afterMs>=0;
  const due=now+(explicit?decision.afterMs:state.fallbackMs??idle);
  scheduleWake(state,Number.isFinite(new Date(due).getTime())?Math.trunc(due):now+idle,explicit?"agent_schedule":"scheduled");
- if(freshRemaining>0&&!explicit&&state.nextAt>now+coalesceMs)scheduleWake(state,now+coalesceMs,"backlog");
- if(!explicit&&Number.isFinite(retryDelay)&&retryDelay>=0&&state.nextAt>now+retryDelay)scheduleWake(state,now+retryDelay,"recovery");
- if(decision?.listen===true){
-   state.mode="listening";
-   scheduleWake(state,null,null);
- }
+ const waiting=decision?.listen===true||decision?.pause===true;
+ state.mode=decision?.pause?"agent_paused":decision?.listen?"listening":"active";
+ if(!waiting&&freshRemaining>0&&!explicit&&state.nextAt>now+coalesceMs)scheduleWake(state,now+coalesceMs,"backlog");
+ if(!waiting&&!explicit&&Number.isFinite(retryDelay)&&retryDelay>=0&&state.nextAt>now+retryDelay)scheduleWake(state,now+retryDelay,"recovery");
  const reaction=state.interruptWake??(state.interrupt?{dueAt:now,cause:"telegram_reactive",coalesced:0}:null);
- if(reaction&&(state.nextAt===null||reaction.dueAt<state.nextAt)){
+ if(!decision?.pause&&reaction&&reaction.dueAt<state.nextAt){
    state.mode="active";
    scheduleWake(state,Math.max(now,reaction.dueAt),reaction.cause,reaction.coalesced);
  }
  state.interrupt=false;
  state.interruptWake=null;
- if(decision?.pause===true){
-   state.mode="agent_paused";
-   scheduleWake(state,null,null);
- }
 }
 
 export function setupWakeIngress(sql){

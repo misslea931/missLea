@@ -5,7 +5,7 @@ const count=x=>Number.isSafeInteger(x)&&x>=0?x:null;
 const day=86400000;
 const outcomes=["no_action","acted","unrecognized","decision_error","execution_error","partial_failure",
  "listening","self_scheduled","agent_pause","routes_unavailable","wake_failed"];
-export const tools="telegram model send reply history remember revise memory experience sql fetch patch github worker session inventory secret storage config api pause sleep observe journal".split(" ");
+export const tools="telegram model send reply history remember revise memory experience sql fetch patch github worker session inventory secret storage config api pause listen sleep observe journal".split(" ");
 export function metrics(v){
  if(!v||typeof v!=="object")return null;
  const out={};
@@ -49,7 +49,7 @@ const first=["10:28:24","10:28:45","10:29:05","10:34:18","10:46:53"].map((t,i)=>
 function project(r){
  const {wake,at,route,ms,reactive,calls,tokens,reported,actions,initiated,stored,trigger,alarmLagMs,coalesced,code,
    segments,interruptions,yields,budgetYields,wallMs}=r;
- return {wake,at,route:["gemini","cloudflare","groq","custom"].includes(route)?route:null,ms,reactive,calls,tokens,reported,actions,initiated,stored,
+ return {wake,at,route:["gemini","cloudflare","groq","custom","subscription"].includes(route)?route:null,ms,reactive,calls,tokens,reported,actions,initiated,stored,
    ...(Number.isSafeInteger(segments)?{segments:count(segments),interruptions:count(interruptions),yields:count(yields),
      budgetYields:count(budgetYields),wallMs:count(wallMs)}:{}),
    ...(wakeCauses.includes(trigger)?{trigger,alarmLagMs:count(alarmLagMs),coalesced:count(coalesced)}:{}),

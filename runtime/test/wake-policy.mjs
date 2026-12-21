@@ -8,7 +8,7 @@ import {build} from "esbuild";
 import {migrate} from "./fixtures/migrations.mjs";
 import {traceName} from "../src/trace.mjs";
 import {
- claimWakeRouteRetries,coalesceMs,discardDequeuedWakeRoutes,evaluateWakePolicy,expectedWakeAlarm,finishWakeRouteRetry,finishWakeSchedule,
+ claimWakeClock,rearmLegacyWait,claimWakeRouteRetries,coalesceMs,discardDequeuedWakeRoutes,evaluateWakePolicy,expectedWakeAlarm,finishWakeRouteRetry,finishWakeSchedule,
  probeWakePolicy,queueWakeRouteRetry,resolveWakeRoute,routeAcceptedWake,saveWakeIngress,scheduleWake,setupWakeIngress,takeWakeTrigger,wakeIngress
 } from "../src/wake-policy.mjs";
 
@@ -76,11 +76,44 @@ test("a wake in flight keeps its watchdog and explicit pause wins over reaction 
  state.interruptWake={cause:"telegram_reactive",dueAt:t+500,coalesced:0};
  finishWakeSchedule(state,t+600,{pause:true},2*hour,2,30000);
  assert.equal(state.mode,"agent_paused");
- assert.equal(state.nextAt,null);
+ assert.equal(state.nextAt,t+600+2*hour);
  assert.equal(routeAcceptedWake(state,positive,"telegram",t+700).disposition,"inactive");
- assert.equal(state.nextAt,null);
+ assert.equal(state.nextAt,t+600+2*hour);
  scheduleWake(state,t+1000,"operator");
  assert.equal(takeWakeTrigger(state).cause,"operator");
+});
+
+test("48 virtual hours of idle, listen and pause retain autonomous timing and respect chosen delays",()=>{
+ const state={mode:"active",fallbackMs:2*hour};
+ let now=1000;
+ for(let n=0;n<24;n++){
+   finishWakeSchedule(state,now,[{},{listen:true},{pause:true}][n%3],hour);
+   assert.equal(state.nextAt,now+2*hour);
+   assert.equal(state.alarmCause,"scheduled");
+   assert.equal(claimWakeClock(state,state.nextAt-1),false);
+   now=state.nextAt;
+   assert.ok(claimWakeClock(state,now));
+   assert.equal(state.mode,"active");
+ }
+ for(const decision of [{listen:true},{pause:true},{}]){
+   finishWakeSchedule(state,now,{...decision,afterMs:365*24*hour},hour,10,5);
+   assert.equal(state.nextAt,now+365*24*hour);
+   assert.equal(state.alarmCause,"agent_schedule");
+   assert.equal(rearmLegacyWait(state,now,hour),false);
+   assert.ok(claimWakeClock(state,state.nextAt));
+ }
+ for(const mode of ["paused","stopped","active"]){
+   assert.equal(rearmLegacyWait({mode,nextAt:null},now,hour),false);
+ }
+ for(const mode of ["paused","stopped"]){
+   const inactive={mode,nextAt:null};
+   finishWakeSchedule(inactive,now,{listen:true},hour);
+   assert.deepEqual(inactive,{mode,nextAt:null});
+ }
+ const wait={mode:"listening",lastExecution:{at:now-hour},nextAt:null};
+ assert.ok(rearmLegacyWait(wait,now,2*hour));
+ assert.equal(wait.nextAt,now+hour);
+ assert.equal(rearmLegacyWait(wait,now+10,2*hour),false);
 });
 
 function ingressDatabase(){
@@ -383,6 +416,26 @@ test("Workerd reconciles the audited old letter without replaying it and atomica
  assert.equal(results[1].receipt.result.status,"cancelled");
  const contexts=await host.requests();
  assert.ok(contexts[0].context.history.pastDialogue.some(row=>row.inputId==="telegram:301"&&row.workState==="cancelled"));
+});
+
+test("Workerd runs consecutive autonomous wakes from a legacy wait and timed listen and pause",async t=>{
+ const {host}=await serveWakeFixture(t);
+ await host.listenFixture();
+ await host.waitSeries();
+ const id=crypto.randomUUID();
+ assert.ok(await host.migrationFreeze(id));
+ assert.ok(await host.migrationThaw(id));
+ const migrated=await host.status();
+ assert.equal(migrated.mode,"listening");
+ assert.equal(migrated.nextAt,migrated.physicalAlarm);
+ assert.ok(migrated.nextAt>Date.now());
+ assert.equal(migrated.nextCause,"scheduled");
+ const result=await waitForStatus(host,s=>s.wakes===28&&!s.hasInFlight);
+ const jobs=await host.lastFixtureWake();
+ assert.deepEqual(jobs.map(j=>j.trigger.cause),["scheduled","agent_schedule","agent_schedule"]);
+ assert.ok(jobs.every(j=>!j.ids.length));
+ assert.equal(result.nextAt,result.physicalAlarm);
+ assert.ok(result.nextAt>Date.now()+23*hour);
 });
 
 test("Workerd rechecks unavailable routing while listening and uses the policy in force at retry",async t=>{

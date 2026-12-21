@@ -1,3 +1,4 @@
+import {subscriptionRequestBytes,subscriptionObservationBytes} from "./astra-route.mjs";
 import {dispatchState} from "./progress.mjs";
 import {isProtectedTraceTool} from "./trace.mjs";
 import {protectInference} from "./inference-policy.mjs";
@@ -173,14 +174,14 @@ function selectInputs(events,segment,room,budget){
  return {entries:included.sort((a,b)=>a.index-b.index).map(row=>row.entry),used};
 }
 
-function selectOpenWork(rows,room){
+function selectOpenWork(rows,room,previewsLast){
  const indexed=rows.map(row=>{
    const {preview,...reference}=row;
    return {full:{...row,read:{tool:"event",op:"read",id:row.inputId}},
      reference:{...reference,previewOmitted:preview===undefined?undefined:true,read:{tool:"event",op:"read",id:row.inputId}}};
  });
  const referenceBytes=indexed.reduce((sum,row)=>sum+size(row.reference)+1,0);
- const budget=Math.min(Math.max(0,room-32),Math.max(1800,referenceBytes));
+ const budget=Math.min(Math.max(0,room-32),previewsLast?referenceBytes:Math.max(1800,referenceBytes));
  let used=0;
  const included=[];
  for(const row of indexed){
@@ -198,6 +199,20 @@ function selectOpenWork(rows,room){
    used+=extra;
  }
  return {items:included.map(row=>row.entry),used};
+}
+
+function fillOpenPreviews(rows,selected,room){
+ if(!selected)return;
+ const originals=new Map(rows.map(row=>[row.inputId,row]));
+ for(const entry of selected){
+   if(!entry.previewOmitted)continue;
+   const full={...originals.get(entry.inputId),read:entry.read};
+   const extra=size(full)-size(entry);
+   if(extra>room)continue;
+   delete entry.previewOmitted;
+   Object.assign(entry,full);
+   room-=extra;
+ }
 }
 
 function fitProgress(progress,work,budget){
@@ -346,22 +361,25 @@ function selectContext({job,iteration,events,decisions,receipts,history,memories
  const route=candidate.profile||candidate.origin||candidate.handle?"custom":candidate.provider;
  const configured=candidate.contextBytes;
  const serialize=serializeRequest??(encoded=>requestBody(route,system,encoded,candidate.model));
- // Cognitive evidence has one normalized JSON budget. Provider schemas and
- // repair instructions are transport overhead. An explicit wire cap (including
+ // Free routes share a normalized JSON budget. The subscription route
+ // applies its local limit to the larger escaped envelope. Provider schemas
+ // and repair text are transport overhead. An explicit wire cap (including
  // a capacity limit learned from the provider) remains authoritative; a larger
  // provider envelope does not by itself consume history and memory. The actual
  // serialized byte size is always checked independently of the selection budget.
  const normalized=typeof evidenceSystem==="string";
  const measure=normalized?encoded=>requestBody("cloudflare",evidenceSystem,encoded):serialize;
- const maxForRoute=route==="groq"?(normalized?32000:24000):48000;
+ const subscription=route==="subscription";
+ const nominal=subscription?subscriptionRequestBytes:24000;
+ const maxForRoute=subscription?nominal:route==="groq"?(normalized?32000:24000):48000;
  const actualFraming=bytes(JSON.stringify(serialize("")));
  const evidenceFraming=bytes(JSON.stringify(measure("")));
  const wireOverhead=actualFraming-evidenceFraming;
- const defaultMaximum=normalized&&route!=="custom"?Math.min(maxForRoute,24000+Math.max(0,wireOverhead)):
+ const defaultMaximum=subscription?nominal:normalized&&route!=="custom"?Math.min(maxForRoute,24000+Math.max(0,wireOverhead)):
    route==="groq"?24000:route==="gemini"?32000:24000;
  const maximum=Number.isSafeInteger(configured)?Math.max(8000,Math.min(maxForRoute,configured)):defaultMaximum;
  const ceiling=maximum-768;
- const evidenceCeiling=normalized?Math.min(24000-768,ceiling-wireOverhead):ceiling;
+ const evidenceCeiling=normalized?Math.min(nominal-768,ceiling-wireOverhead):ceiling;
  const priorRoute=normalized&&restrictedContext===false?"shared":route;
  const previous=job.carry??{decisions:[],receipts:[]};
  const segment=job.segment&&{index:job.segment.index,trigger:job.segment.trigger,recovering:job.segment.recovering,
@@ -390,7 +408,7 @@ function selectContext({job,iteration,events,decisions,receipts,history,memories
  }
  room-=fitProgress(progress,context.work,Math.max(Math.min(room,noteBytes),Math.floor(room*0.2)));
  if(job.openWork?.length){
-   const {items,used}=selectOpenWork(job.openWork,room);
+   const {items,used}=selectOpenWork(job.openWork,room,subscription);
    if(items.length){
      context.work.openInputs=items;
      context.work.openInputsOmitted=job.openWork.length-items.length;
@@ -458,7 +476,7 @@ function selectContext({job,iteration,events,decisions,receipts,history,memories
    try{
      const describe=view=>cognitiveReader?{...view,reader:cognitiveReader}:view;
      const cost=view=>size({observations:protectInference(describe(view))})+1;
-     const view=projectCognitiveView(cognitiveSnapshot,{budget:Math.min(3900,room),measure:cost});
+     const view=projectCognitiveView(cognitiveSnapshot,{budget:Math.min(subscription?subscriptionObservationBytes:3900,room),measure:cost});
      if(view?.records.length){
        context.observations=describe(view);
        room-=cost(view);
@@ -472,8 +490,11 @@ function selectContext({job,iteration,events,decisions,receipts,history,memories
  room-=usedMemory;
  room-=append(remainingHistory,context.history.pastDialogue,room,row=>[row,historyReference(row)]);
  const shownMemory=new Set(context.memory.recollections.map(row=>row.id));
- append(remainingMemory.filter(row=>!shownMemory.has(row.id)),context.memory.recollections,room,
+ room-=append(remainingMemory.filter(row=>!shownMemory.has(row.id)),context.memory.recollections,room,
    row=>row.partial?[memoryReference(row)]:[row,memoryReference(row)]);
+ // Held work stays addressable. Optional excerpts use only residual space
+ // after current inputs, evidence, recent dialogue and recollections.
+ if(subscription)fillOpenPreviews(job.openWork,context.work.openInputs,room);
  context.history.pastDialogue.sort((a,b)=>a.dialogSeq-b.dialogSeq);
  const memoryOrder=new Map(memories.map((row,index)=>[row.id,index]));
  context.memory.recollections.sort((a,b)=>memoryOrder.get(a.id)-memoryOrder.get(b.id));
@@ -500,7 +521,7 @@ function selectContext({job,iteration,events,decisions,receipts,history,memories
  const visibleInputIds=included.filter(e=>e.inputId).map(e=>e.inputId);
  const quietEligibleInputIds=included.filter(e=>e.inputId&&!e.detailsOmitted&&!e.textTruncated).map(e=>e.inputId);
  return {context,serialize,maxRequestBytes:ceiling,omitted,fidelity,
-   evidenceCeiling,wireOverhead,capacityLimited:normalized&&evidenceCeiling<24000-768,
+   evidenceCeiling,wireOverhead,capacityLimited:normalized&&evidenceCeiling<nominal-768,
    visibleInputIds,quietEligibleInputIds};
 }
 
@@ -531,15 +552,20 @@ export function buildContext(input){
  // Otherwise retry packing only the optional tail with a bounded observation
  // allowance. Preserve the same earlier selection and enforce both ceilings.
  const extra=selected===baseline?0:baseline.fidelity.duplicateBytes;
- const withView=encode(selectContext(input,extra,true));
- const secondView=JSON.parse(withView.encoded).observations;
- if(!secondView||secondView.records.length<=(firstView?.records?.length??0))return supplemental;
  const route=input.candidate.profile||input.candidate.origin||input.candidate.handle?"custom":input.candidate.provider;
- const normalized=typeof input.evidenceSystem==="string"?requestBody("cloudflare",input.evidenceSystem,withView.encoded):
-   (input.serializeRequest??(encoded=>requestBody(route,input.system,encoded,input.candidate.model)))(withView.encoded);
- if(withView.inputBytes>withView.maxRequestBytes||bytes(JSON.stringify(normalized))>withView.evidenceCeiling)return supplemental;
- withView.fidelity.reinvestedBytes=extra?Math.max(0,withView.inputBytes-baseline.inputBytes):0;
- return withView;
+ // Sharing savings can disappear when a duplicate leaves the optional tail.
+ // Retry once without spending those savings before dropping observations.
+ for(const allowance of extra&&route==="subscription"?[extra,0]:[extra]){
+   const withView=encode(selectContext(input,allowance,true));
+   const secondView=JSON.parse(withView.encoded).observations;
+   if(!secondView||secondView.records.length<=(firstView?.records?.length??0))continue;
+   const normalized=typeof input.evidenceSystem==="string"?requestBody("cloudflare",input.evidenceSystem,withView.encoded):
+     (input.serializeRequest??(encoded=>requestBody(route,input.system,encoded,input.candidate.model)))(withView.encoded);
+   if(withView.inputBytes>withView.maxRequestBytes||bytes(JSON.stringify(normalized))>withView.evidenceCeiling)continue;
+   withView.fidelity.reinvestedBytes=allowance?Math.max(0,withView.inputBytes-baseline.inputBytes):0;
+   return withView;
+ }
+ return supplemental;
 }
 
 // The existing selection is immutable here. Its input, note, continuity and
@@ -552,7 +578,7 @@ function appendCognitiveView(selected,input){
    encoded=>requestBody("cloudflare",input.evidenceSystem,encoded):serialize;
  const normalizedBytes=bytes(JSON.stringify(measure(selected.encoded)));
  const context=JSON.parse(selected.encoded);
- const budget=Math.min(3900,selected.maxRequestBytes-selected.inputBytes,selected.evidenceCeiling-normalizedBytes);
+ const budget=Math.min(route==="subscription"?subscriptionObservationBytes:3900,selected.maxRequestBytes-selected.inputBytes,selected.evidenceCeiling-normalizedBytes);
  if(budget<=0)return selected;
  const describe=view=>input.cognitiveReader?{...view,reader:input.cognitiveReader}:view;
  const encode=view=>JSON.stringify({...context,observations:protectInference(describe(view))});

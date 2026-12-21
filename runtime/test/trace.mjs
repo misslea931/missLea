@@ -764,7 +764,8 @@ test("calibration shares exact text while retaining action and dialogue identiti
 test("each new clock choice replaces the entire staged mode, including across a checkpoint",async()=>{
  const choices=[
    [{action:"sleep",minutes:3},"delay",180000],[{action:"listen"},"listen"],
-   [{action:"pause"},"pause"],[{actions:[],afterMs:0},"delay",0]
+   [{action:"pause"},"pause"],[{action:"pause",minutes:7},"pause",420000],
+   [{action:"listen",minutes:6},"listen",360000],[{actions:[],afterMs:0},"delay",0]
  ];
  for(const [initial,mode,delay] of choices)for(const [final,next,ms] of choices){
    let saved;

@@ -289,7 +289,7 @@ export function finishInputScope(sql,sequence,code,result,now,scopeIds=null){
      AND (? IS NULL OR id IN (SELECT value FROM json_each(?)))`,
      status,sequence,Number(!!result.holdReason),scopeIds?1:null,JSON.stringify(scopeIds));
  }
- const outcome=Number.isFinite(result?.afterMs)?"scheduled":result?.listen?"listening":result?.pause?"agent_pause":code;
+ const outcome=result?.listen?"listening":result?.pause?"agent_pause":Number.isFinite(result?.afterMs)?"scheduled":code;
  const terminalWork=quiet||code==="partial_failure"||code==="execution_error";
  sql.exec(`UPDATE execution_inputs SET lease=NULL,visible=0,
    outcome=CASE WHEN visible=-1 THEN 'deferred' WHEN visible=0 AND ? THEN outcome ELSE ? END

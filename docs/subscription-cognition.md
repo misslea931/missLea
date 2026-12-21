@@ -1,6 +1,6 @@
-# Optional subscription cognition
+# Subscription cognition
 
-Miss Lea's free model routes continue to provide ordinary decisions, tool execution, memory maintenance and Dreaming. A subscription consultation is an additional cognitive resource. Miss Lea may discover available choices, request a consultation from one model, combine several consultations with her existing tools, or use ordinary free inference throughout.
+The owner-local subscription-only configuration uses included Codex inference for foreground decisions, autonomous wakes and Dreaming. The [decision budget](cognitive-context.md#subscription-decision-budget) applies to foreground and autonomous decision requests. The mixed configuration described below retains optional consultation alongside free routes. Switching configurations requires owner authorization.
 
 ## Local transport and account control
 

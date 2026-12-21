@@ -1,10 +1,9 @@
 
-import {astraModel,astraModes,subscriptionEfforts} from "../src/astra-route.mjs";
+import {astraModel,astraModes,subscriptionEfforts,subscriptionRequestBytes} from "../src/astra-route.mjs";
 import {AstraError,refreshSession} from "./oauth.mjs";
 import {listModelChoices,requestDecision} from "./responses.mjs";
 
 const minute = 60_000, hour = 60*minute;
-const requestSize = 64_000;
 const reviewCodes = new Set(["unexpected_completed_model_or_status","astra_http_404"]);
 const deadlines = {foreground:85_000,wake:85_000,dreaming:55_000};
 
@@ -68,7 +67,7 @@ export function createLocalAstra(profile, {fetcher = fetch, now = Date.now, onEr
 
   async function complete({mode,system,context,model=astraModel,effort="xhigh"}, callerSignal) {
     if (!astraModes.includes(mode) || typeof model!=="string" || !subscriptionEfforts.includes(effort) || typeof system !== "string" || !system.length ||
-        typeof context !== "string" || Buffer.byteLength(system) + Buffer.byteLength(context) > requestSize) {
+        typeof context !== "string" || Buffer.byteLength(system) + Buffer.byteLength(context) > subscriptionRequestBytes) {
       throw new AstraError("invalid_local_decision", 400);
     }
     if (!storageHealthy) throw new AstraError("local_profile_unavailable");

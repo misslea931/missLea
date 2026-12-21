@@ -22,7 +22,7 @@ Miss Lea can inspect worker active and versions, restore deployed revisions, or 
 | mail-status | Observe the separate email clock. |
 | user-retire | After successful renewal and removal of the temporary enrollment secret from Actions, confirm its removal from the current broker and test the stored grant again. |
 | user-check | Renew the GitHub App user authorization and verify the dedicated identity and both repositories. This rotates the grant and does not open a browser. |
-| status | Inspect mode, source, wake count, queue and physical alarm. Compare the alarm with nextAt. Silence is valid. In listening mode the next time and physical alarm are both null by design. |
+| status | Inspect mode, source, wake count, queue and physical alarm. Compare physicalAlarm with expectedPhysicalAlarm, including earlier routing retries. Listening and agent pause retain nextAt. Silence is valid. Operator pause, stop and a frozen transfer can disarm the clock. |
 | digital | Check event routing, credential rotation, Gmail draft lifecycle and browser input, handoff, return and closure. Uses real free capacity. See [human handoff](digital-independence.md). |
 | providers | Check bot, private owner, webhook, D1, broker and agent RPC. This does not ask a model to respond. |
 | pause / resume | Pause scheduling without discarding waiting events. Resume an operational pause only when appropriate. Respect agent_pause. |

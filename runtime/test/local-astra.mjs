@@ -435,3 +435,19 @@ test("subscription-only routing uses Astra low, honors explicit fixed choices, a
  assert.deepEqual(choices,[requested]);
  assert.equal(dreamRoutes(env,choices)[0].model,requested.model);
 });
+
+test("subscription component bounds UTF-8 bytes before inference and retains authorization",async()=>{
+ const state=profile();
+ let calls=0;
+ const provider=createLocalAstra(state,{fetcher:async(url,options)=>{
+   if(!options?.body)return catalog();
+   calls++;
+   return stream([completed()]);
+ }});
+ const context="\u2600".repeat(21333);
+ await assert.rejects(provider.complete({...request,system:"xx",context}),{code:"invalid_local_decision"});
+ assert.equal(calls,0);
+ assert.equal((await provider.complete({...request,system:"x",context})).usage,12);
+ assert.equal(calls,1);
+ assert.equal(state.value.pause,null);
+});

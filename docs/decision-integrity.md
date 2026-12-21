@@ -43,7 +43,7 @@ Batch validation is atomic. Execution of a valid batch is ordered. An individual
 | `failed` or `rejected` | Inspect the recorded error and status. An unavailable observation provides no evidence of absence. |
 | `already` | The prior disposition is retained. Batch cancellation returns per-input outcomes. Only an actual change counts as a new effect. |
 
-A decision can contain one of `pause`, `listen`, `sleep` or a numeric top-level `afterMs`. Each explicit choice replaces all earlier clock modes within the same decision chain. A top-level delay has no action ID even when it matches an earlier sleep numerically. A committed choice is subject to normal ingress and wake policy. The agent pause wins over reactive scheduling until external resumption. A deferred input has its own eligibility time. The shared [state rules](../runtime/src/progress.mjs) and [lifecycle ledger](../runtime/src/lifecycle.mjs) preserve the distinction between dispatch and final timing.
+A decision can contain one of `pause`, `listen`, `sleep` or a numeric top-level `afterMs`. Each explicit choice replaces all earlier clock modes within the same decision chain. A top-level delay has no action ID even when it matches an earlier sleep numerically. A committed choice is subject to normal ingress and wake policy. An agent pause suppresses reactive scheduling until its own timer fires. Only operator pause and stop can disable the routine clock. A deferred input has its own eligibility time. The shared [state rules](../runtime/src/progress.mjs) and [lifecycle ledger](../runtime/src/lifecycle.mjs) preserve the distinction between dispatch and final timing.
 
 ## Tool interfaces
 

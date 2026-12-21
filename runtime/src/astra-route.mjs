@@ -1,5 +1,8 @@
 import {isDirectTelegramMessage} from "./wake-policy.mjs";
 
+// Shared upper bound for the local component and subscription decision builder.
+export const subscriptionRequestBytes = 64_000;
+export const subscriptionObservationBytes = 10_000;
 export const astraModel = "gpt-6.3-astra";
 export const astraModes = ["foreground", "wake", "dreaming"];
 // Direct Responses supports fixed reasoning efforts; Codex delegation and

@@ -1,5 +1,5 @@
 import {groqModels,infer,privateInferenceRoutes,subscriptionOnly} from "./llm-router.mjs";
-import {astraOwnerInput,hasLocalSubscription,historicalSubscriptionInput,localAstraWake,localSubscriptionCall,subscriptionEvidence,subscriptionProvider,subscriptionSources} from "./astra-route.mjs";
+import {astraOwnerInput,hasLocalSubscription,historicalSubscriptionInput,localAstraWake,localSubscriptionCall,subscriptionEvidence,subscriptionObservationBytes,subscriptionProvider,subscriptionSources} from "./astra-route.mjs";
 import {benchmarkAdmission} from "./benchmark-admission.mjs";
 export {infer} from "./llm-router.mjs";
 import {archive,traceName,setupArchive,purge,append,readArchive,reader,recorder,scrub,derivePrivateKey} from "./trace.mjs";
@@ -18,7 +18,7 @@ import {setupLifecycle,claimInputs,classifyPriorInputs,recoverInterrupted,recove
  sealIntents,readSealedIntent,openIntent,readInput,readWaitingTelegram,sealCheckpoint,persistCheckpoint,resumeExecution,
  sealWorkingNote,readWorkingNote,unseenWakeInputs,previousProgress,sealResult,openResult,readSealedResult,pageWork,
  openIntentJson,expandWork,claimDelivery,switchExecutionScope,supersedeScope} from "./lifecycle.mjs";
-import {claimWakeRouteRetries,discardDequeuedWakeRoutes,expectedWakeAlarm,finishWakeRouteRetry,finishWakeSchedule,
+import {claimWakeClock,rearmLegacyWait,claimWakeRouteRetries,discardDequeuedWakeRoutes,expectedWakeAlarm,finishWakeRouteRetry,finishWakeSchedule,
  isDirectTelegramMessage,pruneWakeIngress,queueWakeRouteRetry,resolveWakeRoute,routeAcceptedWake,saveWakeIngress,scheduleWake,
  setupWakeIngress,takeWakeTrigger,wakeIngress,wakeRouteRetryAt} from "./wake-policy.mjs";
 import {accountCloudflareInference,gemmaNeurons,reserveCloudflareInference} from "./inference-budget.mjs";
@@ -252,7 +252,7 @@ class Channel extends RpcTarget{
    // cognitive view has its own current observation time and live lease.
    try{
      const current=await this.cognitiveSnapshot(restrictedContext===true);
-     const cognitiveView=current&&projectCognitiveView(current,{budget:3900});
+     const cognitiveView=current&&projectCognitiveView(current,{budget:subscriptionOnly(this.#host.env)&&this.#subscriptionMode?subscriptionObservationBytes:3900});
      if(cognitiveView)return {...metrics,cognitiveView};
    }catch{}
    return metrics;
@@ -365,11 +365,13 @@ class Channel extends RpcTarget{
  async subscriptionDecision(model,effort,system,context){
    if(!subscriptionOnly(this.#host.env)||this.#workspace||!await this.#host.reserveSubscription(this.#sequence,this.#token,this.#subscriptionMode,false))return {status:403,resource:"subscription_not_admitted"};
    const known=inferenceSecrets(this.#host.env);
-   const result=await localSubscriptionCall(this.#host.env,this.#subscriptionMode,{model,effort,system:protectInference(system,known),context:protectInference(context,known)},AbortSignal.timeout(90_000));
+   const request={model,effort,system:protectInference(system,known),context:protectInference(context,known)};
+   const requestBytes=bytes.encode(request.system).byteLength+bytes.encode(request.context).byteLength;
+   const result=await localSubscriptionCall(this.#host.env,this.#subscriptionMode,request,AbortSignal.timeout(90_000));
    if(!await this.#host.subscriptionAdmission(this.#sequence,this.#token,this.#subscriptionMode))return {status:403,resource:"subscription_expired"};
    this.stats.calls.subscription=(this.stats.calls.subscription??0)+1;
    if(Number.isSafeInteger(result.usage)){this.stats.tokens+=result.usage;this.stats.reported++;}
-   this.#note("response",{route:subscriptionProvider,model,effort,status:result.status??200,usage:result.usage,resource:result.resource,retryAt:result.retryAt},true);
+   this.#note("response",{route:subscriptionProvider,model,effort,requestBytes,status:result.status??200,usage:result.usage,resource:result.resource,retryAt:result.retryAt},true);
    return result;
  }
  async subscriptionModel(model,effort,system,context,references){
@@ -490,7 +492,14 @@ export class FirstDemo extends DurableObject {
  migrationHandoff(id,previous){return migrationHandoff(this,id,previous);}
  migrationSnapshot(id){return migrationSnapshot(this,id);}
  migrationRestore(id,snapshot){return migrationRestore(this,id,snapshot,this.env.MIGRATION_LOCAL_IMPORT);}
- migrationThaw(id){return migrationThaw(this,id);}
+ migrationThaw(id){
+   return migrationThaw(this,id,async(t,alarm)=>{
+     const state=await t.get(key);
+     if(!rearmLegacyWait(state,Date.now(),idle))return alarm;
+     await t.put(key,state);
+     return expectedWakeAlarm(this.sql,state);
+   });
+ }
  async migrationBuffer(kind,payload){
    const result=await bufferIngress(this.ctx.storage,kind,payload);
    if(kind==="event"&&!await this.env.FirstDemo.getByName(instance).migrationStatus())await this.ctx.storage.setAlarm(Date.now()+1);
@@ -1052,7 +1061,7 @@ export class FirstDemo extends DurableObject {
    const lifecycle=lifecycleCounts(this.sql);
    const routingRetryAt=wakeRouteRetryAt(this.sql,s);
    const expectedPhysicalAlarm=expectedWakeAlarm(this.sql,s,routingRetryAt);
-   return {demo:instance,sourceSha:this.env.DEMO_SOURCE_SHA,status:mode==="active"&&physicalAlarm===null?"blocked":mode,
+   return {demo:instance,sourceSha:this.env.DEMO_SOURCE_SHA,status:["active","listening","agent_paused"].includes(mode)&&physicalAlarm===null?"blocked":mode,
      mode,nextAt,physicalAlarm,expectedPhysicalAlarm,routingRetryAt,wakes,replies,replyAttempts,memoryWrites,sequence,recentWakes,lastOutcome,daily,
      lifecycle,wakeRouting:s.wakeRouting??null,nextCause:s.alarmCause??null,hasInFlight:!!s.pending,
      privateInferenceRoutes:privateInferenceRoutes(this.env),
@@ -1335,7 +1344,7 @@ export class FirstDemo extends DurableObject {
    if(await this.ctx.storage.get("mailwatch"))return this.watch();
    let wake;
    const job=await this.mutate((s,now)=>{
-     if(s.mode!=="active"||!Number.isSafeInteger(s.nextAt)||s.nextAt>now){
+     if(!claimWakeClock(s,now)){
        const routeChecks=claimWakeRouteRetries(this.sql,s,now);
        return routeChecks.length?{routeChecks}:null;
      }

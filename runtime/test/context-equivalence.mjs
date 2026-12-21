@@ -149,3 +149,35 @@ test("#92 memory search context preserves record IDs when the result becomes a w
  assert.ok(readDecision("structured","groq",plan("92:23:0"),undefined,legacy).plan);
  assert.ok(readDecision("structured","groq",plan("12:34:56"),undefined,references).plan);
 });
+
+test("subscription evidence covers a multilingual owner window before optional held previews",()=>{
+ const asOf=1797814502579;
+ const rows=Array.from({length:18},(_,i)=>({id:"r:"+i,facet:"present",key:"field"+i,at:asOf,seen:asOf,scope:"runtime",
+   source:"host",value:JSON.stringify({name:"local-"+i,description:"Observed host capability. ".repeat(6)})}));
+ const fixture={...sharedInput,
+   job:{...sharedInput.job,subscriptionMode:"foreground",openWork:Array.from({length:12},(_,i)=>({
+     inputId:"telegram:"+(i+100),workState:"held",preview:i+" "+"ab".repeat(115)}))},
+   history:sharedInput.history.slice(0,23).map((row,i)=>({...row,text:i+" "+("\u041b\u0435\u044f \ud83c\udf19 ".repeat(72))})),
+   memories:sharedInput.memories.slice(0,8),
+   cognitiveSnapshot:currentCognitiveSnapshot(rows,{asOf,scope:"runtime",revision:1})};
+ const small=build("subscription","json",{fixture,contextBytes:24000});
+ const full=build("subscription","json",{fixture});
+ assert.equal(small.maxRequestBytes,23232);
+ assert.ok(small.omitted.history>0);
+ assert.equal(full.maxRequestBytes,63232);
+ assert.ok(full.inputBytes>23232&&full.inputBytes<=full.maxRequestBytes);
+ const c=contextCoverage(full.encoded);
+ assert.equal(c.observations.records,18);
+ assert.equal(c.history.filter(x=>x.coverage==="text").length,23);
+ assert.equal(c.memories.filter(x=>x.coverage==="text").length,8);
+ assert.equal(c.openInputs.length,12);
+ assert.ok(c.openInputs.some(x=>x.preview));
+ assert.deepEqual(c.inputs,contextCoverage(small.encoded).inputs);
+ assert.ok(c.workingNote);
+ assert.ok(Buffer.byteLength(evidenceSystem+full.encoded)<=64000);
+ const pressure=build("subscription","json",{fixture:{...fixture,history:fixture.history.map(x=>({...x,text:x.text.repeat(4)}))}});
+ assert.ok(pressure.inputBytes<=pressure.maxRequestBytes);
+ assert.ok(pressure.omitted.history>0||pressure.fidelity.historyReferences>0);
+ assert.equal(contextCoverage(pressure.encoded).observations.records,18);
+ assert.equal(build("cloudflare","json",{fixture}).maxRequestBytes,23232);
+});

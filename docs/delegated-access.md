@@ -26,7 +26,7 @@ Send an action through the [agent](../runtime/src/agent.mjs). Custom code can al
 | browser | Session id, HTTPS navigation, CSS selectors, tabs, key presses, cookie persistence, credential fill and human handoff. |
 | help | Durable asynchronous requests with optional browser startup after the owner is ready. |
 | backup | Create and selectively restore encrypted key, config and cookie records. Export and import encrypted archives in the dedicated B2 bucket. |
-| listen | Wait for a selected event without scheduling a timer. The wake configuration belongs to Miss Lea. |
+| listen | Wait until a selected event or a timer, whichever comes first. Optional minutes override the current fallback for this wait. |
 | telegram | Call a Bot API method with body and optional files containing field, type, name and base64. Use download with body.file_path for file bytes. Send and reply default to owner, with optional chat_id. |
 
 Example configuration shapes use placeholders only. Registering a profile by itself neither sends traffic nor obtains consent. Never paste secrets into a prompt, history, config, public source or a workflow field.
