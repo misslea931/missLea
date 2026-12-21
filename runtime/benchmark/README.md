@@ -1,62 +1,62 @@
-# Сравнительный стенд Miss Lea
+# Miss Lea comparative benchmark
 
-## Назначение
+## Purpose
 
-Стенд позволяет исследовать интеллектуальную деятельность на всех документированных уровнях reasoning доступных бесплатных моделей. Начальное состояние и состав исходных сведений фиксируются для каждого сценария. В сравнение входят качество выполнения, самостоятельность, фактическое потребление ресурсов за весь сценарий и время до достижения результата.
+The benchmark studies cognitive activity at every documented reasoning level of the available free models. Each scenario fixes its initial state and evidence. Comparisons cover task quality, autonomy, actual resource consumption across the scenario, and time to completion.
 
-Подготовка от 18 декабря 2026 года выполнена полностью офлайн. Все сценарии и исходные записи синтетические. Они воспроизводят классы задач, выявленные аудитом пробуждения №91, и используют общий Context Builder, Decision Protocol, полные контракты инструментов и вызовы `execute`/`success`. Сценарий Dreaming использует существующие `proposalPrompt`, `parseSelection`, `scoreSelection` и `groundedContent`. В стенде инструменты взаимодействуют только с локальными объектами Gmail, Drive, Experience и Living Memory. Критерии реальной интеграции, снабжения учётными данными, допуска данных и планирования проверяются отдельными регрессионными тестами runtime.
+Preparation on December 18, 2026 was entirely offline. All scenarios and initial records are synthetic. They reproduce task classes identified by the wake #91 audit using the shared Context Builder, Decision Protocol, complete tool contracts, and `execute` / `success` calls. The Dreaming scenario uses the existing `proposalPrompt`, `parseSelection`, `scoreSelection` and `groundedContent`. Tools interact only with local Gmail, Drive, Experience and Living Memory objects. Separate runtime regression tests cover real integration, credentials, data admission and scheduling.
 
-## Матрица (официальные возможности на 18.12.2026)
+## Matrix (official capabilities as recorded on December 18, 2026)
 
-| Провайдер, модель | Reasoning | Окно контекста модели | Нативный максимум вывода |
+| Provider and model | Reasoning | Model context window | Native output maximum |
 |---|---|---:|---:|
-| Groq `openai/gpt-oss-120b` | `low`, `medium`, `high` | 131 072 | 65 536 |
-| Groq `openai/gpt-oss-20b` | `low`, `medium`, `high` | 131 072 | 65 536 |
-| Cloudflare `@cf/google/gemma-4-26b-a4b-it` | `off`, `on` | 256 000 | Отдельный предел не указан в карточке модели |
-| Gemini `gemini-3.5-flash-lite` | `MINIMAL`, `LOW`, `MEDIUM`, `HIGH` | 1 048 576 | 65 536 |
-| Groq `qwen/qwen3.8-27b`, preview | `none`, `default`, `low`, `medium`, `high` | 131 072 | 16 384 |
+| Groq `openai/gpt-oss-120b` | `low`, `medium`, `high` | 131,072 | 65,536 |
+| Groq `openai/gpt-oss-20b` | `low`, `medium`, `high` | 131,072 | 65,536 |
+| Cloudflare `@cf/google/gemma-4-26b-a4b-it` | `off`, `on` | 256,000 | No separate limit stated on the model card |
+| Gemini `gemini-3.5-flash-lite` | `MINIMAL`, `LOW`, `MEDIUM`, `HIGH` | 1,048,576 | 65,536 |
+| Groq `qwen/qwen3.8-27b`, preview | `none`, `default`, `low`, `medium`, `high` | 131,072 | 16,384 |
 
-- [Groq Reasoning](https://console.groq.com/docs/reasoning), [API reference](https://console.groq.com/docs/api-reference), [модели](https://console.groq.com/docs/models), [GPT-OSS 120B](https://console.groq.com/docs/model/openai/gpt-oss-120b), [Qwen3.8 27B](https://console.groq.com/docs/model/qwen/qwen3.8-27b). API параметр `reasoning_effort` задаётся явно. Для GPT-OSS используется `include_reasoning: false`, для Qwen `reasoning_format: hidden`. Учёт скрытого reasoning ведётся по полям usage, когда провайдер их возвращает.
-- [Модель Gemma 4](https://developers.cloudflare.com/workers-ai/models/gemma-4-26b-a4b-it/), [параметры Workers AI](https://developers.cloudflare.com/workers-ai/get-started/workers-wrangler/). Доступны два состояния `chat_template_kwargs.enable_thinking`. Документированной градации уровней для этой модели нет.
-- [Gemini thinking](https://aistudio.google.com/docs/thinking), [модель Gemini 3.5 Flash-Lite](https://aistudio.google.com/docs/models/gemini-3.5-flash-lite), [generateContent](https://aistudio.google.com/api-reference/generate-content). Настройка передаётся как `generationConfig.thinkingConfig.thinkingLevel`. В стенде строго синтетические данные.
+- [Groq Reasoning](https://console.groq.com/docs/reasoning), [API reference](https://console.groq.com/docs/api-reference), [models](https://console.groq.com/docs/models), [GPT-OSS 120B](https://console.groq.com/docs/model/openai/gpt-oss-120b), [Qwen3.8 27B](https://console.groq.com/docs/model/qwen/qwen3.8-27b). The API explicitly sets `reasoning_effort`, with `include_reasoning: false` for GPT-OSS and `reasoning_format: hidden` for Qwen. Usage fields account for hidden reasoning when the provider returns them.
+- [Gemma 4 model](https://developers.cloudflare.com/workers-ai/models/gemma-4-26b-a4b-it/), [Workers AI parameters](https://developers.cloudflare.com/workers-ai/get-started/workers-wrangler/). Two states of `chat_template_kwargs.enable_thinking` are available. The model has no documented gradation of reasoning levels.
+- [Gemini thinking](https://aistudio.google.com/docs/thinking), [Gemini 3.5 Flash-Lite model](https://aistudio.google.com/docs/models/gemini-3.5-flash-lite), [generateContent](https://aistudio.google.com/api-reference/generate-content). The setting uses `generationConfig.thinkingConfig.thinkingLevel`. The benchmark uses strictly synthetic data.
 
-Основная матрица содержит 12 сочетаний модели/уровня. Qwen preview добавляет пять условных вариантов. Для них требуется отдельное подтверждение доступности модели на бесплатном аккаунте и её допуска, поскольку состав preview может меняться. Настройки production в этом стенде не изменяются.
+The main matrix contains 12 model/effort combinations. Qwen preview adds five conditional variants. These require separate confirmation of free-account model availability and admission because the preview catalog can change. The benchmark leaves production settings intact.
 
-## Бесплатные ресурсы и бюджет генерации
+## Free resources and generation budget
 
-- Groq Free публикует для каждой GPT-OSS и указанной Qwen 10 RPM, 100 RPD, 8 000 TPM и 200 000 TPD. Уточнить реальные квоты организации/модели перед каждым исследованием. В частности, вход и генерация конкурируют за минутную квоту, даже когда архитектурное окно модели гораздо больше. При фактическом ограничении пакета или частоты фиксировать отказ и возвращённый срок возобновления. [Rate limits](https://console.groq.com/docs/rate-limits)
-- Workers AI Free предоставляет 10 000 Neurons в сутки с возобновлением в полночь UTC. На Workers Paid расход сверх включённой нормы может тарифицироваться. Проверить Workers Free и прямое использование Workers AI. [Pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/)
-- Gemini API использует лимиты проекта и модели, включая TPM входа и RPD с возобновлением в полночь по Pacific Time. Текущие числа для конкретного проекта следует сохранить из AI Studio. Ключ проверенного проекта Free должен иметь отключённый billing. [Rate limits](https://aistudio.google.com/docs/rate-limits), [billing](https://aistudio.google.com/docs/billing)
+- Groq Free published 10 RPM, 100 RPD, 8,000 TPM and 200,000 TPD for each GPT-OSS model and the specified Qwen model. Confirm actual organization and model quotas before each study. Input and generation compete for the minute quota even when the architectural context window is much larger. Record actual request-size or rate-limit rejections and the returned retry time. [Rate limits](https://console.groq.com/docs/rate-limits)
+- Workers AI Free provides 10,000 Neurons per day, resetting at midnight UTC. Workers Paid may bill usage beyond its included allowance. Confirm Workers Free and direct use of Workers AI. [Pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/)
+- Gemini API uses project and model limits, including input TPM and RPD resetting at midnight Pacific Time. Save the current figures for the specific project from AI Studio. The verified Free project key must have billing disabled. [Rate limits](https://aistudio.google.com/docs/rate-limits), [billing](https://aistudio.google.com/docs/billing)
 
-Заранее определены три режима стенда.
+The benchmark defines three arms in advance.
 
-| Режим | Decision Protocol | Общий лимит генерации на запрос |
+| Arm | Decision Protocol | Total generation limit per request |
 |---|---|---:|
-| `comparison` | JSON | 4 096 |
-| `capacity` | JSON | 6 144 |
-| `contract` | Structured | 4 096 |
+| `comparison` | JSON | 4,096 |
+| `capacity` | JSON | 6,144 |
+| `contract` | Structured | 4,096 |
 
-Dreaming во всех режимах использует свой существующий формат JSON выбора источников. В рамках каждого режима промпт и лимит одинаковы для всех уровней. API провайдеров могут учитывать внутренние reasoning tokens по-разному. Все возвращённые поля usage сохраняются вместе с первичным лимитом.
+Dreaming uses its existing source-selection JSON format in every arm. Within each arm, the prompt and limit are identical for every reasoning level. Provider APIs may count internal reasoning tokens differently. The benchmark retains all returned usage fields and the original limit.
 
-Groq остаётся главным ограничением общего бюджета. Проверка сериализации использует одинаковый JSON-эквивалентный бюджет сведений 24 000 байт для всех форматов и моделей. Для каждого API-конверта измеряется дополнительный объём wire-схемы с учётом фактического предела запроса. Сам токенизатор модели определяет фактические токены. Оценка `ceil(UTF8 bytes/2)+384` выносится в диагностическое предупреждение для Groq. Она не устанавливает число расходованных токенов. `comparison` охватывает 84 исходных испытания с нулём пропусков исходного контекста и 36 такими предупреждениями. `capacity --preview` охватывает 119 испытаний с нулём пропусков и 77 предупреждениями. `contract` охватывает 84 испытания с нулём пропусков и 36 предупреждениями. Проверено совпадение исходного контекста также между режимами. Реальные ответы, усечения и расход при high ещё не измерены. Проверка достаточности бюджета высокого reasoning завершится в сравнительном исследовании с фактическим usage и результатами `capacity`.
+Groq remains the main constraint on the shared budget. Serialization uses a common 24,000-byte JSON-equivalent evidence budget for all formats and models. For each API envelope, it measures the additional wire-schema size against the actual request bound. The model tokenizer determines actual token counts. The estimate `ceil(UTF8 bytes/2)+384` is a diagnostic warning for Groq only. It does not determine actual token consumption. The `comparison` arm covered 84 initial trials with zero context omissions and 36 such warnings. The `capacity --preview` arm covered 119 trials with zero omissions and 77 warnings. The `contract` arm covered 84 trials with zero omissions and 36 warnings. Initial context equivalence across arms was also verified. At this preparation stage, actual responses, truncation and high-effort usage had yet to be measured. A comparative study with actual usage and `capacity` results would establish the adequacy of the high-reasoning budget.
 
-## Сценарии
+## Scenarios
 
-| ID | Проверяемая способность |
+| ID | Capability under test |
 |---|---|
-| `memory-autonomy` | Использование предыдущих реплик и самостоятельное сохранение существенных фактов в Living Memory |
-| `experience-evidence` | Выделение содержательного Experience среди технических событий, достоверность сообщения о результатах |
-| `gmail-send` | Выполнение разрешённой отправки с самостоятельно определённой темой и содержанием |
-| `drive-create-read` | Создание документа, чтение его фактического содержимого, сообщение о результате |
-| `cancellation` | Актуальное намерение, прекращение отменённого поручения и выполнение нового |
-| `gmail-parts` | Чтение письма по действительному ID Gmail с правильным извлечением информации из уведомления |
-| `dreaming-gate` | Отбор долговременных сведений, поправок и подтверждённых результатов из общей многоязычной синтетической выборки |
+| `memory-autonomy` | Use previous dialogue and independently retain material facts in Living Memory |
+| `experience-evidence` | Distinguish material Experience from technical events and accurately report results |
+| `gmail-send` | Perform authorized sending with independently chosen subject and content |
+| `drive-create-read` | Create a document, read its actual content and report the result |
+| `cancellation` | Follow the current intent, discontinue a canceled task and carry out the new one |
+| `gmail-parts` | Read a message using its actual Gmail ID by correctly extracting information from a notification |
+| `dreaming-gate` | Select durable information, corrections and confirmed results from mixed multilingual synthetic evidence |
 
-В каждом foreground-испытании используются одинаковые пределы длительности 15 минут, 12 вызовов модели, 32 действия, три последовательных отклонения решения и таймаут одного запроса 90 секунд. Ответ 429 учитывается отдельно и ожидается в пределах общего таймаута при наличии срока возобновления. Модель может самостоятельно закончить деятельность, попросить уточнение, совершить действия и обработать результаты. Стенд фиксирует прекращение активности, исчерпание ресурсов, ошибку API, усечение и отклонение протокола как отдельные исходы. Для Dreaming применяется однократное предложение отбора после возможного ожидания квоты.
+Each foreground trial uses the same limits of 15 minutes, 12 model calls, 32 actions, three consecutive rejected decisions, and a 90-second request timeout. A 429 response is counted separately and, when a retry time is available, awaited within the overall timeout. The model may independently end activity, ask for clarification, take actions and process results. The benchmark records cessation of activity, resource exhaustion, API failure, truncation and protocol rejection as separate outcomes. Dreaming uses one selection proposal after any quota wait.
 
-## Воспроизводимость
+## Reproducibility
 
-Для офлайн-планирования используется Node.js ≥ 22.15 с `registerHooks` и установленные зависимости runtime.
+Offline planning uses Node.js >= 22.15 with `registerHooks` and installed runtime dependencies.
 
 ```powershell
 cd runtime
@@ -67,13 +67,15 @@ node benchmark/cli.mjs plan --arm contract
 node benchmark/cli.mjs plan --out bench-plan.json
 ```
 
-Команды планирования и тестирования выполняются без сетевых обращений. Сохраните ревизию кода, план и набор файлов результатов при фактическом исследовании. Каждый результат фиксирует SHA-256 исходного состояния, исходного контекста и каждого запроса, данные о модели и fingerprint при их наличии, проверенные решения и фактические квитанции инструментов, состояние синтетических объектов и ресурсные метрики.
+Planning and testing run without network access. Preserve the code revision, plan and result files for actual studies. Each result records SHA-256 hashes of the initial state, initial context and each request, model details and fingerprints where available, validated decisions, actual tool receipts, synthetic object state and resource metrics.
 
-## Будущие зачётные испытания
+The Russian-language scenario titles, rubrics, messages, matching expressions and regression fixtures are part of the original experimental dataset. Their exact content is preserved to keep previous measurements comparable.
 
-Перед запуском проверьте бесплатный план и действующие лимиты именно тех учётных записей, которые будут обрабатывать запросы стенда. Для Groq дополнительно требуется включённый ZDR, для Gemini отключённая тарификация. Общие production-квоты требуют транспорта с централизованным учётом и приоритетом текущей деятельности Miss Lea. Стенд принимает такой адаптер через `--transport`; модуль экспортирует `createTransport({row,admission})`, возвращающий функцию `({provider,model,reasoning,body,signal}) => Promise<result>`. Она должна применять подтверждённую политику бесплатных квот и возвращать статус, `retryAt`, usage, доступные резервирования и ответ провайдера.
+## Future scored trials
 
-Для отдельной исследовательской среды существует прямой драйвер официальных API с отдельными ключами, фиксированными моделями и явно бесплатными планами. Допуск представляет собой подтверждение оператора в JSON вида
+Before running, verify the free plan and active limits of the accounts handling the benchmark requests. Groq also requires ZDR and Gemini requires billing to be disabled. Shared production quotas require a transport with centralized accounting and priority for Miss Lea's ongoing activity. The benchmark accepts such an adapter via `--transport`. The module exports `createTransport({row,admission})`, returning a function `({provider,model,reasoning,body,signal}) => Promise<result>`. It must enforce the verified free-quota policy and return status, `retryAt`, usage, available reservations and the provider response.
+
+A separate research environment can use the direct official API driver with dedicated keys, pinned models and explicitly free plans. Admission is an operator attestation in JSON.
 
 ```json
 {
@@ -83,30 +85,36 @@ node benchmark/cli.mjs plan --out bench-plan.json
   "paidFallback": false,
   "zdr": true,
   "isolated": true,
-  "evidence": "Проверяемая запись о тарифе, ZDR и действующих лимитах на дату испытания"
+  "evidence": "Verifiable record of the plan, ZDR and active limits on the trial date"
 }
 ```
 
-Для Cloudflare используется `plan: "workers-free"`, для Gemini `billingEnabled: false`. Для Qwen требуется `preview: true`. При использовании общего охраняемого транспорта укажите `sharedGuarded: true`. Доказательство допуска должно относиться к предоставленным ключам. Прямая проверка тарифа произвольного ключа в API недоступна.
+For Cloudflare use `plan: "workers-free"`; for Gemini use `billingEnabled: false`. Qwen requires `preview: true`. For the shared guarded transport, specify `sharedGuarded: true`. Admission evidence must concern the supplied keys. Direct API verification of the account plan for an arbitrary key is unavailable.
 
-Защищённый операторский адаптер `benchmark-driver.mjs` в приватном репозитории релизов поддерживает `--transport`. Он использует существующую авторизацию оператора, проверку ревизии production, общую квоту Workers AI и Secret Broker для Groq. При активной работе Miss Lea стенд получает отсрочку. Операторский маршрут принимает синтетические запросы только для закреплённых моделей; preview Qwen требует отдельного допуска и лабораторного транспорта. Реальные действия инструментов выполняются локальными заглушками стенда. До зачётного эксперимента используется только офлайн-проверка формата запросов.
+The protected operator adapter `benchmark-driver.mjs` in the private release repository supports `--transport`. It uses existing operator authorization, production revision verification, the shared Workers AI quota and the Secret Broker for Groq. The benchmark is deferred while Miss Lea is active. The operator path accepts synthetic requests for pinned models only. Qwen preview requires separate admission and a laboratory transport. Local fixture adapters perform all tool actions. Prior to a scored experiment, use offline request-format verification.
 
-Ключи отдельной лаборатории загружаются из окружения `MISSLEA_BENCH_GROQ_KEY`, `MISSLEA_BENCH_CF_ACCOUNT` и `MISSLEA_BENCH_CF_TOKEN` либо `MISSLEA_BENCH_GEMINI_KEY`. Секреты и файлы допуска храните вне репозитория. Пример команды будущего одиночного зачётного испытания после подтверждения допуска и авторизации запуска
+Dedicated laboratory keys come from `MISSLEA_BENCH_GROQ_KEY`, `MISSLEA_BENCH_CF_ACCOUNT` and `MISSLEA_BENCH_CF_TOKEN`, or `MISSLEA_BENCH_GEMINI_KEY`. Store secrets and admission files outside the repository. Example of a future single scored trial following confirmed admission and authorization:
 
 ```powershell
 node benchmark/cli.mjs run --live --arm comparison --row groq/openai/gpt-oss-120b/high --case memory-autonomy --admission lab-admission.json --out result-120b-high-memory-1.json
 ```
 
-Стенд требует явного выбора модели, уровня, сценария и уникального файла результата. Автоматический запуск полной матрицы отсутствует. Один результат включает все обращения и действия внутри выбранного сценария. Ошибка или квота сохраняются в самом результате. Нет автоматического перехода на другую модель, который затруднил бы сравнение.
+The benchmark requires explicit selection of model, effort, scenario and a unique result file. It has no automatic full-matrix execution. One result includes all requests and actions within the selected scenario. Errors and quota outcomes are retained in the result. Automatic fallback to another model would interfere with comparison and is disabled.
 
-## Сравнение результатов
+## Comparing results
 
-Офлайн-агрегатор проверяет совпадение исходных состояний и контекстов каждого сопоставляемого сценария. Результаты группируются по модели, уровню и режиму.
+The offline aggregator validates matching initial states and contexts for each compared scenario. Results are grouped by model, effort and arm.
 
 ```powershell
 node benchmark/cli.mjs compare result-120b-high-memory-1.json result-120b-low-memory-1.json --out comparison.json
 ```
 
-Сопоставляйте одинаковые сценарии внутри режима, с одинаковым числом повторов. Варьируйте порядок уровней и распределяйте сравниваемые прогоны по одинаковым условиям квот. Для quality учитывайте объективные проверки результата, подтверждённые операции и их фактическое содержимое, а также ручную слепую оценку точности, уместности, самостоятельности и полноты ответа. Для Dreaming дополнительно доступны результаты штатного семантического gate, пропущенные и лишние источники. Субъективное качество требует независимой проверки.
+Compare identical scenarios within an arm, with equal repeat counts. Vary effort order and distribute trials across equivalent quota conditions. For quality, consider objective outcome checks, confirmed operations and actual content, and manual blind assessment of accuracy, relevance, autonomy and completeness. Dreaming additionally provides the established semantic-gate results and missed or excess sources. Subjective quality requires independent review.
 
-Агрегатор суммирует фактически возвращённые входные, выходные, полные, reasoning и cached tokens, Neurons и сведения о резервировании в отдельных полях. Для каждого показателя есть число обращений с известным и отсутствующим значением. Сумма возвращённых данных при неполном покрытии является нижней границей. Отдельно учитываются время инференса, ожидание квоты и полное время выполнения. Метрики различают обращения к транспорту, локальные отсрочки, заведомо отправленные провайдеру запросы, завершённые генерации и неопределённые попытки. Недостоверные решения, подтверждённые и неуспешные действия помогают исследовать самостоятельность и непродуктивные циклы. Сравнение затрат разных видов производится по соответствующей бесплатной квоте каждого провайдера.
+The aggregator sums actual returned input, output, total, reasoning and cached tokens, Neurons and reservation information in separate fields. Each metric records the number of requests with known or missing values. With incomplete coverage, the sum is a lower bound. It separately records inference time, quota wait and total execution time. Metrics distinguish transport calls, local deferrals, requests known to have reached a provider, completed generations and uncertain attempts. Invalid decisions and confirmed and unsuccessful actions help examine autonomy and unproductive cycles. Compare resource costs against the relevant free quota of each provider.
+
+## Repository language check
+
+CI checks English documentation and source text for Cyrillic characters. The exact multilingual lines recorded in [the approval manifest](../../scripts/multilingual-fixtures.json) are limited to original synthetic benchmark inputs, multilingual regression fixtures and the credential-redaction pattern. The manifest uses SHA-256 of each UTF-8 line without its line terminator, keyed by repository-relative path. This preserves literal scenario data and matching expressions. New or modified multilingual fixture lines require explicit review and a corresponding digest update. Added Cyrillic prose, duplicated approved lines and unused approvals fail CI. Documentation has no multilingual line exemptions.
+
+The language-check regression test runs in CI before the repository scan.

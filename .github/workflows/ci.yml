@@ -16,6 +16,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - run: node --test scripts/check-english.test.mjs
       - run: node scripts/check-english.mjs
       - run: node --check site/app.mjs && node site/check.mjs
       - run: npm ci --ignore-scripts --no-fund --no-audit
