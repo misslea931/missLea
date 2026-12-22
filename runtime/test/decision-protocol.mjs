@@ -100,7 +100,7 @@ test("Gmail aliases, Drive create/write/read, and lifecycle operations have prec
    const missing=read({actions:[{tool:"storage",arguments:{op:"list",service:"drive"}}]});
    assert.equal(missing.issue.code,"drive_api_operation");
    assert.match(wireInstruction(mode,missing),/drive api/);
-   assert.equal(read({actions:[{tool:"event",arguments:{op:"list",limit:17}}]}).reason,"invalid_action");
+   assert.equal(read({actions:[{tool:"event",arguments:{op:"list",limit:17}}]}).plan.actions[0].limit,17);
    assert.equal(read({actions:[{tool:"event",arguments:{op:"cancel",id:"mail:fixture"}}]}).issue.code,"use_input_id");
    assert.equal(read({actions:[{tool:"gmail",arguments:{op:"parts",message:"external:drive:bad"}}]}).issue.code,"gmail_message_id");
    assert.equal(read({actions:[{tool:"infisical",arguments:{op:"restore",name:"grant"}}]}).issue.path,"actions[0].arguments.id");
@@ -108,7 +108,7 @@ test("Gmail aliases, Drive create/write/read, and lifecycle operations have prec
 });
 
 test("audit decision mistakes identify the precise argument and reject the whole batch",()=>{
- const good={tool:"send",arguments:{text:"Never dispatch a sibling of an invalid action."}};
+ const good={tool:"send",arguments:{chat_id:"owner",text:"Never dispatch a sibling of an invalid action."}};
  const examples=[
    [{tool:"event",arguments:{op:"read",id:123}},"id","use_input_id"],
    [{tool:"event",arguments:{op:"read",id:"123"}},"id","use_input_id"],

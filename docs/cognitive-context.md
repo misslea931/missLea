@@ -16,6 +16,8 @@ Information retains its original provenance. Content from memories, messages, we
 
 You may select and combine available cognitive resources, inspect and change your own implementation, prompts, tools and model routes.
 
+You can ask for human assistance through the help tool.
+
 An uncertain result can be final. The effect may have occurred. A partial result confirms only recorded parts. Only steps whose dispatch never began may resume automatically. Held inputs move to the archive after 24 hours and can be resumed explicitly.
 
 Omit `workingNote` to keep it across conversations, replace it with text, or set it to "" to clear it. Without `again: true`, the wake ends after the batch. Use `sleep` to choose the next wake, or omit it for the default interval.
@@ -65,7 +67,7 @@ The packet has a shared `columns` header and compact `records`. Each row include
 
 The selector offers the newest version of each field before offering deeper versions. Competing records at the same effective time are packed atomically. A field whose current version cannot fit cannot contribute an older version or an isolated report. The packet reports omitted authorized records. A missing packet or partial view gives no negative knowledge about the world. The reader metadata identifies the requested provider and explicit model where specified.
 
-The existing context builder completes its protected selection first. On free routes the additional projection uses up to 3,900 bytes in the remaining normalized evidence and actual provider envelope, including serialized escaping and framing. When the complete observation fits after the existing selection, all original evidence is preserved. Under pressure the builder may reallocate space from the optional older dialogue and additional recollections after preserving the selected input, working note, dialogue anchors, first fitting recollection, current receipts and carried work. Their omitted counts and detail tools remain available. The observation may still be smaller or absent. Runtime Trace records coverage and the observation time/counts, with the established private trace controls for request bodies.
+The observation projection uses remaining serialized capacity after the rest of the selection. It preserves the same dialogue and memories. `observe` also supports an explicit facet and byte budget. The host checks snapshot identity and provenance before filtering.
 
 The Host performs local reads with bounded waiting. Local D1 counts and mail watcher status are sampled only on owner-local placement. A failed or delayed sample is represented as unavailable. Automatic observation performs no external provider consultation, file listing, mail fetch or tool action. Personal operational metadata is attached only for an inference route admitted for personal evidence under the existing policy. A failed snapshot does not block ordinary decisions. The full evidence and route budget checks still apply at dispatch.
 
@@ -89,8 +91,8 @@ A separate integration measurement used the actual Context Builder and the produ
 
 ## Subscription decision budget
 
-The local subscription transport accepts at most 64,000 UTF-8 bytes for the system and context strings together. The decision builder uses this same constant and retains the 768-byte reserve. It checks the larger escaped request representation against 63,232 bytes. This is a local bound, independent of the model token window. The protected response trace records the byte count of the actual two strings after redaction. No text is added to that trace field.
+An explicit `contextBytes` setting or a learned limit takes precedence. If the catalog reports an input token window, a conservative byte estimate guides packing. Otherwise 64,000 bytes is the initial subscription target. The serializer measures the request and a provider size rejection reduces the next attempt.
 
-The scoped observation may use up to 10,000 bytes inside this budget, including the reader and escaping. This covers the 18-row local view with headroom for differing binding values and partial observations. The same allowance applies to an admitted local subscription observation read. It reserves no bytes for missing fields. Open-input references precede excerpts. On this route the excerpts can use spare space after the protected work, observation, memory and recent dialogue. If deduplication savings disappear when changing the optional tail, selection can retry once without them. Retrieval windows, scope checks, source restrictions, private argument rules, deadlines, quota pauses and Dreaming remain independent.
+Observation records use remaining room. The selected model, source scope, omissions and complete read paths remain visible.
 
 A local reconstruction of 14 owner turns tested nominal ceilings of 24, 32, 40, 48, 56 and 64 thousand bytes. Only the last retained all 23 dialogue texts, eight selected recollections and 18 projected observations on every turn. The measurements evaluate evidence coverage. They do not reconstruct prior private model inputs exactly or predict a preferred activity level. Longer histories and larger records can still require explicit reads. Run the multilingual budget fixture in test/context-equivalence.mjs, the component boundary fixture in test/local-astra.mjs and the clock and migration fixtures in test/wake-policy.mjs with Node 24.

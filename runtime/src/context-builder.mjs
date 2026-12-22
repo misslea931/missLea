@@ -1,4 +1,4 @@
-import {subscriptionRequestBytes,subscriptionObservationBytes} from "./astra-route.mjs";
+import {subscriptionRequestBytes} from "./astra-route.mjs";
 import {dispatchState} from "./progress.mjs";
 import {isProtectedTraceTool} from "./trace.mjs";
 import {protectInference} from "./inference-policy.mjs";
@@ -73,7 +73,7 @@ export function resolveReply(action,events){
 }
 
 export function recallQuery(events){
- return events.flatMap(e=>e.text?[e.text]:[]).join(" ").slice(0,800);
+ return events.flatMap(e=>e.text?[e.text]:[]).join(" ");
 }
 
 export function requestBody(route,system,context,model){
@@ -92,6 +92,10 @@ function outbound(action,result){
    const confirmedChars=result?.receipts?.reduce((sum,row)=>sum+(row.chars??0),0)??0;
    const sent=result?.ok===true?action.text:action.text.slice(0,confirmedChars);
    return {chatId:action.chat_id,attempted:{text:action.text},delivered:sent?{text:sent}:undefined};
+ }
+ if(action.action==="gmail"&&action.op==="send"){
+   const body={recipient:action.to,threadId:action.threadId,text:action.text,mimeFile:action.mimeFile};
+   return {channel:"gmail",attempted:body,delivered:result?.value?.status>=200&&result.value.status<300?body:undefined};
  }
  if(action.action==="telegram"&&/^send/i.test(action.method)){
    const text=action.body?.text??action.body?.caption;
@@ -144,18 +148,8 @@ function inputReference(event){
    read:inputId?{tool:"event",op:"read",id:inputId}:undefined};
 }
 
-function selectInputs(events,segment,room,budget){
- const triggers=new Set((segment?.triggerEventIds??[]).map(String));
- const ranked=events.map((event,index)=>{
-   const priority=triggers.has(String(event.inputId))||triggers.has(String(event.id))?3:
-     event.delivery?.state==="new"?2:event.role==="owner"?1:0;
-   return {event,index,priority,reference:inputReference(event)};
- }).sort((a,b)=>b.priority-a.priority||(a.priority>=2?b.index-a.index:a.index-b.index));
- const first=ranked[0];
- if(first){
-   const withFirst=ranked.reduce((sum,row)=>sum+size(row===first?row.event:row.reference)+1,0);
-   if(withFirst<=room)budget=Math.max(budget,withFirst);
- }
+function selectInputs(events,budget){
+ const ranked=events.map((event,index)=>({event,index,reference:inputReference(event)}));
  let used=0;
  const included=[];
  for(const {event,index,reference} of ranked){
@@ -165,7 +159,6 @@ function selectInputs(events,segment,room,budget){
    used+=base;
  }
  // Reserve every selected ID before spending space on any single body.
- // Spend the remaining space in priority order, beginning with the trigger.
  for(const selected of included){
    const {event,base}=selected;
    const extra=size(event)+1-base;
@@ -242,7 +235,7 @@ function fitNote(progress,room,protectedBytes){
  const cost=value=>size({progress:value})+1;
  const used=note.length>room?Infinity:cost({workingNote:note});
  if(used<=room-protectedBytes)return {progress,used};
- const budget=Math.floor(room/3);
+ const budget=Math.max(0,room-protectedBytes);
  const page=end=>{
    if(/[\uDC00-\uDFFF]/u.test(note[end]??""))end--;
    return {workingNote:note.slice(0,end),workingNotePage:{length:note.length,nextOffset:end,
@@ -257,7 +250,7 @@ function fitNote(progress,room,protectedBytes){
  return {progress:{...progress,...partial},used:cost(partial)};
 }
 
-const latest=(array,limit=24)=>array.slice(-limit).reverse();
+const latest=array=>array.slice().reverse();
 // When a search result is too large to include, keep the actual record IDs
 // distinguishable from the work receipt's actionId. The exact result is still
 // retrievable by its work reference, and each record by its memory reference.
@@ -386,7 +379,7 @@ export function shareContent(selection){
 }
 
 function selectContext({job,iteration,events,decisions,receipts,history,memories,system,candidate,serializeRequest,
- evidenceSystem,restrictedContext,reduction=1,progress,cognitiveSnapshot,cognitiveReader},extra=0,includeObservations=false){
+ evidenceSystem,restrictedContext,reduction=1,progress},extra=0){
  const route=candidate.profile||candidate.origin||candidate.handle?"custom":candidate.provider;
  const configured=candidate.contextBytes;
  const serialize=serializeRequest??(encoded=>requestBody(route,system,encoded,candidate.model));
@@ -406,9 +399,9 @@ function selectContext({job,iteration,events,decisions,receipts,history,memories
  const wireOverhead=actualFraming-evidenceFraming;
  const defaultMaximum=subscription?nominal:normalized&&route!=="custom"?Math.min(maxForRoute,24000+Math.max(0,wireOverhead)):
    route==="groq"?24000:route==="gemini"?32000:24000;
- const maximum=Number.isSafeInteger(configured)?Math.max(8000,Math.min(maxForRoute,configured)):defaultMaximum;
- const ceiling=maximum-768;
- const evidenceCeiling=normalized?Math.min(nominal-768,ceiling-wireOverhead):ceiling;
+ const maximum=Number.isSafeInteger(configured)&&configured>0?configured:defaultMaximum;
+ const ceiling=subscription?maximum:maximum-768;
+ const evidenceCeiling=subscription?ceiling-wireOverhead:normalized?Math.min(nominal-768,ceiling-wireOverhead):ceiling;
  const priorRoute=normalized&&restrictedContext===false?"shared":route;
  const previous=job.carry??{decisions:[],receipts:[]};
  const segment=job.segment&&{index:job.segment.index,trigger:job.segment.trigger,recovering:job.segment.recovering,
@@ -425,19 +418,17 @@ function selectContext({job,iteration,events,decisions,receipts,history,memories
  const frame=bytes(JSON.stringify(measure(JSON.stringify(context))));
  let room=Math.max(0,evidenceCeiling-frame+extra);
  const referenceBytes=events.reduce((sum,event)=>sum+size(inputReference(event))+1,0);
- const note=fitNote(progress,room,progress?.workingNote?
-   Math.min(room/2,referenceBytes+size(events)+size(receipts.slice(-1))):0);
+ const currentReceipt=receipts.length?size(receiptReference(receipts.at(-1),false))+1:0;
+ const bodies=size(events)+size(receipts.slice(-1));
+ const note=fitNote(progress,room,bodies<room?bodies:referenceBytes+currentReceipt);
  const noteBytes=note.used;
- const inputRoom=Math.max(0,room-Math.min(noteBytes,room));
- const normalSituation=Math.floor(inputRoom*(events.length?(receipts.length?0.46:0.67):0));
- const situationBudget=Math.max(normalSituation,Math.min(referenceBytes,inputRoom));
- const {entries:included,used:inputBytes}=selectInputs(events,job.segment,inputRoom,situationBudget);
+ const {entries:included,used:inputBytes}=selectInputs(events,Math.max(0,room-noteBytes-currentReceipt));
  room-=inputBytes;
  for(const entry of included){
    const field=!entry.delivery||entry.delivery.state==="new"?"newEvents":"pendingEvents";
    context.situation[field].push(entry);
  }
- room-=fitProgress(note.progress,context.work,Math.max(Math.min(room,noteBytes),Math.floor(room*0.2)));
+ room-=fitProgress(note.progress,context.work,Math.max(0,room-currentReceipt));
  if(job.openWork?.length){
    const {items,used}=selectOpenWork(job.openWork,room,subscription);
    if(items.length){
@@ -456,11 +447,11 @@ function selectContext({job,iteration,events,decisions,receipts,history,memories
  const openTurn=recentHistory.findLast(turn=>turn.workOpen);
  const anchors=[...new Set([newestTurn,counterpart,openTurn].filter(Boolean))];
  const receiptFloor=essentials.reduce((sum,item)=>sum+size(receiptReference(item,false))+1,0);
- const carriedWork=latest(previous.receipts,12);
+ const carriedWork=latest(previous.receipts);
  const carryFloor=carriedWork.length?size(priorChoices(carriedWork[0],priorRoute).at(-1))+1:0;
  const aboveCarry=()=>Math.max(0,room-carryFloor);
  const anchorCapacity=()=>Math.floor(Math.max(0,aboveCarry()-receiptFloor)*reduction);
- const includedHistory=new Set(),includedMemory=new Set();
+ const includedHistory=new Set();
  const addExact=(item,target,selected)=>{
    const cost=size(item)+1;
    if(cost>anchorCapacity())return;
@@ -469,19 +460,17 @@ function selectContext({job,iteration,events,decisions,receipts,history,memories
    room-=cost;
  };
  for(const anchor of anchors)addExact(anchor,context.history.pastDialogue,includedHistory);
- const firstMemory=memories.find(row=>!row.partial&&size(row)+1<=anchorCapacity());
- if(firstMemory)addExact(firstMemory,context.memory.recollections,includedMemory);
  const choices=receipt=>{
    const duplicate=receipt.result!==undefined&&["reused","unchanged"].includes(receipt.observation?.kind)&&
      context.work.receipts.find(row=>row.result!==undefined&&JSON.stringify(row.result)===JSON.stringify(receipt.result));
    return duplicate?[{...receiptReference(receipt),sameResultAs:duplicate.actionId}]:receiptChoices(receipt);
  };
- const essentialRoom=Math.min(aboveCarry(),Math.max(Math.floor(room*0.72),receiptFloor));
+ const essentialRoom=aboveCarry();
  room-=append(essentials,context.work.receipts,essentialRoom,choices);
  const repeats=new Set(["reused","unchanged"]);
  const workItems=latest(receipts).filter(receipt=>!essentials.includes(receipt)&&!repeats.has(receipt.observation?.kind));
- room-=append(workItems,context.work.receipts,Math.floor(aboveCarry()*0.5),choices);
- room-=append(latest(decisions,8),context.work.decisions,Math.min(aboveCarry(),1800),decision=>
+ room-=append(workItems,context.work.receipts,aboveCarry(),choices);
+ room-=append(latest(decisions),context.work.decisions,aboveCarry(),decision=>
    [decision,{...decision,actions:decision.actions.map(({actionId,action,op,arguments:args,argumentsFrom})=>{
      const receipt=context.work.receipts.find(row=>row.actionId===actionId&&row.arguments!==undefined);
      return receipt&&args&&JSON.stringify(receipt.arguments)===JSON.stringify(args)?
@@ -489,38 +478,22 @@ function selectContext({job,iteration,events,decisions,receipts,history,memories
    })}]);
  context.work.receipts.sort((a,b)=>a.iteration-b.iteration||a.index-b.index);
  context.work.decisions.reverse();
- const carryBudget=Math.min(room,Math.max(carryFloor,Math.floor(room*0.48)));
+ const carryBudget=room;
  const usedCarry=append(carriedWork,context.work.previous.actions,carryBudget,row=>priorChoices(row,priorRoute));
  room-=usedCarry;
- room-=append(latest(previous.decisions,4),context.work.previous.decisions,Math.min(room,500),item=>[item]);
+ room-=append(latest(previous.decisions),context.work.previous.decisions,room,item=>[item]);
  const carryOrder=new Map(previous.receipts.map((row,index)=>[row.id,index]));
  context.work.previous.actions.sort((a,b)=>carryOrder.get(a.id)-carryOrder.get(b.id));
  context.work.previous.decisions.reverse();
  context.work.previous.more||=previous.receipts.length>context.work.previous.actions.length;
  room=Math.floor(room*reduction);
- // Under pressure give the local observation a share of the remaining space
- // before the optional older dialogue and additional recollections. The input,
- // note, anchors, current receipts and carried work have already been selected.
- if(includeObservations&&cognitiveSnapshot&&room>0){
-   try{
-     const describe=view=>cognitiveReader?{...view,reader:cognitiveReader}:view;
-     const cost=view=>size({observations:protectInference(describe(view))})+1;
-     const view=projectCognitiveView(cognitiveSnapshot,{budget:Math.min(subscription?subscriptionObservationBytes:3900,room),measure:cost});
-     if(view?.records.length){
-       context.observations=describe(view);
-       room-=cost(view);
-     }
-   }catch{}
+ // Alternate available records. No class receives a fixed byte share or a guaranteed slot.
+ const turns=recentHistory.filter(row=>!includedHistory.has(row));
+ for(let i=0;room>0&&i<Math.max(turns.length,memories.length);i++){
+   if(turns[i])room-=append([turns[i]],context.history.pastDialogue,room,row=>[row,historyReference(row)]);
+   if(memories[i])room-=append([memories[i]],context.memory.recollections,room,
+     row=>row.partial?[memoryReference(row)]:[row,memoryReference(row)]);
  }
- const remainingHistory=recentHistory.filter(row=>!includedHistory.has(row));
- const remainingMemory=memories.filter(row=>!includedMemory.has(row));
- const usedMemory=append(remainingMemory,context.memory.recollections,
-   Math.floor(room*(remainingHistory.length?0.34:1)),row=>row.partial?[memoryReference(row)]:[row,memoryReference(row)]);
- room-=usedMemory;
- room-=append(remainingHistory,context.history.pastDialogue,room,row=>[row,historyReference(row)]);
- const shownMemory=new Set(context.memory.recollections.map(row=>row.id));
- room-=append(remainingMemory.filter(row=>!shownMemory.has(row.id)),context.memory.recollections,room,
-   row=>row.partial?[memoryReference(row)]:[row,memoryReference(row)]);
  // Held work stays addressable. Optional excerpts use only residual space
  // after current inputs, evidence, recent dialogue and recollections.
  if(subscription)fillOpenPreviews(job.openWork,context.work.openInputs,room);
@@ -550,7 +523,7 @@ function selectContext({job,iteration,events,decisions,receipts,history,memories
  const visibleInputIds=included.filter(e=>e.inputId).map(e=>e.inputId);
  const quietEligibleInputIds=included.filter(e=>e.inputId&&!e.detailsOmitted&&!e.textTruncated).map(e=>e.inputId);
  return {context,serialize,maxRequestBytes:ceiling,omitted,fidelity,
-   evidenceCeiling,wireOverhead,capacityLimited:normalized&&evidenceCeiling<nominal-768,
+   evidenceCeiling,wireOverhead,capacityLimited:subscription?ceiling<nominal:normalized&&evidenceCeiling<nominal-768,
    visibleInputIds,quietEligibleInputIds};
 }
 
@@ -573,28 +546,7 @@ export function buildContext(input){
      selected=expanded;
    }
  }
- const supplemental=appendCognitiveView(selected,input);
- if(!input.cognitiveSnapshot)return supplemental;
- const firstView=JSON.parse(supplemental.encoded).observations;
- if(firstView&&firstView.omitted===0&&firstView.records?.length)return supplemental;
- // When everything already fits, preserve the original selection exactly.
- // Otherwise retry packing only the optional tail with a bounded observation
- // allowance. Preserve the same earlier selection and enforce both ceilings.
- const extra=selected===baseline?0:baseline.fidelity.duplicateBytes;
- const route=input.candidate.profile||input.candidate.origin||input.candidate.handle?"custom":input.candidate.provider;
- // Sharing savings can disappear when a duplicate leaves the optional tail.
- // Retry once without spending those savings before dropping observations.
- for(const allowance of extra&&route==="subscription"?[extra,0]:[extra]){
-   const withView=encode(selectContext(input,allowance,true));
-   const secondView=JSON.parse(withView.encoded).observations;
-   if(!secondView||secondView.records.length<=(firstView?.records?.length??0))continue;
-   const normalized=typeof input.evidenceSystem==="string"?requestBody("cloudflare",input.evidenceSystem,withView.encoded):
-     (input.serializeRequest??(encoded=>requestBody(route,input.system,encoded,input.candidate.model)))(withView.encoded);
-   if(withView.inputBytes>withView.maxRequestBytes||bytes(JSON.stringify(normalized))>withView.evidenceCeiling)continue;
-   withView.fidelity.reinvestedBytes=allowance?Math.max(0,withView.inputBytes-baseline.inputBytes):0;
-   return withView;
- }
- return supplemental;
+ return appendCognitiveView(selected,input);
 }
 
 // The existing selection is immutable here. Its input, note, continuity and
@@ -607,7 +559,7 @@ function appendCognitiveView(selected,input){
    encoded=>requestBody("cloudflare",input.evidenceSystem,encoded):serialize;
  const normalizedBytes=bytes(JSON.stringify(measure(selected.encoded)));
  const context=JSON.parse(selected.encoded);
- const budget=Math.min(route==="subscription"?subscriptionObservationBytes:3900,selected.maxRequestBytes-selected.inputBytes,selected.evidenceCeiling-normalizedBytes);
+ const budget=Math.min(selected.maxRequestBytes-selected.inputBytes,selected.evidenceCeiling-normalizedBytes);
  if(budget<=0)return selected;
  const describe=view=>input.cognitiveReader?{...view,reader:input.cognitiveReader}:view;
  const encode=view=>JSON.stringify({...context,observations:protectInference(describe(view))});

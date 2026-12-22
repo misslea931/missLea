@@ -193,17 +193,17 @@ test("quota pause survives a recreated component, probes once and reopens after 
  const [result,second]=await Promise.allSettled([resumed.complete(request),resumed.complete({...request,mode:"dreaming"})]);
  assert.equal(result.value.model,astraModel);
  assert.equal(result.value.raw,'{"actions":[]}');
- assert.equal(second.reason.code,"astra_busy");
- assert.equal(attempts,2);
+ assert.equal(second.value.model,astraModel);
+ assert.equal(attempts,3);
  assert.equal(state.value.pause,null);
 });
 
-test("SIWC catalog accepts extended model metadata and selects only visible model IDs",async()=>{
+test("SIWC catalog accepts extended model metadata without treating display visibility as authority",async()=>{
  const result=await listModels("fixture-token",async()=>Response.json({models:[
    {slug:"hidden-fixture",visibility:"hidden"},
    {slug:astraModel,visibility:"list",metadata:"x".repeat(300_000)}
  ]}));
- assert.deepEqual(result,[astraModel]);
+ assert.deepEqual(result,["hidden-fixture",astraModel]);
 });
 
 test("SIWC validates completed SSE without a media-type header and rejects unrelated formats",async()=>{
@@ -257,9 +257,11 @@ test("the Windows launcher binds the Responses component into a loopback Workerd
  state.value.billing={clientId,creditsDisabled:true,appLimitBelow100:false};
  assert.equal((await runtime.dispatchFetch("https://local/fixture")).status,200);
  state.value.billing={clientId,creditsDisabled:false,appLimitBelow100:false};
+ assert.equal((await runtime.dispatchFetch("https://local/fixture")).status,200);
+ state.value.modes=[];
  const denied=await runtime.dispatchFetch("https://local/fixture");
  assert.equal(denied.status,403);
- assert.equal(requests,2);
+ assert.equal(requests,3);
 });
 
 test("only owner foreground and autonomous wakes retain local authority across continuations",()=>{
@@ -296,7 +298,7 @@ test("only exact direct-owner history and verified public source can become cons
  assert.deepEqual(JSON.parse(data.context),{ownerInputs:[{inputId:owner.inputId,text}],architecture:{path:"runtime/src/agent.mjs",sha,
    offset:0,nextOffset:null,text:"public source fixture"}});
  assert.deepEqual(calls,[`https://raw.githubusercontent.com/misslea931/missLea/${sha}/runtime/src/agent.mjs`]);
- assert.equal(await subscriptionEvidence({path:"runtime/src/secret-unknown.mjs"},[owner],ownerId,sha,fetcher),null);
+ assert.equal(await subscriptionEvidence({path:"runtime/src/../private"},[owner],ownerId,sha,fetcher),null);
  assert.equal(await subscriptionEvidence({sourceIds:["telegram:999"]},[owner],ownerId,sha,fetcher),null);
  assert.equal(await subscriptionEvidence({path:"runtime/src/agent.mjs"},[owner],ownerId,"unknown",fetcher),null);
  assert.equal(calls.length,1);
@@ -420,6 +422,54 @@ test("the actual restored Host admits owner evidence and local routines while th
  assert.equal(submitted.some(body=>JSON.stringify(body).includes("Verified public architecture.")),true);
 });
 
+test("an inadmissible arrival cannot consume a separately due subscription wake",async t=>{
+ const require=createRequire(import.meta.url);
+ const {Miniflare,convertV4MiniflareOptions}=createRequire(require.resolve("wrangler"))("miniflare");
+ const script=(await build({entryPoints:[fileURLToPath(new URL("fixtures/subscription.mjs",import.meta.url))],
+   bundle:true,external:["cloudflare:workers"],format:"esm",write:false,platform:"browser"})).outputFiles[0].text;
+ const token="local-fixture-token", submitted=[],publicReads=[],sha="a".repeat(40);
+ const model="gpt-6-luna",effort="medium";
+ const provider=createLocalAstra(profile(),{fetcher:async(url,options)=>{
+   if(url.endsWith("/models"))return Response.json({models:[{visibility:"list",slug:model,supported_reasoning_levels:[{effort}]}]});
+   submitted.push(JSON.parse(options.body));
+   return stream([completed(model)]);
+ }});
+ const options=bindLocalAstra({workers:[{name:"host",modules:true,cf:false,compatibilityDate:"2026-11-16",script,
+   bindings:{LOCAL_SUBSCRIPTION_ONLY:"yes",DEMO_ADMIN_TOKEN:token,TELEGRAM_OWNER_ID:"42",TELEGRAM_WEBHOOK_SECRET:token,TELEGRAM_BOT_TOKEN:"fixture",DEMO_SOURCE_SHA:sha},
+   outboundService:async request=>{publicReads.push(request.url);return request.url===`https://raw.githubusercontent.com/misslea931/missLea/${sha}/runtime/src/agent.mjs`?
+     new Response("Verified public architecture."):new Response("unavailable",{status:404});},
+   d1Databases:{MEMORY_DB:"subscription-fixture"},durableObjects:{FirstDemo:{className:"SubscriptionFixture",useSQLite:true}}
+ }]},"host",provider);
+ const mf=new Miniflare(convertV4MiniflareOptions(options));
+ t.after(()=>mf.dispose());
+ const db=await mf.getD1Database("MEMORY_DB");
+ await migrate(db);
+ const space=await mf.getDurableObjectNamespace("FirstDemo");
+ const host=space.getByName("first-goal-free-v1");
+ await host.seedFresh();
+ const post=async(id,sender,text="Synthetic fixture")=>mf.dispatchFetch("https://local/telegram",{method:"POST",headers:{"x-telegram-bot-api-secret-token":token},
+   body:JSON.stringify({update_id:id,message:{text,from:{id:sender,is_bot:false},chat:{id:sender,type:"private"}}})});
+ const wait=async(n,target=host)=>{
+   for(let i=0;i<100;i++){
+     const results=await target.results();
+     if(results?.length===n&&!(await target.status()).hasInFlight)return results.at(-1);
+     await delay(100);
+   }
+   assert.fail("Local fixture wake did not finish: "+JSON.stringify({results:(await target.results())?.length,status:await target.status()}));
+ };
+
+ const before=await host.status();
+ assert.equal((await (await post(12,43,"non-owner material")).json()).accepted,true);
+ assert.equal((await host.status()).nextAt,before.nextAt);
+ await host.scheduleBackground();
+ const result=await wait(1);
+ assert.equal(result.mode,"wake");
+ assert.equal(result.role,undefined);
+ assert.ok(result.consultation.raw);
+ assert.equal((await host.status()).lifecycle.held,1);
+ assert.equal(JSON.stringify(submitted).includes("non-owner material"),false);
+});
+
 test("subscription-only routing uses Astra low, honors explicit fixed choices, and never invokes free inference",async()=>{
  const {readModelRoutes,dreamRoutes,infer,privateInferenceRoutes}=await import("../src/llm-router.mjs");
  const env={LOCAL_SUBSCRIPTION_ONLY:"yes",AI:{run(){throw Error("free provider called");}}};
@@ -433,10 +483,11 @@ test("subscription-only routing uses Astra low, honors explicit fixed choices, a
  const requested={provider:"subscription",model:"gpt-6.2-sol",effort:"high"};
  const choices=await readModelRoutes(async()=>({value:[{provider:"gemini"},requested]}),undefined,[],true);
  assert.deepEqual(choices,[requested]);
- assert.equal(dreamRoutes(env,choices)[0].model,requested.model);
+ assert.equal(dreamRoutes(env,choices)[0].model,astraModel);
+ assert.equal(dreamRoutes(env,[{...requested,dreaming:true}])[0].model,requested.model);
 });
 
-test("subscription component bounds UTF-8 bytes before inference and retains authorization",async()=>{
+test("the context packing target is not a second API input limit",async()=>{
  const state=profile();
  let calls=0;
  const provider=createLocalAstra(state,{fetcher:async(url,options)=>{
@@ -445,9 +496,9 @@ test("subscription component bounds UTF-8 bytes before inference and retains aut
    return stream([completed()]);
  }});
  const context="\u2600".repeat(21333);
- await assert.rejects(provider.complete({...request,system:"xx",context}),{code:"invalid_local_decision"});
- assert.equal(calls,0);
- assert.equal((await provider.complete({...request,system:"x",context})).usage,12);
+ assert.equal((await provider.complete({...request,system:"xx",context})).usage,12);
  assert.equal(calls,1);
+ assert.equal((await provider.complete({...request,system:"x",context})).usage,12);
+ assert.equal(calls,2);
  assert.equal(state.value.pause,null);
 });

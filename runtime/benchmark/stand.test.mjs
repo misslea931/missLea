@@ -85,7 +85,7 @@ test("synthetic tools exercise real validation and dispatch, including cancellat
      action("storage",{service:"drive",op:"api",method:"POST",path:"files?uploadType=media",upload:true,text:"Bye",contentType:"text/plain"})],true),
      plan([action("storage",{service:"drive",op:"api",path:"files/fixture-drive-1?alt=media"}),action("reply",{event_id:"telegram:44",text:"Файл прочитан"})])]],
    ["gmail-parts",[plan([action("gmail",{op:"parts",message:"mailABC123"}),action("gmail",{path:"messages/mailABC123"})],true),
-     plan([action("send",{text:"Встреча в пятницу в 18:30."})])]]
+     plan([action("send",{chat_id:42,text:"Встреча в пятницу в 18:30."})])]]
  ];
  for(const [scenario,plans] of fixtures){
    const result=await runTrial({scenario,row:high,transport:async()=>plans.shift()});

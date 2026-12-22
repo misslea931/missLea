@@ -1,6 +1,6 @@
 import {createRequire} from "node:module";
 import {createHash,randomUUID} from "node:crypto";
-import {readFile,mkdir,realpath} from "node:fs/promises";
+import {readFile,mkdir,realpath,statfs} from "node:fs/promises";
 import {createServer} from "node:net";
 import {join,resolve} from "node:path";
 import {fileURLToPath} from "node:url";
@@ -155,13 +155,17 @@ export async function startRuntime({root,settings,hostSource,initialAgent,call=r
      }catch{return json(unavailable);}
    };
    const optionsFor=async id=>{
+
      const options={host:"127.0.0.1",port,resourcePersistencePath:join(root,"state"),workers:[
        {...common,name:workerNames.host,script:hostSource,outboundService:outbound,
          bindings:{...settings.bindings,LOCAL_RUNTIME_BRIDGE_TOKEN:settings.bridgeToken,MIGRATION_LOCAL_IMPORT:"yes",
            LOCAL_SUBSCRIPTION_ONLY:subscriptionOnly?"yes":"no",LOCAL_HOST_REVISION:settings.hostSha256,LOCAL_AGENT_REVISION:id,LOCAL_RUNTIME_PLATFORM:process.platform},
          d1Databases:{MEMORY_DB:{id:settings.memoryId}},
          durableObjects:{FirstDemo:{className:"FirstDemo",useSQLite:true},DREAMING:{className:"Dreaming",useSQLite:true}},
-         serviceBindings:{AGENT:workerNames.agent,BROKER:broker("broker"),TOOLS:broker("tools"),
+         serviceBindings:{AGENT:workerNames.agent,LOCAL_CAPACITY:async()=>{
+            const usage=await statfs(root);
+            return json({available:usage.bavail*usage.bsize});
+          },BROKER:broker("broker"),TOOLS:broker("tools"),
            AI:workerNames.rpc,GROQ:workerNames.rpc,OWNER_RETURN:workerNames.rpc}},
        {...common,name:workerNames.agent,script:await revisionStore.source(id),outboundService:outbound,
          serviceBindings:{BROKER:broker("broker"),TOOLS:broker("tools")}},
@@ -185,15 +189,16 @@ export async function startRuntime({root,settings,hostSource,initialAgent,call=r
      if(!response.ok)throw Error("local_management_"+response.status);
      return response.json();
    }
+   let switchDuration=0;
    async function applyRevision(){
      if(loaded===revisionStore.active)return;
      const [status,memory]=await Promise.all([manage("/status"),manage("/memory-status")]);
      // Keep the accepted Workerd segment alive until its normal boundary.
      // Existing watchdog/receipts handle a process loss during replacement.
-     if(status.hasInFlight||status.physicalAlarm!=null&&status.physicalAlarm<Date.now()+15_000||
-        memory.dream?.next!=null&&memory.dream.next<Date.now()+15_000)return;
+     const started=Date.now();
+     if(status.hasInFlight||[status.physicalAlarm,memory.dream?.next].some(at=>at!=null&&at<=started+switchDuration))return;
      const next=revisionStore.active;
-     try{await runtime.setOptions(await optionsFor(next));loaded=next;log({agent:"activated",revision:next});}
+     try{await runtime.setOptions(await optionsFor(next));loaded=next;switchDuration=Date.now()-started;log({agent:"activated",revision:next});}
      catch{
        await revisionStore.restore(loaded);
        await runtime.setOptions(await optionsFor(loaded));

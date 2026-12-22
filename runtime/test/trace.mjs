@@ -138,7 +138,7 @@ test("shorthand, canonical actions, identity instruction and no implicit replay"
  assert.equal(a.inputs[0].system.split("\n")[0],"You are Miss Lea. Decisions about your goals and actions are yours.");
  assert.ok(a.inputs[0].system.includes("Credentials are managed by the broker."));
  assert.match(a.inputs[0].system.split("\n").at(-1),/^sleep\(/);
- assert.deepEqual((await play([{action:"send",text:"hello"}],[],true)).sends,["hello"]);
+ assert.deepEqual((await play([{action:"send",chat_id:"owner",text:"hello"}],[],true)).sends,["hello"]);
  assert.deepEqual(decode({remember:"idea"}).plan.actions,[{action:"remember",text:"idea"}]);
  for(const x of [{},{actions:[]},'{"actions":[],"again":false}']){
    const quiet=await play([x]);
@@ -171,7 +171,7 @@ test("paged inputs and intentions are available only in the private decision con
 test("reject ambiguous or malformed batches before any side effects",async()=>{
  const send={action:"reply",text:"hello"};
  for(const x of ['{','[]','{"reply":"first","repl\\u0079":"second"}',{"reply":"hi",remember:"idea"},
-   {message:"hello"},{reply:"hi",chat_id:42},{reply:" "},{actions:[],action:"send",text:"hello"},
+   {message:"hello"},{reply:"hi",chat_id:42},{reply:" "},{actions:[],action:"send",chat_id:"owner",text:"hello"},
    {...send,chatId:42},{actions:[send,null]},{actions:[send,{reply:"hi"}]},
    {actions:[send,{action:"remember"}]},{actions:[send,{action:"bogus"}]},
    {actions:[send,{action:"sleep",minutes:1}],afterMs:0},{...send,again:"false"},{actions:[],afterMs:"null"}]){
@@ -212,7 +212,7 @@ test("native function and structured responses normalize only the declared decis
 });
 
 test("a format failure can use a structured replacement without executing its rejected batch",async()=>{
- const bad={actions:[{tool:"send",arguments:{text:"must not run"}},{tool:"github",arguments:{path:"README.md"}}]};
+ const bad={actions:[{tool:"send",arguments:{chat_id:"owner",text:"must not run"}},{tool:"github",arguments:{path:"README.md"}}]};
  const good={actions:[{tool:"reply",arguments:{text:"accepted after format repair"}}]};
  const a=await play([{mockProviderResponse:{data:{tool_calls:[{name:"submit_decision",arguments:bad}]}}},good],
    [],false,{},[owner],[{provider:"cloudflare"}]);
@@ -409,13 +409,13 @@ test("the earliest actual budget reset controls an all-quota segment",async()=>{
 });
 
 test("resource yield preserves the accepted plan cursor and prior outbound receipts",async()=>{
- const first={action:"send",text:"first"},second={action:"send",text:"second"};
+ const first={action:"send",chat_id:"owner",text:"first"},second={action:"send",chat_id:"owner",text:"second"};
  const checkpoints=[];
  const firstSegment=await play([{actions:[first,second],workingNote:"Send the second part next."}],[],false,{
    ...segmentChannel,checkpoint:async value=>{checkpoints.push(JSON.parse(value));return true;}
- },[],jsonRoute,{segment:segmentFixture({external:2})});
+ },[],jsonRoute,{segment:segmentFixture({actions:1})});
  assert.deepEqual(firstSegment.sends,["first"]);
- assert.equal(firstSegment.result.continuationReason,"external_budget");
+ assert.equal(firstSegment.result.continuationReason,"action_budget");
  const resume={...checkpoints.at(-1),pendingPlan:{iteration:1,route:"cloudflare",actionCount:2,
    dispatched:[{index:0,state:"confirmed"}],steps:[{index:1,action:second}]}};
  const secondSegment=await play([],[],false,segmentChannel,[],jsonRoute,{segment:segmentFixture(),resume});
@@ -448,7 +448,7 @@ test("a repeated read is observed while the segment yields at its model budget",
 
 test("a failed read has a different receipt from an interrupted outbound action",async()=>{
  const fail=async()=>{throw Error("transport");},receipts=[];
- const result=await play([{actions:[{action:"memory",op:"search",query:"memo"},{action:"send",text:"outbound"}]}],[],false,{
+ const result=await play([{actions:[{action:"memory",op:"search",query:"memo"},{action:"send",chat_id:"owner",text:"outbound"}]}],[],false,{
    ...segmentChannel,memoryAction:fail,send:fail,beginDecision:async()=>true,beginAction:async()=>true,
    finishAction:async(_,encoded)=>{receipts.push(JSON.parse(encoded));return true;}
  },[],jsonRoute,{segment:segmentFixture()});
@@ -475,7 +475,7 @@ test("interrupted checkpoints preserve staged pause and terminal quiet choices",
  assert.ok(!next.inputs[0].context.includes("Private work note"));
 });
 test("dispatch waits for a durable decision and receipt storage precedes diagnostics",async()=>{
- const send={action:"send",text:"a deliberate action"};
+ const send={action:"send",chat_id:"owner",text:"a deliberate action"};
  for(const hook of ["beginDecision","beginAction"]){
    const a=await play([send],[],false,{[hook]:()=>false});
    assert.equal(a.result.code,"decision_error");
@@ -512,7 +512,7 @@ test("an input reference permits an explicit disposition while quiet settles ful
  assert.deepEqual(result.result.quietInputIds,["telegram:8"]);
 });
 test("failed, partial, uncertain and unavailable outcomes",async()=>{
- const a={action:"send",text:"ok"};
+ const a={action:"send",chat_id:"owner",text:"ok"};
  const send=async()=>({ok:false,status:403});
  assert.equal((await play([a],[],false,{send})).result.code,"execution_error");
  assert.equal((await play([{actions:[{action:"history"},a]}],[],false,{send})).result.code,"partial_failure");
@@ -533,7 +533,7 @@ test("failed, partial, uncertain and unavailable outcomes",async()=>{
  assert.equal(success({action:"config",op:"get"},{value:false}),true);
 });
 test("all dispatch families have explicit schemas and reject error receipts",()=>{
- const samples={sleep:{minutes:1},reply:{text:"test"},send:{text:"test"},
+ const samples={sleep:{minutes:1},reply:{text:"test"},send:{chat_id:"owner",text:"test"},
    remember:{text:"note"},revise:{text:"note",id:"id",revision:1},history:{},experience:{},memory:{op:"quota"},observe:{},sql:{sql:"select 1"},
    model:{provider:"cloudflare"},telegram:{method:"getMe"},runtime:{op:"status"},help:{op:"list"},
    fetch:{url:"https://example.test"},patch:{find:"x",replacement:"y"},github:{path:"/user"},
@@ -579,7 +579,7 @@ test("a scheduled wake cannot reactivate archived input as a reply",async()=>{
 test("a separately chosen reply remains possible after an uncertain delivery",async()=>{
  const tried=[];
  const raw=()=>({reply:"a deliberate repeat",again:true});
- const a=await play([raw(),raw(),raw(),{send:"a deliberate repeat",again:true},{actions:[]}],
+ const a=await play([raw(),raw(),raw(),{action:"send",text:"a deliberate repeat",chat_id:"owner",again:true},{actions:[]}],
    [],false,{send:async(text,eventId)=>{
      tried.push(eventId);
      if(tried.length===1)return {ok:false,status:404};
@@ -793,7 +793,7 @@ test("sleep is the sole clock choice, commits after the batch and survives a los
 test("in-flight uncertain effects and failed reads agree with durable receipts and invalidate cached evidence",async()=>{
  const outcomes=[],read={action:"memory",op:"search",query:"z"};
  let reads=0;
- const a=await play([{actions:[read,{action:"send",text:"x"},read,{action:"history"}],again:true},{actions:[]}],[],false,{
+ const a=await play([{actions:[read,{action:"send",chat_id:"owner",text:"x"},read,{action:"history"}],again:true},{actions:[]}],[],false,{
    memoryAction:async()=>({matches:[{id:"updated",revision:++reads}]}),
    send:async()=>({ok:false,status:503}),contextHistory:async()=>[],history:async()=>({status:503}),
    finishAction:async(id,encoded)=>{outcomes.push(JSON.parse(encoded).state);return true;}

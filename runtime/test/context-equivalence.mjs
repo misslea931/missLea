@@ -65,7 +65,7 @@ test("an explicit measured request cap remains authoritative and reports capacit
  assert.ok(json.inputBytes<=json.maxRequestBytes);
 });
 
-test("the cognitive view uses residual capacity and shares the optional tail without replacing protected evidence",()=>{
+test("the cognitive view uses residual capacity and preserves the selected history without replacing protected evidence",()=>{
  const asOf=100000;
  const rows=[
    {id:"build",facet:"self",key:"build",value:"revision-21",source:"host"},
@@ -89,7 +89,6 @@ test("the cognitive view uses residual capacity and shares the optional tail wit
    assert.deepEqual(context,JSON.parse(base.encoded));
    assert.ok(integrated.inputBytes<=integrated.maxRequestBytes);
  }
- let reserved=false;
  for(const cap of [8000,10000,15000,18000,24000]){
    const base=build("groq","json",{contextBytes:cap,fixture:sharedInput});
    const integrated=build("groq","json",{contextBytes:cap,
@@ -102,13 +101,12 @@ test("the cognitive view uses residual capacity and shares the optional tail wit
      assert.deepEqual(context.history.pastDialogue.find(x=>x.dialogSeq===anchor.dialogSeq),anchor);
    if(original.memory.recollections[0]&&!original.memory.recollections[0].detailsOmitted)
      assert.deepEqual(context.memory.recollections[0],original.memory.recollections[0]);
-   if(context.observations?.records.length&&context.history.omitted>original.history.omitted)reserved=true;
+   assert.deepEqual(context.history,original.history);
    // A cap below the baseline framing is already rejected by Agent Core.
    // The supplemental view cannot worsen or conceal that rejection.
    if(base.inputBytes>base.maxRequestBytes)assert.equal(integrated.inputBytes,base.inputBytes);
    else assert.ok(integrated.inputBytes<=integrated.maxRequestBytes);
  }
- assert.equal(reserved,true);
  const missing=build("cloudflare","json",{fixture:{...fixture,cognitiveExpected:true}});
  assert.deepEqual(JSON.parse(missing.encoded).observations,{unavailable:true});
 });
@@ -162,9 +160,9 @@ test("subscription evidence covers a multilingual owner window before optional h
    cognitiveSnapshot:currentCognitiveSnapshot(rows,{asOf,scope:"runtime",revision:1})};
  const small=build("subscription","json",{fixture,contextBytes:24000});
  const full=build("subscription","json",{fixture});
- assert.equal(small.maxRequestBytes,23232);
+ assert.equal(small.maxRequestBytes,24000);
  assert.ok(small.omitted.history>0);
- assert.equal(full.maxRequestBytes,63232);
+ assert.equal(full.maxRequestBytes,64000);
  assert.ok(full.inputBytes>23232&&full.inputBytes<=full.maxRequestBytes);
  const c=contextCoverage(full.encoded);
  assert.equal(c.observations.records,18);
@@ -178,6 +176,6 @@ test("subscription evidence covers a multilingual owner window before optional h
  const pressure=build("subscription","json",{fixture:{...fixture,history:fixture.history.map(x=>({...x,text:x.text.repeat(4)}))}});
  assert.ok(pressure.inputBytes<=pressure.maxRequestBytes);
  assert.ok(pressure.omitted.history>0||pressure.fidelity.historyReferences>0);
- assert.equal(contextCoverage(pressure.encoded).observations.records,18);
+ assert.deepEqual(JSON.parse(pressure.encoded).history,JSON.parse(build("subscription","json",{fixture:{...fixture,cognitiveSnapshot:undefined,history:fixture.history.map(x=>({...x,text:x.text.repeat(4)}))}}).encoded).history);
  assert.equal(build("cloudflare","json",{fixture}).maxRequestBytes,23232);
 });

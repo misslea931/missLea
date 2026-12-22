@@ -1,8 +1,9 @@
+import {astraModel,fixedEffort} from "./astra-route.mjs";
 import {requestBody} from "./context-builder.mjs";
 import {protectRequest} from "./inference-policy.mjs";
 
 export const subscriptionOnly=env=>env.LOCAL_SUBSCRIPTION_ONLY==="yes";
-export const defaultSubscription={provider:"subscription",model:"gpt-6.3-astra",effort:"low"};
+export const defaultSubscription={provider:"subscription",model:astraModel,effort:"low"};
 export const defaultGemma="@cf/google/gemma-4-26b-a4b-it";
 const defaults=[{provider:"cloudflare"},{provider:"gemini"}];
 export const supportedGroqModels=["openai/gpt-oss-120b","openai/gpt-oss-20b","qwen/qwen3.8-27b"];
@@ -25,7 +26,7 @@ export async function readModelRoutes(read,report=()=>{},groq=[],only=false){
    list=cfg.value;
  }catch(error){await report(error);}
  if(only){
-   const eligible=Array.isArray(list)?list.filter(r=>r?.provider==="subscription"&&!r.profile&&!r.origin&&!r.handle&&typeof r.model==="string"&&["low","medium","high","xhigh","max"].includes(r.effort)):[];
+   const eligible=Array.isArray(list)?list.filter(r=>r?.provider==="subscription"&&!r.profile&&!r.origin&&!r.handle&&typeof r.model==="string"&&fixedEffort(r.effort)):[];
    return eligible.length?eligible:[defaultSubscription];
  }
  const routes=Array.isArray(list)?list.filter(candidate=>candidate&&typeof candidate==="object"&&!Array.isArray(candidate)&&
@@ -40,7 +41,7 @@ export async function readModelRoutes(read,report=()=>{},groq=[],only=false){
 }
 
 export function dreamRoutes(env,configured=[]){
- if(subscriptionOnly(env))return [{id:"subscription",privateEvidence:true,...(configured.find(r=>r.provider==="subscription")??defaultSubscription)}];
+ if(subscriptionOnly(env))return [{id:"subscription",privateEvidence:true,...(configured.find(r=>r.provider==="subscription"&&r.dreaming===true)??defaultSubscription)}];
  // The editable foreground order can rank existing built-ins. It grants no
  // additional data-use rights and cannot replace the fixed Dreaming models.
  const admitted=privateInferenceRoutes(env);

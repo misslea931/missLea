@@ -7,7 +7,16 @@ const routingKeys=["accepted","reactive","deferred","coalesced","errors","suppre
 const errorReasons=["policy_unavailable","policy_invalid","hook_unavailable","hook_invalid"];
 const retention=72*3600000;
 const retryInterval=5000,maxRetryInterval=15*60*1000,maxChecks=4;
-const policyFields=["source","role","kind","sender","chat","contains"];
+const policyFields=["source","role","kind","sender","chat","contains","id","thread","language","chatType"];
+const nested=key=>/^(?:data|update)(?:\.[\w-]+)+$/.test(key);
+function eventValue(event,key){
+ let value=event;
+ for(const part of key.split(".")){
+   if(!value||typeof value!=="object"||!Object.hasOwn(value,part))return undefined;
+   value=value[part];
+ }
+ return ["number","string","boolean"].includes(typeof value)?String(value):undefined;
+}
 
 export function isDirectTelegramMessage(e){
  const message=e.update?.message;
@@ -21,18 +30,24 @@ export function evaluateWakePolicy(e,policy){
     "default" in policy&&typeof policy.default!=="boolean"))return {wake:false,reason:"policy_invalid"};
  const rules=policy?.rules??[];
  if(rules.some(rule=>!rule||typeof rule.wake!=="boolean"||Object.entries(rule).some(([key,value])=>
-   key!=="wake"&&(!policyFields.includes(key)||typeof value!=="string"&&(key==="contains"||!Number.isSafeInteger(value))))))
+   key!=="wake"&&(!policyFields.includes(key)&&!nested(key)||typeof value!=="string"&&(key==="contains"||!Number.isSafeInteger(value))))))
    return {wake:false,reason:"policy_invalid"};
  const u=e.update??{};
  const key=Object.keys(u).find(k=>k!=="update_id");
  const body=u[key]??{};
- const fields={source:e.source??"telegram",role:e.role,kind:e.kind??key,
+ const fields={id:e.id,thread:e.data?.thread??body.message_thread_id,language:body.from?.language_code,chatType:body.chat?.type,source:e.source??"telegram",role:e.role,kind:e.kind??key,
    sender:body.from?.id??body.sender_chat?.id??e.data?.sender,chat:body.chat?.id??body.message?.chat?.id??e.data?.chat};
+ // Prefer the most specific match. Equally specific rules are explicit overrides in declaration order.
+ let chosen;
  for(const [index,rule] of rules.entries()){
    if(Object.entries(rule).every(([k,v])=>k==="wake"||(k==="contains"?
      typeof v==="string"&&String(e.text??JSON.stringify(e.data)).includes(v):
-     Object.hasOwn(fields,k)&&fields[k]!=null&&String(fields[k])===String(v))))return {wake:rule.wake,reason:"rule",rule:index};
+     nested(k)?eventValue(e,k)===String(v):Object.hasOwn(fields,k)&&fields[k]!=null&&String(fields[k])===String(v)))){
+     const specificity=Object.keys(rule).length;
+     if(!chosen||specificity>=chosen.specificity)chosen={specificity,index,wake:rule.wake};
+   }
  }
+ if(chosen)return {wake:chosen.wake,reason:"rule",rule:chosen.index};
  if(typeof policy?.default==="boolean")return {wake:policy.default,reason:"configured_default"};
  if(isDirectTelegramMessage(e))return {wake:true,reason:"trusted_direct"};
  return {wake:false,reason:"default_defer"};

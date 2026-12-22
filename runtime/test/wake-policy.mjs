@@ -472,7 +472,7 @@ test("Workerd rechecks unavailable routing while listening and uses the policy i
  const jobs=await host.lastFixtureWake();
  assert.equal(finished.wakeRouting.accepted,2);
  assert.equal(finished.wakes,pending.wakes+1);
- assert.deepEqual(jobs.map(job=>job.ids),[[12],[11]]);
+ assert.deepEqual(jobs.map(job=>job.ids),[[11],[12]]);
  assert.equal(jobs[0].trigger.cause,"telegram_reactive");
 });
 

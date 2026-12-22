@@ -25,21 +25,16 @@ export function setupExperience(sql){
  sql.exec("CREATE INDEX IF NOT EXISTS experience_dialog_retire ON experience_dialog(retire_at,seq)");
 }
 
-export function journalEvent(sql,kind,data,now,pressure){
- try{return experienceEvent(sql,kind,data,now,pressure);}catch{
+export function journalEvent(sql,kind,data,now,pressure,local){
+ try{return experienceEvent(sql,kind,data,now,pressure,local);}catch{
    try{sql.exec("UPDATE experience_local SET rejected=rejected+1 WHERE id=1");}catch{}
    return null;
  }
 }
 
-export function experienceEvent(sql,kind,data={},now=Date.now(),pressure=false){
+export function experienceEvent(sql,kind,data={},now=Date.now(),pressure=false,local=false){
  const rank=priority[kind];
  if(!rank)return null;
- const count=sql.exec("SELECT count(*) n FROM experience_outbox").one().n;
- if(count>=8192||count>=4096&&rank<3){
-   sql.exec("UPDATE experience_local SET dropped=dropped+1 WHERE id=1");
-   if(rank<3||count>=8192&&!sql.exec("DELETE FROM experience_outbox WHERE serial=(SELECT min(serial) FROM experience_outbox WHERE priority<3)").rowsWritten)return null;
- }
  const id=crypto.randomUUID();
  const origin=["owner","telegram","external","agent_action","host","dream"].includes(data.origin)?data.origin:"host";
  const compact={};
@@ -62,13 +57,14 @@ export function experienceEvent(sql,kind,data={},now=Date.now(),pressure=false){
  if(typeof data.again==="boolean")detail.again=data.again;
  if(data.historic===true)detail.historic=true;
  if(data.attachment===true)detail.attachment=true;
- const reduced=count>1024||pressure;
+ const reduced=pressure;
  const detailDays=rank===3?(reduced?7:21):rank===2?(reduced?1:7):(reduced?0:3);
  const days=rank===3?(reduced?30:90):rank===2?(reduced?7:30):(reduced?2:10);
+ const until=days=>local&&!pressure?Number.MAX_SAFE_INTEGER:now+days*day;
  const envelope={id,kind,origin,at:number(data.at)??now,wake:number(data.wake),iteration:number(data.iteration),
    causal_id:opaque(data.causalId??data.actionId??data.eventId),compact:JSON.stringify(compact),
    detail:detailDays?JSON.stringify(detail):null,source_ref:detailDays&&dialogRef(data.sourceRef)?data.sourceRef:null,
-   eligible:data.eligible===true?1:0,material:data.material===true?1:0,detail_until:now+detailDays*day,expires_at:now+days*day};
+   eligible:data.eligible===true||kind==="action_result"&&origin==="agent_action"&&!!compact.action&&!!compact.status?1:0,material:data.material===true?1:0,detail_until:until(detailDays),expires_at:until(days)};
  sql.exec("INSERT INTO experience_outbox(priority,envelope) VALUES(?,?)",rank,JSON.stringify(envelope));
  return id;
 }
@@ -87,7 +83,7 @@ export function flushExperience(host){
        FROM json_each(?) WHERE json_extract(value,'$.expires_at')>? AND NOT EXISTS
          (SELECT 1 FROM experience_tombstones WHERE id=json_extract(value,'$.id'))`).bind(batch,Date.now()).run();
      if(r.success===false)throw Error("experience_unconfirmed");
-     host.experiencePressure=(r.meta?.size_after??0)>350_000_000;
+     host.experiencePressure=host.env.MIGRATION_LOCAL_IMPORT!=="yes"&&(r.meta?.size_after??0)>350_000_000;
      host.sql.exec("DELETE FROM experience_outbox WHERE serial<=?",rows.at(-1).serial);
    }
    return !host.sql.exec("SELECT 1 FROM experience_outbox LIMIT 1").toArray().length;
@@ -98,7 +94,7 @@ export function flushExperience(host){
 }
 
 export async function readExperience(host,{before,id,wake,kind,limit,material}={}){
- const max=Math.min(30,Math.max(1,number(limit)??12));
+ const max=Math.max(1,number(limit)??12);
  const clauses=["expires_at>?"],args=[Date.now()];
  if(number(before)){clauses.push("sequence<?");args.push(before);}
  if(opaque(id)){clauses.push("id=?");args.push(id);}

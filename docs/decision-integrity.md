@@ -2,7 +2,7 @@
 
 The [interpreter](../runtime/src/agent.mjs) validates the full decision before dispatch. Miss Lea chooses her intentions, activity and resources. No assignment is implicit in a wake. Only the current validated decision can issue commands. The [Agent Core](agent-core.md) describes the native function, structured output, compatibility and bounded repair paths. The executor reads live inputs and durable receipts. Runtime Trace is a separate diagnostic record.
 
-Native and structured requests use ordered `actions` with `tool` and `arguments` per entry. The compatibility path accepts an `actions` array with an `action` discriminator, or one action with its arguments at the top level. One nonblank string under `reply`, `send` or `remember` is also recognized. The JSON parser checks raw strings for duplicate keys. A provider SDK that already converted JSON to an object may have discarded duplicates.
+The live subscription adapter, native transport and structured transport use ordered `actions` with `tool` and `arguments`. Historical flat actions remain readable on the compatibility path. An independent send requires `chat_id`, including the verified `owner` alias. Raw JSON strings are checked for duplicate keys.
 
 Unknown actions, unsupported arguments, invalid control fields and conflicting clock choices reject the batch before effects. The only wake control tool is `sleep`. It may occur once in a terminal decision. The broker and individual tools validate provider-specific details. A malformed attempt can receive a bounded correction before any execution. Provider availability failures can use the next configured route. The trace retains the response after redaction, its validation or dispatch outcome, ordered calls and receipts.
 

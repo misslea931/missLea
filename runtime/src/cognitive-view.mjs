@@ -18,17 +18,15 @@ const fieldKey=row=>row.facet+"/"+row.key;
 const competent=row=>authority[row.facet]?.has(row.source)===true;
 const compare=(a,b)=>a<b?-1:a>b?1:0;
 const recent=(a,b)=>b.seen-a.seen||b.at-a.at||compare(a.id,b.id);
-const maximumRows=1024;
-const maximumDepth=64;
 function isRecord(row){
  return row!==null&&typeof row==="object"&&!Array.isArray(row);
 }
 function validateHeader(snapshot,scope,asOf){
  return isRecord(snapshot)&&typeof scope==="string"&&scope.length>0&&scope===snapshot.scope&&
    timestamp(asOf)&&snapshot.asOf===asOf&&timestamp(snapshot.revision)&&snapshot.readRevision===snapshot.revision&&
-   Array.isArray(snapshot.rows)&&snapshot.rows.length<=maximumRows&&
-   isRecord(snapshot.heads)&&Object.keys(snapshot.heads).length<=maximumRows&&
-   Array.isArray(snapshot.erased??[])&&(snapshot.erased??[]).length<=maximumRows&&
+   Array.isArray(snapshot.rows)&&
+   isRecord(snapshot.heads)&&
+   Array.isArray(snapshot.erased??[])&&
    (snapshot.erased??[]).every(identifier);
 }
 function validateRow(row,asOf,scope,erased){
@@ -37,7 +35,7 @@ function validateRow(row,asOf,scope,erased){
    timestamp(row.at)&&row.at<=asOf&&timestamp(row.seen)&&row.seen<=asOf&&!row.deleted&&
    (row.until===undefined||timestamp(row.until))&&
    (row.forget===undefined||timestamp(row.forget)&&row.forget>asOf)&&
-   Array.isArray(row.basedOn??[])&&(row.basedOn??[]).length<=maximumDepth&&(row.basedOn??[]).every(identifier)&&
+   Array.isArray(row.basedOn??[])&&(row.basedOn??[]).every(identifier)&&
    typeof row.value==="string"&&encoder.encode(row.value).byteLength<=512;
 }
 function groupRecords(rows){
@@ -56,7 +54,7 @@ function headIds(rows){
  return eligible.filter(row=>row.at===latest).map(row=>row.id).sort(compare);
 }
 function validHeads(rows,heads){
- return Array.isArray(heads)&&heads.length<=maximumRows&&heads.every(identifier)&&
+ return Array.isArray(heads)&&heads.every(identifier)&&
    new Set(heads).size===heads.length&&JSON.stringify([...heads].sort(compare))===JSON.stringify(headIds(rows));
 }
 
@@ -72,7 +70,7 @@ function admit(snapshot,scope,asOf){
    byId.set(row.id,row);
  }
  const candidate=new Map([...byId].filter(([,row])=>validateRow(row,asOf,scope,erased)));
- const waiting=new Map(),children=new Map(),depths=new Map(),queue=[];
+ const waiting=new Map(),children=new Map(),queue=[];
  for(const [id,row] of candidate){
    const parents=new Set(row.basedOn??[]);
    waiting.set(id,parents.size);
@@ -82,14 +80,10 @@ function admit(snapshot,scope,asOf){
      children.get(parent).push(id);
    }
  }
- // Topological admission fails closed on cycles, missing parents and overly
- // deep dependency chains without depending on the input's record order.
+ // Topological admission fails closed on cycles, missing parents and invalid roots without depending on the input's record order.
  let accepted=[];
  for(let index=0;index<queue.length;index++){
    const id=queue[index],row=candidate.get(id);
-   const depth=1+Math.max(0,...(row.basedOn??[]).map(parent=>depths.get(parent)));
-   if(depth>maximumDepth)continue;
-   depths.set(id,depth);
    accepted.push(row);
    for(const child of children.get(id)??[]){
      const count=waiting.get(child)-1;
@@ -120,7 +114,7 @@ function admit(snapshot,scope,asOf){
 // fields. Do not reconstruct a current-head witness from retained history.
 // Equal-time heads are preserved even when their values happen to agree.
 export function currentCognitiveSnapshot(rows,{asOf,scope,revision}={}){
- if(!Array.isArray(rows)||rows.length>maximumRows)return undefined;
+ if(!Array.isArray(rows))return undefined;
  const snapshot={asOf,scope,revision,readRevision:revision,erased:[],heads:{},rows};
  if(!validateHeader(snapshot,scope,asOf)||rows.some(row=>!validateRow(row,asOf,scope,new Set())))return undefined;
  if(new Set(rows.map(row=>row.id)).size!==rows.length)return undefined;
@@ -186,9 +180,9 @@ function packet(rows,asOf,budget,measure,tick){
  return p;
 }
 
-export function projectCognitiveView(snapshot,{budget=3900,measure=jsonBytes,scope=snapshot?.scope,asOf=snapshot?.asOf}={}){
+export function projectCognitiveView(snapshot,{facet,budget=3900,measure=jsonBytes,scope=snapshot?.scope,asOf=snapshot?.asOf}={}){
  const rows=admit(snapshot,scope,asOf);
- return rows===undefined?undefined:packet(rows,asOf,budget,measure);
+ return rows===undefined?undefined:packet(facet?rows.filter(row=>row.facet===facet):rows,asOf,budget,measure);
 }
 
 // A caller may ask for an as-known-at slice of one field. Current scope,

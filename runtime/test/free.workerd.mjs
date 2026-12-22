@@ -50,7 +50,9 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
       if(pathname.endsWith("/getMe"))return Response.json({ok:true,result:{username:"missleademobot"}});
       if(pathname.endsWith("/getWebhookInfo"))return Response.json({ok:true,result:{url:"https://misslea-first-demo.misslea931.workers.dev/telegram"}});
       if(pathname.endsWith("/getChat"))return Response.json({ok:true,result:{id:42,type:"private"}});
-      outbound.push((await r.json()).text);return Response.json({ok:true,result:{chat:{id:42},message_id:7}});
+      const body=await r.json();
+      if(body.allow_paid_broadcast)return new Response("",{status:403});
+      outbound.push(body.text);return Response.json({ok:true,result:{chat:{id:42},message_id:7}});
     }},
   {...common,name:"agent",script:agentScript,
     serviceBindings:{BROKER:async req=>{
@@ -71,7 +73,7 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
  const ns=await mf.getDurableObjectNamespace("FirstDemo","host");
  const object=ns.get(ns.idFromName("first-goal-free-v1"));
  const probe=await object.channels();
- assert.deepEqual({blocked:probe.blocked,media:probe.media,other:probe.other,model:probe.model},{blocked:"payment_authority",media:"owner",other:"telegram",model:"@cf/other/model"});
+ assert.deepEqual({blocked:probe.blocked,media:probe.media,other:probe.other,model:probe.model},{blocked:403,media:"owner",other:"telegram",model:"@cf/other/model"});
  await object.seed();
  const setup=await mf.dispatchFetch("https://local/setup-observatory",{method:"POST",headers:{authorization:"Bearer "+token}});
  assert.equal((await setup.json()).ready,true);

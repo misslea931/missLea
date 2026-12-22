@@ -13,7 +13,7 @@ export class Fixture extends FirstDemo{
      if(!github||url!=="https://github.com/login")throw Error("unexpected_address");
      return op==="ready"?{active:true}:{cookies:op==="done",closed:true};
    }},AI:env.AI??{run:async()=>({response:JSON.stringify(++n===1?{
-     actions:[{action:"remember",text:"X".repeat(16500)},{action:"reply",text:"a".repeat(4095)+"🌙"},{action:"send",text:"ok"}],again:true
+     actions:[{action:"remember",text:"X".repeat(16500)},{action:"reply",text:"a".repeat(4095)+"🌙"},{action:"send",chat_id:"owner",text:"ok"}],again:true
    }:n===2?{actions:[{tool:"sleep",arguments:{minutes:1/600}}]}:{actions:[]})})}});
  }
  async channels(){
@@ -21,7 +21,7 @@ export class Fixture extends FirstDemo{
   const media=event({update_id:30,message:{from:{id:42,is_bot:false},chat:{id:42,type:"private"},photo:[{file_id:"sample"}]}},"42");
   const other=event({update_id:31,callback_query:{data:"sample"}},"42");
   const model=await infer({AI:{run:async name=>({response:name})}},"cloudflare","","","@cf/other/model");
-  return {blocked:blocked.error,media:media.role,other:other.role,model:model.raw};
+  return {blocked:blocked.status,media:media.role,other:other.role,model:model.raw};
  }
  async seed(){
   const s=initialState(Date.now());

@@ -1,9 +1,10 @@
+import {executionWindow,inferenceDeadline} from "./astra-route.mjs";
 import {readModelRoutes} from "./llm-router.mjs";
 // This whole ES module can be replaced by its own running instance.
 import {WorkerEntrypoint} from "cloudflare:workers";
 import {buildContext,checkContextFidelity,contextCoverage,currentEvents,decisionReferences,historyContext,recallQuery,checkpointReceipt,requestBody,resolveReply,workReceipt} from "./context-builder.mjs";
 import {runJournal} from "./journal.mjs";
-import {decode,int,object,text} from "./tool-catalog.mjs";
+import {fields,decode,int,object,text} from "./tool-catalog.mjs";
 import {decisionModes,decisionProfile,decisionRequest,readDecision,decisionInstruction as instruction} from "./decision-protocol.mjs";
 import {evaluateWakePolicy,probeWakePolicy,routeEvent} from "./wake-policy.mjs";
 import {ambiguousTransport,createProgress,isObservation} from "./progress.mjs";
@@ -32,7 +33,7 @@ const fault=e=>({type:e?.name,status:e?.status});
 async function model(env,io,r,system="",context="",signal){
  if(r.provider==="subscription"&&r.input&&io.subscriptionDecision)return io.subscriptionDecision(r.model,r.effort,system,context);
  if(r.provider==="subscription")return io.subscriptionModel?io.subscriptionModel(r.model,r.effort,system,context,
-   r.sourceIds||r.path?{sourceIds:r.sourceIds,path:r.path,offset:r.offset}:undefined):{status:403,resource:"subscription_not_admitted"};
+   r.sourceIds||r.path||r.offset!==undefined?{sourceIds:r.sourceIds,path:r.path,offset:r.offset}:undefined):{status:403,resource:"subscription_not_admitted"};
  if(r.profile||r.origin||r.handle){
    const body=protectInference(r.input??requestBody("custom",system,context,r.model));
    await mark(io,"custom_request",{model:r.model,body});
@@ -48,7 +49,7 @@ export async function execute(env,io,d,meta={}){
  switch(d.action){
  case "help":return io.help(d);
  case "runtime":return io.runtime(d);
- case "observe":return io.observe(d.fresh===true,meta.restricted===true);
+ case "observe":return d.wake!=null?io.readTrace(d.wake,d.offset):io.observe(d.fresh===true,meta.restricted===true,{facet:d.facet,budget:d.budget});
  case "inventory":{
    const result=await broker(env,d,meta.signal);
    if(result?.value&&io.ownerContact)result.value={...result.value,ownerContact:await io.ownerContact()};
@@ -59,14 +60,14 @@ export async function execute(env,io,d,meta={}){
  case "journal":return runJournal(command=>broker(env,command,meta.signal),d);
  case "telegram":return io.telegram(d.method,d.body,d.files);
  case "model":return model(env,io,d,d.system,d.context,meta.signal);
- case "send":case "reply":return io.send(d.text,meta.eventId,d.chat_id,meta.actionId);
+ case "send":case "reply":return io.send(d.text,meta.eventId,d.chat_id,meta.actionId,d.preview);
  case "history":return io.history(d.before,d.limit);
  case "experience":{
    const {action,...filters}=d;
    return io.experience(filters);
  }
  case "remember":case "revise":case "memory":return io.memoryAction(d,{sourceIds:meta.sourceIds,restricted:meta.restricted});
- case "sql":return io.memorySql(d.sql,d.args??[]);
+ case "sql":return io.memorySql(d.sql,d.args??[],d.offset,d.limit);
  case "fetch":{
    const url=new URL(d.url);
    if(url.protocol!=="https:"||url.username||url.password)return {error:"https_required"};
@@ -100,7 +101,8 @@ export function success(d,r){
  case "remember":case "revise":return text(r.id)&&int(r.revision);
  case "memory":return typeof r==="object";
  case "experience":return Array.isArray(r.items);
- case "sql":case "history":return Array.isArray(r);
+ case "sql":return Array.isArray(r)||Array.isArray(r.rows);
+ case "history":return Array.isArray(r);
  case "fetch":return typeof r.status==="number";
  case "model":return !!(r.data??r.raw);
  case "observe":case "runtime":case "help":return typeof r==="object";
@@ -124,10 +126,7 @@ const providerRetryDelay=15_000;
 const firstContextRetryDelay=2_000;
 const futureRetry=value=>Number.isSafeInteger(value)&&value>Date.now()?value:Infinity;
 function externalCost(action){
- if(localActions.has(action.action))return 0;
- if(action.action==="send"||action.action==="reply")return Math.ceil(action.text.length/4095)+1;
- if(action.action==="model"&&action.provider==="cloudflare"&&!action.profile&&!action.origin&&!action.handle)return 0;
- return action.action==="journal"&&isObservation(action)?2:3;
+ return Number(!localActions.has(action.action));
 }
 async function withCallDeadline(segment,milliseconds,call){
  if(!segment)return call();
@@ -182,14 +181,15 @@ export async function think(env,io,job){
  const sourceIds=events.map(event=>event.experienceId).filter(Boolean);
  let history=[];
  try{
-   const rows=io.contextHistory?await io.contextHistory(undefined,24):await io.history(undefined,24);
+   const rows=io.contextHistory?await io.contextHistory():await io.history();
    history=historyContext(rows,events);
  }catch(e){await mark(io,"history_error",fault(e));}
- const continuityQuery=recallQuery(history.filter(row=>row.role==="owner"&&!row.providerRestricted).slice(-4).reverse());
+ const continuityQuery=recallQuery(history.filter(row=>row.role==="owner"&&!row.providerRestricted).reverse());
  const historyRevision=JSON.stringify([events.map(event=>event.inputId??event.id),
    history.findLast(row=>row.role!=="lea")?.dialogSeq]);
  const sameRevision=resume.historyRevision===historyRevision;
  const repairStates=new Map(sameRevision?Object.entries(resume.repairStates??{}):[]);
+ const capacityHints=new Map();
  const contextCaps=new Map(sameRevision?Object.entries(resume.contextCaps??{}):[]);
  let privateResults=!!resume.privateResults||!!job.messages?.some(workspaceEvent);
  const privateRoutes=new Set(job.privateInferenceRoutes??["cloudflare"]);
@@ -224,15 +224,13 @@ export async function think(env,io,job){
      providerDelay,routeWaits:Object.fromEntries([...exhausted].filter(([,at])=>Number.isSafeInteger(at)&&at>Date.now())),
      privateResults,route,afterMs,listen,pause,scheduleActionId,failures,partial,uncertain,acted,iterationMaterial,completedPlan,lastReceipt,quietInputIds})));
  };
- const boundary=(modelCost=0,external=0)=>{
+ const boundary=(modelCost=0)=>{
    if(!segment)return null;
-   if(Date.now()-segment.startedAt>=segment.limits.milliseconds)return "wall_time";
+   // Only explicit resource budgets may limit counts. The local host
+   // supplies an elapsed-time slice and no synthetic request quota.
    if(stats.modelAttempts+modelCost>segment.limits.models)return "model_budget";
-   if(stats.actionAttempts>=(segment.limits.actions??40))return "action_budget";
-   // A single large action can start in a fresh segment. Transport-specific
-   // delivery still uses the established claim and partial-delivery receipts.
-   if(stats.externalUnits>0&&stats.externalUnits+external>segment.limits.external)return "external_budget";
-   return null;
+   if(stats.actionAttempts>=segment.limits.actions)return "action_budget";
+   return Date.now()-segment.startedAt>=segment.limits.milliseconds?"wall_time":null;
  };
  let routes;
  const exhausted=new Map(Object.entries((resume.providerRevision??0)===(job.providerRevision??0)?resume.routeWaits??{}:{})
@@ -280,7 +278,7 @@ export async function think(env,io,job){
    iteration=resuming?.iteration??Math.max(iteration,resume.iteration??0)+1;
    if(!memories){
      try{
-       memories=io.contextMemory?await io.contextMemory(query,8,{excludeSourceIds:sourceIds,continuityQuery}):[];
+       memories=io.contextMemory?await io.contextMemory(query,undefined,{excludeSourceIds:sourceIds,continuityQuery}):[];
        if(memories.length)stats.recalls++;
      }catch(e){memories=[];await mark(io,"memory_error",fault(e));}
    }
@@ -359,6 +357,12 @@ export async function think(env,io,job){
        const system=instruction(mode,repair);
        const profile=decisionProfile(candidateRoute,mode,verifiedFormats);
        const serializeRequest=encoded=>decisionRequest(candidateRoute,mode,system,encoded,candidate.model,profile);
+       if(candidateRoute==="subscription"&&!candidate.contextBytes&&!capacityHints.has(key)){
+         let hint;
+         try{hint=await io.subscriptionCapacity?.(candidate.model);}catch{}
+         capacityHints.set(key,hint);
+       }
+       const capacity=contextCaps.get(key)??candidate.contextBytes??capacityHints.get(key);
        const context=buildContext({job:contextJob,evidenceSystem,restrictedContext:privateResults,
          // The observation contains private operational metadata. Routes that
          // are not admitted for personal evidence retain their ordinary clean context.
@@ -368,7 +372,7 @@ export async function think(env,io,job){
          iteration,events,decisions,receipts,
          history:privateResults?history:history.filter(row=>!row.providerRestricted),
          memories:privateResults?memories:memories.filter(row=>!row.providerRestricted),system,
-         candidate:contextCaps.has(key)?{...candidate,contextBytes:contextCaps.get(key)}:candidate,
+         candidate:capacity?{...candidate,contextBytes:capacity}:candidate,
          serializeRequest,progress:{...progress.view(),
            workingNote:workingNotePrivate&&!privateResults?undefined:workingNote}});
        const {encoded,inputBytes,maxRequestBytes,omitted}=context;
@@ -383,14 +387,14 @@ export async function think(env,io,job){
          await mark(io,"reject",{...request,reason:"context_capacity"});
          continue;
        }
-       const external=candidateRoute==="cloudflare"?0:candidateRoute==="custom"?3:1;
-       const limit=boundary(1,external);
+       const external=1;
+       const limit=boundary(1);
        if(limit)return yieldWork(limit);
        stats.modelAttempts++;
        stats.externalUnits+=external;
        let result;
        try{
-         result=await withCallDeadline(segment,job.subscriptionOnly?95_000:42_000,signal=>model(env,io,{...candidate,input:serializeRequest(encoded)},system,encoded,signal));
+         result=await withCallDeadline(segment,job.subscriptionOnly?inferenceDeadline+2*executionWindow.cleanup:42_000,signal=>model(env,io,{...candidate,input:serializeRequest(encoded)},system,encoded,signal));
          custom(candidate,result);
        }catch(e){
          custom(candidate);
@@ -400,7 +404,7 @@ export async function think(env,io,job){
          await journal(io,"decision_rejected",{...request,reason:"provider",status:"rejected"});
          continue candidates;
        }
-       if(candidateRoute==="groq"&&(result?.status===413||result?.errorCode==="context_length_exceeded"||result?.errorCode==="context_capacity")){
+       if(["groq","subscription"].includes(candidateRoute)&&(result?.status===413||result?.errorCode==="context_length_exceeded"||result?.errorCode==="context_capacity"||result?.resource==="context_length_exceeded")){
          await mark(io,"reject",{...request,reason:"context_capacity",status:result.status??413});
          const smaller=modes.findIndex((other,index)=>index>modeIndex&&other==="json");
          if(mode!=="json"&&smaller>=0){
@@ -409,16 +413,21 @@ export async function think(env,io,job){
            await mark(io,"format_fallback",{...request,nextMode:"json",reason:"context_capacity"});
            continue;
          }
-         const currentCap=contextCaps.get(key)??candidate.contextBytes??(context.maxRequestBytes+768);
-         const reduced=Math.max(8000,Math.floor(currentCap*0.7));
+         const currentCap=Math.min(context.maxRequestBytes,context.inputBytes);
+         const fixed=new TextEncoder().encode(JSON.stringify(serializeRequest(""))).length;
+         const reduced=fixed+Math.floor((currentCap-fixed)/2);
          if(reduced<currentCap){
            contextCaps.set(key,reduced);
            providerRetryAt=Math.min(providerRetryAt,Date.now()+firstContextRetryDelay);
          }
          continue;
        }
+       if(result?.status===401&&Number.isSafeInteger(result.retryAt)&&result.retryAt>Date.now()){
+         providerRetryAt=Math.min(providerRetryAt,result.retryAt);
+         continue candidates;
+       }
        if([401,403,429].includes(result?.status)){
-         const retryAt=result.status===429?(Number.isFinite(futureRetry(result.retryAt))?result.retryAt:Date.now()+3600000):Infinity;
+         const retryAt=result.status===429?(Number.isFinite(futureRetry(result.retryAt))?result.retryAt:Date.now()+providerRetryDelay):Infinity;
          providerDelay[candidateRoute]={status:result.status,at:Date.now(),reason:result.resource??"provider_status",
            retryAt:Number.isFinite(retryAt)?retryAt:undefined};
          budgetRetryAt=Math.min(budgetRetryAt,retryAt);
@@ -476,13 +485,13 @@ export async function think(env,io,job){
        repairStates.delete(key);
        delete providerDelay[candidateRoute];
        quietEligibleInputIds=plan.workingNote?[]:context.quietEligibleInputIds??[];
-       // Free-form subscription text may only come from independently clean
-       // first-decision context; older derived sources can have unknown lineage.
-       // Source-referenced consultation remains available without this grant.
-       const subscriptionRaw=job.subscriptionRaw===true&&!privateResults&&!workingNotePrivate&&!workingNote&&
-         events.every(event=>event.role==="owner")&&history.every(row=>row.role==="owner"&&!row.providerRestricted)&&
-         !memories.length&&!decisions.length&&!receipts.length&&!job.openWork?.length&&
-         !job.carry?.receipts.length&&!job.carry?.decisions.length&&!resume.progress;
+        // The authorized subscription context has already passed source selection.
+        // On mixed routes the model may have seen material outside that grant.
+        const subscriptionRaw=job.subscriptionRaw===true&&!privateResults&&!workingNotePrivate&&
+          (job.subscriptionOnly&&candidateRoute==="subscription"||!workingNote&&
+          events.every(event=>event.role==="owner")&&history.every(row=>row.role==="owner"&&!row.providerRestricted)&&
+          !memories.length&&!decisions.length&&!receipts.length&&!job.openWork?.length&&
+          !job.carry?.receipts.length&&!job.carry?.decisions.length&&!resume.progress);
        if(io.beginDecision&&!await committed(()=>io.beginDecision(iteration,route,plan.actions,context.visibleInputIds??[],quietEligibleInputIds,
          {again:plan.again,workingNote:plan.workingNote,privateNote:privateResults,privatePlan:privateResults,
            ...(subscriptionRaw?{subscriptionRaw:true}:{})}))){
@@ -532,10 +541,10 @@ export async function think(env,io,job){
      if(!d||d.action==="none"){await mark(io,"ignored",{...step,entry:d});continue;}
      const hit=segment?progress.lookup(d):null;
      const external=hit?0:externalCost(d);
-     const limit=boundary(d.action==="model"?1:0,external);
+     const limit=boundary(d.action==="model"?1:0);
      if(limit)return yieldWork(limit);
      await mark(io,"tool_call",{...step,entry:d});
-     if(typeof d.action==="string"&&"telegram model send reply history experience memory remember revise sql fetch patch github worker session inventory secret storage config api pause listen sleep observe journal event work".split(" ").includes(d.action))stats[d.action]=(stats[d.action]||0)+1;
+     if(Object.hasOwn(fields,d.action))stats[d.action]=(stats[d.action]||0)+1;
      const binding=d.action==="reply"?resolveReply(d,events):{};
      const {fresh,...args}=d;
      const effective=d.action==="reply"?{...args,chat_id:binding.chatId}:d.action==="observe"?d:args;
@@ -550,7 +559,7 @@ export async function think(env,io,job){
      stats.actionAttempts++;
      if(d.action==="model")stats.modelAttempts++;
      const control=["pause","listen","sleep"].includes(d.action);
-     let result,original,receipt,error,thrown=false,ok=false;
+     let result,original,receipt,error,thrown=false,ok=false,withheld;
      try{
        if(control){
          clockControl(d.action,d.minutes*60000,actionId,d.allowEarlyWake);
@@ -563,14 +572,22 @@ export async function think(env,io,job){
          result=binding.error?{error:binding.error}:job.subscriptionOnly&&d.action==="model"&&modelRoute!=="subscription"?{error:"subscription_only"}:d.action==="model"&&
            (referencedSubscription?!privateRoutes.has(modelRoute)&&d.model!=="list":
               !allowedInference(modelRoute,!!(d.input||d.context||d.system),privateResults,privateRoutes))?{error:"source_policy"}:
-           hit?hit.result:await withCallDeadline(segment,d.action==="model"?42_000:25_000,
+           hit?hit.result:await withCallDeadline(segment,d.action==="model"&&d.provider==="subscription"?inferenceDeadline+2*executionWindow.cleanup:d.action==="model"?42_000:executionWindow.tool,
              signal=>execute(env,io,effective,{sourceIds,restricted:privateResults,eventId:binding.target?.id,actionId:io.beginAction?actionId:undefined,signal}));
-         if(result!=null&&!result.error&&(result.privateContext===true||workspaceTool(d,events,result)||d.action==="sql"||d.action==="trace"||
+         if(result!=null&&(result.privateContext===true||workspaceTool(d,events,result)||d.action==="sql"&&result.privateContext!==false||d.action==="trace"||
            d.action==="work"&&((result.workExact||result.intentExact||result.item?.intent||result.item?.receipt)&&result.privateContext!==false||
              result.items?.some(row=>row.intent||row.receipt))||
+           d.action==="experience"&&result.items?.some(row=>row.source?.providerRestricted)||
            d.action==="history"&&result.some?.(row=>row.providerRestricted)||
            d.action==="memory"&&(result.memory?.providerRestricted||result.memory?.sensitivity==="restricted"||
-             result.matches?.some(row=>row.providerRestricted)||result.memories?.some(row=>row.providerRestricted||row.sensitivity==="restricted"))))privateResults=true;
+             result.matches?.some(row=>row.providerRestricted)||result.memories?.some(row=>row.providerRestricted||row.sensitivity==="restricted")))){
+           // Seal inaccessible evidence for an authorized reader. Do not copy
+           // it into a checkpoint, trace, cache or the next model request.
+           if(job.subscriptionOnly){
+             withheld=result;
+             result={error:"source_policy",retained:true};
+           }else privateResults=true;
+         }
        }
        original=result;
        ok=control||success(d,result);
@@ -595,9 +612,9 @@ export async function think(env,io,job){
      const storedReceipt={...state,delivered:delivered?.text?.length<=1000?delivered:undefined,
        result:executionResult&&{ok:executionResult.ok,status:executionResult.status??executionResult.value?.status,
          id:executionResult.id,sent:executionResult.sent,revision:executionResult.revision,
-         receipts:executionResult.receipts?.slice(0,8).map(({messageId,status})=>({messageId,status}))}};
+         receiptCount:executionResult.receipts?.length,receipts:executionResult.receipts?.slice(0,8).map(({messageId,status})=>({messageId,status}))}};
      if(io.finishAction&&!await committed(()=>io.finishAction(actionId,JSON.stringify(storedReceipt),
-       JSON.stringify({value:original,private:privateResults})))){
+       JSON.stringify({value:withheld??original,private:privateResults||withheld!==undefined})))){
        await mark(io,"stop",{...step,reason:"receipt_storage"});
        return finish("decision_error");
      }
@@ -628,7 +645,7 @@ export async function think(env,io,job){
          if(receipt.state!=="uncertain"&&(result?.sent>0||result?.notified===false))partial=true;
        }
        if(d.action==="model")custom(d,result);
-       if(d.action==="sql"&&/^\s*select\b[\s\S]*\bliving_memory\b/i.test(d.sql)&&result?.length)stats.recalls++;
+       if(d.action==="sql"&&/^\s*select\b[\s\S]*\bliving_memory\b/i.test(d.sql)&&(result?.rows??result)?.length)stats.recalls++;
        if(d.action==="worker"||d.action==="patch"){
          const status=result?.value?.status;
          if(["published","restored"].includes(status)){

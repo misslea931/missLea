@@ -5,15 +5,15 @@ import {isContinuityRead,isObservation} from "./progress.mjs";
 
 // Decision boundary. Validate the entire batch before performing any effects.
 export const fields={
- history:"before limit",observe:"fresh",inventory:"",event:"op id relatedIds afterMs offset before limit",work:"op id before offset",journal:"op id before title text revision fresh",
- reply:"text chat_id event_id",send:"text chat_id",...memoryFields,memory:memoryFields.memory+" fresh",sql:"sql args",experience:"id before limit wake kind material",
+ history:"before limit",observe:"fresh wake offset facet budget",inventory:"",event:"op id relatedIds afterMs offset before limit",work:"op id before offset",journal:"op id before title text revision fresh destination",
+ reply:"text chat_id event_id preview",send:"text chat_id preview",...memoryFields,memory:memoryFields.memory+" fresh",sql:"sql args offset limit",experience:"id before limit wake kind material",
  telegram:"method body files",fetch:"url method body headers",patch:"find replacement",
- runtime:"op fallbackMs retryMs mailMs",help:"op id text url session",
+ runtime:"op fallbackMs retryMs mailMs suspend",help:"op id text url session",
  github:"path api method body accept format select asUser renew upload contentType text base64 fresh",worker:"op name path method body format select text base64 source version public modules bindings flags date migrations query contentType upload",
  config:"op id value",session:"op",backup:"op id keys archive fileId",
  browser:"op id tab url keepAlive selector text handle totp key",
- gmail:"op path method body to subject text threadId files mimeFile message attachment part file format origin kind index handle cursor since",
- storage:"op service path method name body data upload contentType bucket fileId cursor account format select etag text base64",
+ gmail:"op offset limit path method body to subject text threadId files mimeFile message attachment part file format origin kind index handle cursor since",
+ storage:"op offset limit service path method name body data upload contentType bucket fileId cursor account format select etag text base64",
  secret:"op id origin path method body field candidate",infisical:"op id name environment folder replace",
  cloudflare:"path method body contentType upload query format select text base64",ackuna:"op",
  api:"origin path method headers body text base64 handle header prefix capture profile format select contentType fields form",
@@ -24,8 +24,8 @@ export const operations={
  event:"read resolve defer cancel resume list archive",work:"list read close note",journal:"list read create edit delete",
  memory:"search read inspect remember revise redact pin unpin link unlink policy quota export",
  runtime:"status set",help:"request list status cancel",config:"list get set delete",session:"open verify rotate revoke",
- worker:"account list source active versions compatible deploy restore remove visibility api",
- browser:"list open go read tabs newTab click fill press save restore handoff status close forgetProfile githubIdentity",
+ worker:"account list source active versions compatible deploy stage restore remove visibility api",
+ browser:"list open go read tabs newTab closeTab back forward reload scroll focus hover select click fill press save restore handoff status close forgetProfile githubIdentity",
  gmail:"grant fileRead fileDelete proof parts attachment mime draft send changes insert import",
  storage:"inspect grant api save list read delete",backup:"create list inspect restore delete export import",
  secret:"list generate describe promote acquire rotate use revoke forget",infisical:"create update list describe restore delete",
@@ -50,8 +50,8 @@ const allowed=(...values)=>z.enum(values);
 const sourceIdPattern=/^(telegram:[0-9]+|external:[^\s]{1,200})$/;
 const workIdPattern=/^[0-9]+:[0-9]+:[0-9]+$/;
 const globals=Object.fromEntries([
- [bool,"allowEarlyWake api asUser renew replace form totp public upload fresh dreaming material"],
- [integer,"afterMs offset revision before limit wake keepAlive tab index since afterTombstone afterEventTombstone"],
+ [bool,"suspend preview allowEarlyWake api asUser renew replace form totp public upload fresh dreaming material"],
+ [integer,"budget afterMs offset revision before limit wake keepAlive tab index since afterTombstone afterEventTombstone"],
  [number,"minutes strength confidence significance accessibility stability weight halfDays halfEvents"],
  [optionalTime,"fallbackMs retryMs mailMs observedAt validFrom validUntil"],
  [strings,"keys sourceIds relatedIds"],[list,"args files modules bindings flags"],[record,"headers"]
@@ -59,7 +59,7 @@ const globals=Object.fromEntries([
 const anyTypes=new Set("body data value input capture fields migrations select query message attachment part base64 cursor account".split(" "));
 const types={
  event:{id:z.string().check(z.regex(sourceIdPattern))},work:{id:z.string().check(z.regex(workIdPattern))},
- journal:{before:str,id:z.string().check(z.regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/))},
+ journal:{before:str,id:str,destination:z.strictObject({repo:str,file:str,branch:str,home:str})},
  reply:{chat_id:identifier,event_id:replyEventId},send:{chat_id:identifier},
  memory:{query:str,scope:allowed("minimal","ordinary","deep"),type:allowed("related","supports","contradicts","derived_from")},
  telegram:{body:record}, github:{path:z.string().check(z.regex(/^\/[^\\#\r\n]*$/))},
@@ -68,7 +68,7 @@ const types={
  storage:{service:allowed("drive","b2")}
 };
 export const mandatory={
- event:"op",work:"op",journal:"op",reply:"text",send:"text",remember:"text",revise:"id revision",memory:"op",
+ event:"op",work:"op",journal:"op",reply:"text",send:"text chat_id",remember:"text",revise:"id revision",memory:"op",
  sql:"sql",telegram:"method",fetch:"url",patch:"find replacement",runtime:"op",help:"op",github:"path",worker:"op",
  config:"op",session:"op",backup:"op",browser:"op",storage:"op service",secret:"op",infisical:"op",cloudflare:"path",ackuna:"op"
 };
@@ -78,7 +78,7 @@ function fieldType(tool,key){
 }
 export function argumentType(tool,key){
  const schema=fieldType(tool,key);
- return schema===bool?"b":schema===integer?"i":schema===number?"n":schema===optionalTime?"i|null":
+ return tool==="journal"&&key==="destination"?"o":schema===bool?"b":schema===integer?"i":schema===number?"n":schema===optionalTime?"i|null":
    schema===json?"j":schema===record?"o":schema===identifier||schema===replyEventId?"id":
    schema===strings?"s[]":schema===list?"j[]":"s";
 }
@@ -130,9 +130,9 @@ function valid(d){
  switch(a){
  case "journal":{const {fresh,...args}=d;return validJournalAction(args);}
  case "event":return (!("relatedIds" in d)||d.op==="cancel"&&Array.isArray(d.relatedIds)&&
-   d.relatedIds.length>=1&&d.relatedIds.length<=15&&d.relatedIds.every(id=>sourceIdPattern.test(id)&&id!==d.id)&&
+   d.relatedIds.length>=1&&d.relatedIds.every(id=>sourceIdPattern.test(id)&&id!==d.id)&&
    new Set(d.relatedIds).size===d.relatedIds.length)&&(["list","archive"].includes(d.op)?!("id" in d)&&!("offset" in d)&&!("afterMs" in d)&&
-   (!("before" in d)||int(d.before)&&d.before>0)&&(!("limit" in d)||int(d.limit)&&d.limit>=1&&d.limit<=16):
+   (!("before" in d)||int(d.before)&&d.before>0)&&(!("limit" in d)||int(d.limit)&&d.limit>=1):
    !("before" in d)&&!("limit" in d)&&text(d.id)&&sourceIdPattern.test(d.id)&&(
    d.op==="read"&&!("afterMs" in d)&&(!("offset" in d)||int(d.offset)&&d.offset>=0)||
    !("offset" in d)&&(["resolve","cancel","resume"].includes(d.op)&&!("afterMs" in d)||d.op==="defer"&&(!("afterMs" in d)||delay(d.afterMs)))));
@@ -146,7 +146,8 @@ function valid(d){
  case "history":return ["limit","before"].every(k=>!(k in d)||int(d[k]));
  case "experience":return ["limit","before","wake"].every(k=>!(k in d)||int(d[k])&&d[k]>0)&&
    (!("kind" in d)||text(d.kind));
- case "sql":return text(d.sql)&&(!("args" in d)||Array.isArray(d.args));
+ case "observe":return !("wake" in d)?!("offset" in d)&&(!("budget" in d)||int(d.budget)&&d.budget>0)&&(!("facet" in d)||text(d.facet)):!("facet" in d)&&!("budget" in d)&&int(d.wake)&&d.wake>=1&&(!("offset" in d)||int(d.offset)&&d.offset>=0);
+ case "sql":return (!("offset" in d)||int(d.offset)&&d.offset>=0)&&(!("limit" in d)||int(d.limit)&&d.limit>0)&&text(d.sql)&&(!("args" in d)||Array.isArray(d.args));
  case "sleep":return !("minutes" in d)||Number.isFinite(d.minutes)&&d.minutes>=0&&delay(Math.round(d.minutes*60000));
  case "telegram":return text(d.method)&&/^[a-z][a-z0-9]*$/i.test(d.method)&&(!("body" in d)||object(d.body));
  case "fetch":return httpsUrl(d.url)&&!readHasBody(d,["body"]);
@@ -154,17 +155,17 @@ function valid(d){
  case "help":return d.op==="request"?text(d.text):d.op==="list"||text(d.id);
  case "runtime":{
    const keys=["fallbackMs","retryMs","mailMs"].filter(k=>k in d);
-   return d.op==="status"?!keys.length:keys.length>0&&keys.every(k=>delay(d[k])||d[k]===null);
+   return d.op==="status"?!keys.length&&!("suspend" in d):(keys.length>0||"suspend" in d)&&keys.every(k=>delay(d[k])||d[k]===null);
  }
- case "worker":return d.op==="deploy"?text(d.source):["restore","compatible"].includes(d.op)?text(d.version):
+ case "worker":return ["deploy","stage"].includes(d.op)?text(d.source)&&(d.op!=="stage"||text(d.name)):["restore","compatible"].includes(d.op)?text(d.version):
    d.op==="visibility"?"public" in d:["account","api"].includes(d.op)?text(d.path)&&!readHasBody(d):true;
  case "model":return d.provider==="subscription"?
    Object.keys(d).every(key=>["action","provider","model","effort","system","context","fresh","sourceIds","path","offset"].includes(key))&&
-   (d.model==="list"?["effort","system","context","sourceIds","path","offset"].every(key=>!(key in d)):
-     text(d.model)&&["low","medium","high","xhigh","max"].includes(d.effort)&&(
+   (d.model==="list"?(!("offset" in d)||int(d.offset)&&d.offset>=0)&&["effort","system","context","sourceIds","path"].every(key=>!(key in d)):
+     text(d.model)&&text(d.effort)&&(
        !("sourceIds" in d)&&!("path" in d)&&!("offset" in d)&&text(d.system)&&typeof d.context==="string"||
        !("system" in d)&&!("context" in d)&&("sourceIds" in d||"path" in d)&&
-       (!("sourceIds" in d)||d.sourceIds.length>=1&&d.sourceIds.length<=4&&new Set(d.sourceIds).size===d.sourceIds.length&&
+       (!("sourceIds" in d)||d.sourceIds.length>=1&&new Set(d.sourceIds).size===d.sourceIds.length&&
          d.sourceIds.every(id=>/^telegram:[0-9]+$/.test(id)))&&
        (!("offset" in d)||text(d.path)&&int(d.offset)&&d.offset>=0))):
    ["effort","sourceIds","offset"].every(key=>!(key in d))&&
@@ -178,9 +179,9 @@ function valid(d){
  case "infisical":return d.op==="list"||text(d.name)&&(!["create","update","restore"].includes(d.op)||text(d.id));
  case "browser":return (d.op==="list"||text(d.id))&&(!["go","newTab"].includes(d.op)||httpsUrl(d.url))&&
    (!("url" in d)||httpsUrl(d.url))&&
-   (!["click","fill"].includes(d.op)||text(d.selector))&&(d.op!=="press"||text(d.key))&&
-   (d.op!=="fill"||text(d.handle)!==(typeof d.text==="string"));
- case "storage":return ["drive","b2"].includes(d.service)&&(d.op!=="save"||"data" in d)&&
+   (!["click","fill","hover","scroll","focus","select"].includes(d.op)||text(d.selector))&&(d.op!=="press"||text(d.key))&&
+   (d.op!=="select"||typeof d.text==="string")&&(d.op!=="fill"||text(d.handle)!==(typeof d.text==="string"));
+ case "storage":return (!("offset" in d||"limit" in d)||d.service==="drive"&&d.op==="api"&&int(d.offset??0)&&(d.offset??0)>=0&&int(d.limit??1)&&(d.limit??1)>0)&&["drive","b2"].includes(d.service)&&(d.op!=="save"||"data" in d)&&
    (d.op!=="api"||text(d.path))&&(d.op!=="delete"||text(d.fileId))&&
    (d.service==="b2"||!["read","delete","list"].includes(d.op));
  case "api":return !!(d.profile||d.origin||d.handle)&&["body","text","base64"].filter(k=>k in d).length<=1&&
@@ -188,6 +189,7 @@ function valid(d){
  case "github":return githubPath(d.path)&&!readHasBody(d);
  case "cloudflare":return text(d.path)&&!readHasBody(d);
  case "gmail":
+   if(("offset" in d||"limit" in d)&&(d.op!=="fileRead"||!int(d.offset??0)||(d.offset??0)<0||!int(d.limit??1)||(d.limit??1)<1))return false;
    if(!d.op)return !readHasBody(d,["body"]);
    if("path" in d||"method" in d||"body" in d)return false;
    if(["import","insert"].includes(d.op))return text(d.mimeFile);
@@ -204,12 +206,12 @@ export const operationRequirements={
  event:{read:"id",resolve:"id",defer:"id",resume:"id",cancel:"id"},
  work:{read:"id",close:"id"},journal:{read:"id",create:"id title text",edit:"id revision",delete:"id revision"},
  memory:{read:"id",inspect:"id",remember:"text",revise:"id revision",redact:"id revision text",pin:"id revision",unpin:"id revision",link:"id revision target type",unlink:"id revision target type"},
- worker:{deploy:"source",restore:"version",compatible:"version",visibility:"public",account:"path",api:"path"},
+ worker:{stage:"name source",deploy:"source",restore:"version",compatible:"version",visibility:"public",account:"path",api:"path"},
  help:{request:"text",status:"id",cancel:"id"},config:{get:"id",set:"id value",delete:"id"},
  backup:{create:"id",inspect:"id",restore:"id",delete:"id",export:"id",import:"id archive"},
  secret:{generate:"id origin",describe:"id",promote:"id candidate",acquire:"id path field",rotate:"id",use:"id path",revoke:"id path",forget:"id"},
  infisical:{create:"name id",update:"name id",describe:"name",restore:"name id",delete:"name"},
- browser:{tabs:"id",handoff:"id",forgetProfile:"id",githubIdentity:"id",open:"id",go:"id url",newTab:"id url",read:"id",click:"id selector",fill:"id selector",press:"id key",save:"id",restore:"id",close:"id",status:"id"},
+ browser:{closeTab:"id",reload:"id",back:"id",forward:"id",scroll:"id selector",focus:"id selector",hover:"id selector",select:"id selector text",tabs:"id",handoff:"id",forgetProfile:"id",githubIdentity:"id",open:"id",go:"id url",newTab:"id url",read:"id",click:"id selector",fill:"id selector",press:"id key",save:"id",restore:"id",close:"id",status:"id"},
  gmail:{parts:"message",mime:"message",attachment:"message",proof:"message origin kind",fileRead:"file",fileDelete:"file",insert:"mimeFile",import:"mimeFile"},
  storage:{save:"data",api:"path",delete:"fileId"}
 };

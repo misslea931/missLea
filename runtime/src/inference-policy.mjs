@@ -44,7 +44,17 @@ export function inferenceScopes(events){
 }
 
 export function workspaceTool(action,events,result){
- if(action.action==="gmail"||action.service==="drive")return true;
+ if(action.action==="gmail"||action.service==="drive"){
+   const value=result?.value;
+   // An account capability, HTTP failure or delivery receipt is not a document.
+   if(action.op==="grant"&&value&&Object.keys(value).every(k=>["scope","owner","settings","scopes","quota"].includes(k)))return false;
+   if(value&&Number.isInteger(value.status)&&Object.keys(value).length===1)return false;
+   if(action.action==="gmail"&&action.op==="send"&&value?.status>=200&&value.status<300&&
+      Object.keys(value).every(k=>["status","data"].includes(k))&&value.data&&
+      Object.keys(value.data).every(k=>["id","threadId","labelIds","headers","text"].includes(k))&&
+      !value.data.text&&!Object.keys(value.data.headers??{}).length)return false;
+   return true;
+ }
  if(action.action==="event"&&action.op==="read")return workspaceEvent(events.find(event=>event.inputId===action.id));
  const targets=[action.origin,action.url,result?.url,result?.value?.url,result?.value?.data?.url];
  return targets.some(target=>{

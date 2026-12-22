@@ -5,7 +5,7 @@ const edgeTypes=["related","supports","contradicts","derived_from"];
 const dimensions=["strength","confidence","significance","accessibility","stability"];
 const revisionFields="text kind strength confidence significance accessibility stability halfDays halfEvents sensitivity observedAt validFrom validUntil sourceIds";
 const operations={
- search:"query scope limit",read:"id",inspect:"id",remember:revisionFields+" parent",
+ search:"query scope limit before",read:"id",inspect:"id offset limit",remember:revisionFields+" parent",
  revise:"id revision "+revisionFields,redact:"id revision text",pin:"id revision",unpin:"id revision",
  link:"id revision target type weight confidence",unlink:"id revision target type",
  policy:"scope dreaming",quota:"",export:"before afterTombstone afterEventTombstone limit"
@@ -16,7 +16,7 @@ export const memoryFields={
 };
 
 const nonempty=x=>typeof x==="string"&&x.trim().length>0;
-const key=x=>nonempty(x)&&x.length<=160;
+const key=nonempty;
 const integer=Number.isSafeInteger;
 const weight=x=>Number.isFinite(x)&&x>=0&&x<=1;
 const epoch=x=>x===null||integer(x)&&x>=0&&x<=8640000000000000;
@@ -36,18 +36,18 @@ export function validMemoryAction(d){
  if(["revise","redact","pin","unpin","link","unlink"].includes(op)&&!(integer(d.revision)&&d.revision>0))return false;
  if(["remember","redact"].includes(op)&&!nonempty(d.text))return false;
  if(op==="revise"&&!revisionFields.split(" ").some(k=>own(d,k)))return false;
- if(own(d,"text")&&!(nonempty(d.text)&&d.text.length<=65536))return false;
- if(own(d,"query")&&!(typeof d.query==="string"&&d.query.length<=4096))return false;
+ if(own(d,"text")&&!(nonempty(d.text)))return false;
+ if(own(d,"query")&&!(typeof d.query==="string"))return false;
  if(own(d,"kind")&&!kinds.includes(d.kind)||own(d,"scope")&&!own(scopes,d.scope))return false;
  if(own(d,"sensitivity")&&!["private","restricted"].includes(d.sensitivity))return false;
  if(own(d,"dreaming")&&typeof d.dreaming!=="boolean")return false;
- if(own(d,"sourceIds")&&!(Array.isArray(d.sourceIds)&&d.sourceIds.length<=12&&d.sourceIds.every(key)))return false;
+ if(own(d,"sourceIds")&&!(Array.isArray(d.sourceIds)&&d.sourceIds.every(key)))return false;
  if(own(d,"parent")&&!key(d.parent))return false;
  if(dimensions.some(k=>own(d,k)&&!weight(d[k]))||own(d,"weight")&&!weight(d.weight))return false;
  if(own(d,"halfDays")&&!bounded(d.halfDays,.25,36525)||own(d,"halfEvents")&&!bounded(d.halfEvents,1,1e9))return false;
  if(["observedAt","validFrom","validUntil"].some(k=>own(d,k)&&!epoch(d[k])))return false;
  if(d.validFrom!=null&&d.validUntil!=null&&d.validFrom>d.validUntil)return false;
- if(["before","afterTombstone","afterEventTombstone","limit"].some(k=>own(d,k)&&!(integer(d[k])&&d[k]>=(k.startsWith("after")?0:1))))return false;
+ if(["before","afterTombstone","afterEventTombstone","limit","offset"].some(k=>own(d,k)&&!(integer(d[k])&&d[k]>=(k.startsWith("after")||k==="offset"?0:1))))return false;
  return !["link","unlink"].includes(op)||key(d.target)&&d.target!==d.id&&edgeTypes.includes(d.type);
 }
 
@@ -81,7 +81,7 @@ const columns="m.seq,m.id,m.revision,m.kind,m.origin,m.strength,m.confidence,m.s
  "m.sensitivity,m.pinned,m.derived_from";
 const provenance=`COALESCE((SELECT json_group_array(json_object('id',event_id,'revision',revision,'role',role))
  FROM (SELECT event_id,revision,role FROM living_memory_sources WHERE memory_id=m.id
- ORDER BY revision DESC,event_id LIMIT 16)),'[]') AS sources,
+ ORDER BY revision DESC,event_id)),'[]') AS sources,
  (m.sensitivity='restricted' OR EXISTS(SELECT 1 FROM living_memory_sources s JOIN experience_stream x ON x.id=s.event_id
   WHERE s.memory_id=m.id AND x.origin='external' AND json_extract(x.compact,'$.provenance') IS NOT 'independent')) AS provider_restricted`;
 const states=`m.sensitivity='private' AND (m.valid_from IS NULL OR m.valid_from<=?) AND (m.valid_until IS NULL OR m.valid_until>=?)`;
@@ -97,11 +97,10 @@ function record(row,stamp,full=false){
  return view;
 }
 
-// Quote words before passing them to FTS5. Drop repeated terms and common function words.
-const stopWords=new Set("and the with are was were that this from have has will you your about how what where when there \u0434\u043b\u044f \u0438\u043b\u0438 \u044d\u0442\u043e \u0435\u0433\u043e \u043c\u043d\u0435 \u043f\u0440\u043e \u043a\u0430\u043a \u0447\u0442\u043e \u0433\u0434\u0435 \u043a\u043e\u0433\u0434\u0430 \u043e\u043d\u0438 \u0435\u0449\u0451 \u0435\u0449\u0435 \u044d\u0442\u043e\u0442".split(" "));
+// Quote every term before passing it to FTS5.
 function terms(query){
- const words=query.slice(0,4096).toLowerCase().match(/[\p{L}\p{N}]{2,40}/gu)??[];
- return [...new Set(words.filter(w=>!stopWords.has(w)))].slice(0,8).map(w=>'"'+w+'"').join(" OR ");
+ const words=query.toLowerCase().match(/[\p{L}\p{N}]+/gu)??[];
+ return [...new Set(words)].map(w=>'"'+w+'"').join(" OR ");
 }
 export async function searchMemory(db,options={}){
  const explicitScope=own(scopes,options.scope);
@@ -112,10 +111,10 @@ export async function searchMemory(db,options={}){
  const {cap,preview}=scopes[scope];
  const content=options.wholeRecords?"m.content AS content,0 AS partial":"substr(m.content,1,?) AS content,length(m.content)>? AS partial";
  const previewArgs=options.wholeRecords?[]:[preview,preview];
- const limit=limitOf(options.limit,cap);
+ const limit=options.limit??cap;
  const match=[...new Set([options.query,options.continuityQuery].filter(value=>typeof value==="string")
    .flatMap(value=>terms(value).split(" OR ")).filter(Boolean))].join(" OR ");
- const excluded=JSON.stringify((options.excludeSourceIds??[]).slice(0,64));
+ const excluded=JSON.stringify((options.excludeSourceIds??[]));
  const q=`WITH lexical AS (
    ${match?`SELECT seq,1+min(1,-score) AS relevance FROM (
     SELECT m.seq,rank AS score FROM living_memory_fts f JOIN living_memory m ON m.seq=f.rowid
@@ -186,12 +185,12 @@ function initial(d,stamp,origin){
    stability,origin,parent:d.parent??null,sensitivity:d.sensitivity??"private",
    observedAt:d.observedAt??stamp.now,validFrom:d.validFrom??null,validUntil:d.validUntil??null,
    halfDays:d.halfDays??halves.halfDays,halfEvents:d.halfEvents??halves.halfEvents,
-   pinned:Number(["goal","value"].includes(kind))};
+   pinned:0};
 }
 
 export function dreamMemoryStatements(db,{id,content,sourceIds,experience,now,observedAt,guard,purgeEpoch}){
- if(!key(id)||!nonempty(content)||content.length>65536||!Array.isArray(sourceIds)||!sourceIds.length||
-   sourceIds.length>12||!sourceIds.every(key)||!integer(purgeEpoch)||purgeEpoch<0)throw Error("invalid dream memory basis");
+ if(!key(id)||!nonempty(content)||!Array.isArray(sourceIds)||!sourceIds.length||
+   !sourceIds.every(key)||!integer(purgeEpoch)||purgeEpoch<0)throw Error("invalid dream memory basis");
  const uniqueSources=[...new Set(sourceIds)];
  const r=initial({id,text:content,observedAt,confidence:.85,significance:.45,accessibility:.4,strength:.6,stability:.4},{experience,now},"dream");
  const fence=`(${guard.sql}) AND (SELECT purge_epoch FROM experience_meta WHERE id=1)=?
@@ -230,7 +229,6 @@ async function revise(db,d,stamp,op,restricted){
    if(row.origin==="legacy")fields.origin="deliberate";
  }
  if(op==="revise"||op==="redact"){
-   if(row.origin==="legacy"&&["belief","goal","value"].includes(row.kind))fields.pinned=1;
    fields.origin="deliberate";
    if(restricted)fields.sensitivity="restricted";
  }
@@ -288,7 +286,19 @@ export async function memoryAction(db,d,options={}){
    return memoryPolicy(db);
  }
  if(op==="quota")return memoryPolicy(db);
- if(op==="search")return {matches:await searchMemory(db,{...options,...d,associations:true})};
+ if(op==="search"&&d.before!==undefined){
+   // Exhaustive cursor traversal is independent of the spontaneous recall ranking.
+   const stamp=await clock(db,options),limit=d.limit??scopes.ordinary.cap,match=terms(d.query??"");
+   const found=await rows(db,`SELECT ${columns},m.content,${provenance} FROM living_memory m
+     WHERE ${states} AND m.seq<? ${match?"AND m.seq IN (SELECT rowid FROM living_memory_fts WHERE living_memory_fts MATCH ?)":""}
+     ORDER BY m.seq DESC LIMIT ?`,stamp.now,stamp.now,d.before,...(match?[match]:[]),limit+1);
+   return {matches:found.slice(0,limit).map(r=>record(r,stamp,true)),before:found.length>limit?found[limit-1].seq:null};
+ }
+ if(op==="search"){
+   const matches=await searchMemory(db,{...options,...d,associations:true});
+   const last=await db.prepare("SELECT coalesce(max(seq),0)+1 AS first FROM living_memory").first("first");
+   return {matches,scanBefore:last};
+ }
  const stamp=await clock(db,options);
  if(op==="export")return exportPage(db,d,stamp);
  if(op==="read"||op==="inspect"){
@@ -296,11 +306,12 @@ export async function memoryAction(db,d,options={}){
    if(!row)return {error:"memory_missing"};
    const memory=record(row,stamp,true);
    if(op==="read")return {memory};
+   const limit=d.limit??20,offset=d.offset??0;
    const edges=await rows(db,`SELECT source,target,type,weight,confidence FROM living_memory_edges
-    WHERE source=? OR target=? ORDER BY weight DESC LIMIT 20`,d.id,d.id);
-   return {memory,edges,policy:await memoryPolicy(db)};
+    WHERE source=? OR target=? ORDER BY weight DESC,source,target,type LIMIT ? OFFSET ?`,d.id,d.id,limit+1,offset);
+   return {memory,edges:edges.slice(0,limit),nextOffset:edges.length>limit?offset+limit:null,policy:await memoryPolicy(db)};
  }
- const sourceIds=d.sourceIds??(options.sourceIds??[]).filter(key).slice(0,12);
+ const sourceIds=d.sourceIds??(options.sourceIds??[]).filter(key);
  const restricted=options.restricted||sourceIds.length>0&&!!await stmt(db,`SELECT 1 AS restricted FROM experience_stream x
   JOIN json_each(?) j ON j.value=x.id WHERE x.origin='external' AND json_extract(x.compact,'$.provenance') IS NOT 'independent' LIMIT 1`,
   JSON.stringify(sourceIds)).first("restricted")||d.parent&&!!await stmt(db,`SELECT ${provenance} FROM living_memory m WHERE id=?`,d.parent).first("provider_restricted");
@@ -346,14 +357,16 @@ export async function purgeLivingExperience(db,id,now=Date.now()){
 export async function memoryMaintenance(db,options={}){
  const stamp=await clock(db,options);
  // Decimal 500 MB is the documented Workers Free database allocation.
- const capacity=options.capacityBytes??500_000_000;
+ const available=Number(options.capacityBytes);
  const sample=await db.prepare("SELECT * FROM living_memory_policy WHERE id=1").all();
  const previous=sample.results[0],size=sample.meta?.size_after;
  if(!integer(size)||size<=0)return {...policyView(previous),removed:0,measurement:"unavailable"};
  const days=previous.measured_at==null?0:(stamp.now-previous.measured_at)/day;
  const growth=days>=1/24?Math.max(0,size-previous.size_bytes)/days:previous.growth_per_day;
  const expected=previous.growth_per_day*.75+growth*.25;
- const reserve=Math.min(capacity*.2,Math.max(capacity*.05,expected*3));
+ const capacity=options.local?(Number.isSafeInteger(available)&&available>=0?size+available:null):options.capacityBytes??500_000_000;
+ if(!capacity)return {...policyView(previous),sizeBytes:size,removed:0,measurement:"capacity_unknown"};
+ const reserve=options.local?Math.max(expected,Math.max(0,size-previous.size_bytes)):Math.min(capacity*.2,Math.max(capacity*.05,expected*3));
  const pressure=size>=capacity-reserve||!!previous.pressure&&size>capacity-2*reserve;
  let removed=0,currentSize=size;
  if(pressure){

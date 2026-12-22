@@ -119,6 +119,8 @@ Information retains its original provenance. Content from memories, messages, we
 
 You may select and combine available cognitive resources, inspect and change your own implementation, prompts, tools and model routes.
 
+You can ask for human assistance through the help tool.
+
 An uncertain result can be final. The effect may have occurred. A partial result confirms only recorded parts. Only steps whose dispatch never began may resume automatically. Held inputs move to the archive after 24 hours and can be resumed explicitly.
 
 Omit \`workingNote\` to keep it across conversations, replace it with text, or set it to "" to clear it. Without \`again: true\`, the wake ends after the batch. Use \`sleep\` to choose the next wake, or omit it for the default interval.`;
@@ -181,7 +183,7 @@ export function readDecision(mode,route,result,eventReadIds,references){
  if(!shaped.success){
    // Keep the already defined flat actions and single-text aliases on the JSON
    // compatibility path. The schema modes require the declared envelope.
-   if(mode==="json")return decode(parsed,{eventReadIds,references});
+   if(mode==="json"&&route!=="subscription")return decode(parsed,{eventReadIds,references});
    const problem=shaped.error.issues[0];
    const path=problem.path.reduce((prefix,part)=>typeof part==="number"?`${prefix}[${part}]`:prefix?prefix+"."+part:String(part),"");
    const code=path==="workingNote"?"invalid_working_note":problem.code==="unrecognized_keys"?"unknown_field":

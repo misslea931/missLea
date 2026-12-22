@@ -1,3 +1,4 @@
+import {fields} from "./tool-catalog.mjs";
 import {expectedWakeAlarm,wakeCauses} from "./wake-policy.mjs";
 import {lifecycleCounts} from "./lifecycle.mjs";
 
@@ -5,7 +6,7 @@ const count=x=>Number.isSafeInteger(x)&&x>=0?x:null;
 const day=86400000;
 const outcomes=["no_action","acted","unrecognized","decision_error","execution_error","partial_failure","uncertain",
  "listening","self_scheduled","agent_pause","routes_unavailable","wake_failed"];
-export const tools="telegram model send reply history remember revise memory experience sql fetch patch github worker session inventory secret storage config api pause listen sleep observe journal".split(" ");
+export const tools=[...Object.keys(fields),"pause","listen"];
 export function metrics(v){
  if(!v||typeof v!=="object")return null;
  const out={};

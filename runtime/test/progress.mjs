@@ -188,7 +188,8 @@ test("the initiating event and pending references survive large histories and re
  assert.ok(work.receipts.some(receipt=>receipt.action==="reply"&&receipt.delivered.text==="I am considering it."));
  assert.ok(work.receipts.filter(receipt=>receipt.observation?.kind==="reused").length<=1);
  assert.equal(situation.segment.index,2);
- assert.ok(situation.pendingEvents.some(event=>event.detailsOmitted));
+ assert.equal(situation.pendingEvents.length,3);
+ assert.ok(situation.pendingEvents.every(event=>event.text||event.textRef));
  assert.ok(built.quietEligibleInputIds.includes("telegram:4"));
 });
 

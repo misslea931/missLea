@@ -18,7 +18,7 @@ export default class FixtureAgent extends MissLea {
      if(this.env.MEMORY_DB||result.items?.length!==1||result.items[0].source?.text!=="Hello")throw Error("experience_scope");
      const rejected=await io.memorySql("DELETE FROM experience_stream",[]);
      const rows=await io.memorySql("SELECT id FROM experience_stream WHERE id=?",[owner.experienceId]);
-     if(rejected.error!=="read_only_select"||rows[0]?.id!==owner.experienceId)throw Error("experience_read_only");
+     if(rejected.error!=="read_only_select"||rows.rows[0]?.id!==owner.experienceId)throw Error("experience_read_only");
      if(!await io.beginDecision(1000,"cloudflare",[pendingPatch],[owner.inputId],[]))throw Error("intent_store");
      const current=await io.readEvent({op:"read",id:owner.inputId});
      if(current.eventExact?.text!=="Hello")throw Error("input_scope");
@@ -40,7 +40,7 @@ export default class FixtureAgent extends MissLea {
      const stored=JSON.parse(exact);
      if(stored.arguments?.text!=="a".repeat(4095)+"🌙"||stored.result?.sent!==2)throw Error("result_roundtrip");
      const prior=await io.readTrace(26);
-     if(!prior?.complete||prior.wake!==26||await io.readTrace(27)!==null)throw Error("trace_scope");
+     if(!prior?.complete||prior.wake!==26||(await io.readTrace(27))?.complete===true||!(await io.readTrace(28))?.error)throw Error("trace_scope");
      const id="1:1000:0";
      if(job.carry.receipts.some(row=>row.id===id)||await io.beginAction(id))throw Error("intent_scope");
      let offset,encoded="";

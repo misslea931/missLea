@@ -39,7 +39,7 @@ async function main() {
   if (command==="run") return runLocalRunner(argument);
   const commands = ["sign-in","sign-out","status","enable","disable","check","smoke"];
   if (!commands.includes(command)) {
-    console.log("Usage: node local-astra/cli.mjs sign-in [--consent] | status | enable --confirm-app-limit | check | smoke <foreground|wake|dreaming> [model effort] | disable | sign-out | run <local-host-config.mjs>");
+    console.log("Usage: node local-astra/cli.mjs sign-in [--consent] | status | enable | check | smoke <foreground|wake|dreaming> [model effort] | disable | sign-out | run <local-host-config.mjs>");
     return;
   }
   const profile = await openWindowsProfile();
@@ -47,29 +47,24 @@ async function main() {
     const {session,billing,modes,pause} = profile.value;
     if (command==="sign-in") {
       const updated = await signIn(profile.value.hostId,session,{consent:argument==="--consent"});
-      await profile.save(current=>({...current,session:updated,billing:null,modes:[],pause:null}));
+      await profile.save(current=>({...current,session:updated,billing:null,authorizedClientId:null,modes:[],pause:null}));
       return info({signedIn:true,planGranted:!!updated.refreshToken,usage});
     }
     if (command==="disable") {
-      await profile.save(current=>({...current,billing:null,modes:[]}));
+      await profile.save(current=>({...current,billing:null,authorizedClientId:null,modes:[]}));
       return info({enabled:false});
     }
     if (command==="sign-out") {
       const confirmed = await revokeSession(session).catch(()=>false);
       const registration = session ? {clientId:session.clientId,subject:session.subject} : null;
-      await profile.save(current=>({...current,session:registration,billing:null,modes:[],pause:null}));
+      await profile.save(current=>({...current,session:registration,billing:null,authorizedClientId:null,modes:[],pause:null}));
       return info({signedIn:false,revocationConfirmed:confirmed});
     }
     if (command==="status") return info({connected:!!session?.refreshToken,approvedModes:modes??[],
-      confirmedCreditControls:!!billing,paused:pause?.reason,retryAt:pause?.retryAt,usage});
+      historicalCreditConfirmation:!!billing,paused:pause?.reason,retryAt:pause?.retryAt,usage});
     if (command==="enable") {
-      const creditsDisabled = ["--confirm-credits-disabled","--confirm-app-limit-and-no-credits"].includes(argument);
-      const appLimitBelow100 = ["--confirm-app-limit","--confirm-app-limit-and-no-credits"].includes(argument);
-      if (!session?.refreshToken || !(creditsDisabled || appLimitBelow100)) {
-        throw new AstraError("sign_in_and_confirm_credit_controls_first");
-      }
-      await profile.save(current=>({...current,modes:astraModes,billing:{clientId:session.clientId,
-        creditsDisabled,appLimitBelow100},pause:pause?.requiresReview?null:pause}));
+      if (!session?.refreshToken) throw new AstraError("sign_in_first");
+      await profile.save(current=>({...current,modes:astraModes,authorizedClientId:session.clientId,pause:pause?.requiresReview?null:pause}));
       return info({enabled:true,modes:astraModes});
     }
     const component = createLocalAstra(profile,{onError:info});

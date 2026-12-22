@@ -28,7 +28,7 @@ Treat records as private correspondence. Redaction precedes persistence. It cove
 
 ## Retention and failure
 
-A separate named SQLite object stores AES-GCM ciphertext under a domain-separated HKDF key derived inside the host. Associated data binds each batch to its wake, position, and expiry. Segmented traces expire 72 hours after each segment starts. Legacy records expire 72 hours after wake start. Reads exclude expired data. A dedicated storage alarm removes expired rows even during prolonged agent sleep. This alarm is independent of the agent and mail alarms. Platform recovery copies may have a separate lifetime.
+A separate SQLite object stores authenticated encrypted batches bound to wake, position and expiry. The private diagnostic retention default is 72 hours and can be set using the host binding `TRACE_RETENTION_MS`. Existing deadlines remain in force. The archive returns `nextCursor` for the next signed path `/runtime-trace/{wake}/{cursor}`. Wake zero lists archived wakes. `observe` returns scoped lifecycle metadata with an event offset. Completion requires a continuous recorded sequence through the actual finish.
 
 Writes run in the background. Capture budgets are 1 MiB per technical segment or 8 MiB per legacy wake. An aggregate read admits up to 16 MiB of encrypted batches. Sequence gaps, interrupted segments without a terminal receipt, capacity limits, and capture errors can make the record partial. Check the completion flag and segment coverage before drawing conclusions. A deployment that replaces the agent can change instrumentation. Verify source continuity separately. Evidence covers observed requests and receipts.
 

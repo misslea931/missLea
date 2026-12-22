@@ -1,15 +1,16 @@
 
-import {astraModel,subscriptionEfforts} from "../src/astra-route.mjs";
+import {astraModel,fixedEffort} from "../src/astra-route.mjs";
 import {AstraError, readJson, readText, resource} from "./oauth.mjs";
 
 const errorCodes = new Map([
+  ["context_length_exceeded", 413], ["context_capacity", 413],
   ["subscription_sharing_usage_limit_exceeded", 429], ["subscription_sharing_usage_unavailable", 503],
   ["subscription_sharing_user_unavailable", 503], ["subscription_sharing_invalid_user", 401],
   ["subscription_sharing_user_not_eligible", 403], ["subscription_sharing_route_not_supported", 403],
   ["subscription_sharing_unsupported_capability", 400], ["chatpass_v2_scope_not_authorized", 403],
   ["chatpass_v2_invalid_authorization_context", 403]
 ]);
-const catalogSizeLimit = 8 * 1024 * 1024;
+
 const requestIdPattern = /^[A-Za-z0-9_-]{1,120}$/;
 
 function retryTime(value) {
@@ -37,13 +38,14 @@ export async function listModelChoices(accessToken, fetcher = fetch, signal = Ab
   const response = await fetcher(resource + "/models", {headers:{Authorization:"Bearer " + accessToken},
     redirect:"error", signal});
   await ensureOk(response);
-  const data = await readJson(response, catalogSizeLimit);
+  const data = await readJson(response, Infinity);
   if (!Array.isArray(data?.models)) throw new AstraError("invalid_siwc_catalog");
-  return data.models.filter(row => row?.visibility === "list" && typeof row.slug === "string" && /^[a-z0-9][a-z0-9.-]{0,80}$/u.test(row.slug)).map(row => {
+  return data.models.filter(row => typeof row?.slug === "string" && row.slug.trim() && row.available!==false).map(row => {
     const advertisedEfforts = [...new Set((Array.isArray(row.supported_reasoning_levels) ? row.supported_reasoning_levels : [])
       .map(level => level?.effort).filter(effort => typeof effort === "string"))];
-    return {model:row.slug, advertisedEfforts, efforts:advertisedEfforts.filter(effort => subscriptionEfforts.includes(effort)),
-      defaultEffort:subscriptionEfforts.includes(row.default_reasoning_level) ? row.default_reasoning_level : null};
+    const window=row.max_input_tokens??row.context_window;
+    return {model:row.slug,...(Number.isSafeInteger(window)&&window>0?{inputTokens:window}:{}), advertisedEfforts, efforts:advertisedEfforts.filter(fixedEffort),
+      defaultEffort:fixedEffort(row.default_reasoning_level) ? row.default_reasoning_level : null};
   });
 }
 
@@ -54,7 +56,7 @@ export async function listModels(accessToken, fetcher, signal) {
 async function* events(response) {
   let remaining = "";
   // Parse SSE records, including CRLF across network chunks and multi-line data.
-  for await (const chunk of readText(response, 1_000_000)) {
+  for await (const chunk of readText(response, Infinity)) {
     remaining += chunk;
     let separator;
     while ((separator = /\r?\n\r?\n/.exec(remaining))) {
@@ -72,7 +74,7 @@ async function* events(response) {
 }
 
 export async function requestDecision(accessToken, {system, context, model=astraModel, effort="xhigh"}, {fetcher = fetch, signal} = {}) {
-  if (!subscriptionEfforts.includes(effort)) throw new AstraError("unsupported_reasoning_effort", 400);
+  if (!fixedEffort(effort)) throw new AstraError("unsupported_reasoning_effort", 400);
   const response = await fetcher(resource + "/responses", {
     method:"POST", redirect:"error", signal,
     headers:{Authorization:"Bearer " + accessToken, "Content-Type":"application/json", Accept:"text/event-stream"},
@@ -96,13 +98,13 @@ export async function requestDecision(accessToken, {system, context, model=astra
       throw new AstraError("unexpected_completed_reasoning_effort",422);
     }
     const messages = result.output.filter(item => item?.type !== "reasoning");
-    const content = messages[0]?.content;
-    if (messages.length !== 1 || messages[0].type !== "message" || messages[0].role !== "assistant" ||
+    const content = messages.flatMap(m=>m.content);
+    if (!messages.length || messages.some(m=>m.type!=="message"||m.role!=="assistant"||!Array.isArray(m.content)) ||
         !Array.isArray(content) || !content.length || !content.every(item => item.type === "output_text" && typeof item.text === "string")) {
       throw new AstraError("unexpected_output_items", 422);
     }
     const raw = content.map(item => item.text).join("").trim();
-    if (!raw || Buffer.byteLength(raw) > 32768) throw new AstraError("decision_output_size", 422);
+    if (!raw) throw new AstraError("decision_output_size", 422);
     try {
       const object = JSON.parse(raw);
       if (!object || typeof object !== "object" || Array.isArray(object)) throw Error();

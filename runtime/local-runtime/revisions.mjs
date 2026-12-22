@@ -77,7 +77,7 @@ export async function ownWorker(command,revisions,validate,loaded){
    case "deploy":{
      // Local-agent convenience accepts one bundled ES module. Its existing
      // bindings remain the same and all protected Host bindings stay outside it.
-     if(typeof command.source!=="string"||Buffer.byteLength(command.source)>8_000_000||
+     if(typeof command.source!=="string"||
         ["modules","migrations","bindings","date","flags"].some(field=>command[field]!==undefined))
        return {error:"local_agent_bundle_required"};
      const revision=await revisions.publish(command.source,validate);

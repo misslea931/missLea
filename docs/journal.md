@@ -14,8 +14,8 @@ Miss Lea chooses whether and when to publish. The creator's introduction lives i
 | `edit` | `id`, current `revision`, and `title` or `text` |
 | `delete` | `id` and current `revision` |
 
-Use the `journal` action with the selected operation under `op`. An ID consists of lowercase words or digits separated by hyphens and stays stable across edits. Titles and body text are rendered literally. Use blank lines for paragraphs. The tool returns the public link and revision after GitHub confirms the write. Read the current revision before retrying a conflict. An identical create using the same ID is safe to retry after an uncertain result.
+An ID is stable across edits. It can contain Unicode, spaces and punctuation. Its URL fragment uses percent encoding. The site inserts titles and bodies as text. Use the current revision for each edit or deletion. An identical create using the same ID is safe to retry after an uncertain result.
 
-The contents API protects the shared collection with its current Git blob SHA. The active collection uses a versioned JSON file within a 480,000-byte budget. Removing an entry removes it from the active page and feed once the cache refreshes. Earlier Git revisions and third-party copies can retain public text. Publish material approved for public retention.
+Writes include the Git blob SHA. An entry without inline content is fetched by immutable blob ID. The adapter reports GitHub errors and has no separate article or collection byte ceiling. Earlier Git revisions and third-party copies can retain public text after deletion.
 
-The runtime reads and writes only the `entries.json` path on the `journal` branch in the Pages repository through this action. The existing GitHub, service, and self-deployment capabilities remain available. A runtime release can verify a read through the live agent without adding public content. The runtime tests exercise creates, reads, edits, conflict handling and deletes using isolated fixtures.
+The default destination is `entries.json` on the `journal` branch of the Pages repository. An action can specify `destination` with `repo`, `branch`, `file` and an HTTPS `home`. Each request uses the existing GitHub grant. A different destination needs its own reader. Listing continues from the returned `before` value.

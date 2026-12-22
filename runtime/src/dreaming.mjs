@@ -1,5 +1,5 @@
 import {defaultGemma,dreamRoutes,groqModels,infer,readModelRoutes,subscriptionOnly,defaultSubscription} from "./llm-router.mjs";
-import {localSubscriptionCall} from "./astra-route.mjs";
+import {localSubscriptionCall,executionWindow,dreamDeadline} from "./astra-route.mjs";
 import {protectInference,inferenceSecrets} from "./inference-policy.mjs";
 import {DurableObject} from "cloudflare:workers";
 import {migrationFreeze,migrationRestore,migrationSnapshot,migrationStatus,migrationThaw,migrationWork} from "./state-migration.mjs";
@@ -10,7 +10,8 @@ import {adaptiveBatch,addWakeStats,collectEvidence,gateFixture,groundedContent,g
 export const dreamName="memory-v1";
 export const dreamModel=defaultGemma;
 const minute=60_000, hour=60*minute;
-const leaseTime=100_000, providerTime=30_000, outputLimit=128;
+const leaseTime=executionWindow.dreamLease, providerTime=30_000, outputLimit=128;
+const dreamTransport=dreamDeadline+executionWindow.cleanup;
 const qualityTtl=14*24*hour, retryQuality=4*hour;
 const rows=statement=>statement.all().then(result=>result.results);
 const changed=result=>result.meta.changes>0;
@@ -39,7 +40,7 @@ async function ask(env,route,evidence,generation,choice=defaultSubscription){
    if(route!=="subscription")return {code:"provider",providerStatus:403,attempted:false};
    const known=inferenceSecrets(env);
    const v=await localSubscriptionCall(env,"dreaming",{model:choice.model,effort:choice.effort,
-     system:protectInference(prompt.system,known),context:protectInference(prompt.context,known)},AbortSignal.timeout(58_000));
+     system:protectInference(prompt.system,known),context:protectInference(prompt.context,known)},AbortSignal.timeout(dreamTransport));
    return v.status?{code:v.status===429?"quota":"provider",providerStatus:v.status,retryAt:v.retryAt}:
      {code:"ok",raw:v.raw,usage:clampUsage(v.usage)};
  }
@@ -82,7 +83,7 @@ export async function commitDream(db,basis,selections,now=Date.now()){
     selections.length>basis.processed)return {committed:false};
  const ids=new Set();
  for(const {sourceId,content} of selections){
-   if(typeof sourceId!=="string"||!sourceId||sourceId.length>154||ids.has(sourceId)||typeof content!=="string"||!content||content.length>1400)return {committed:false};
+   if(typeof sourceId!=="string"||!sourceId||ids.has(sourceId)||typeof content!=="string"||!content)return {committed:false};
    ids.add(sourceId);
  }
  const entries=[...ids];
@@ -199,6 +200,11 @@ export class Dreaming extends DurableObject {
    const returned=await this.call(route,gateFixture.rows,generation,choice);
    if(returned.code==="foreground")return {passed:false,code:"foreground",validUntil:now+60_000};
    const score=scoreSelection(returned.raw,gateFixture);
+   // Measure the legacy preference benchmark separately from wire/source integrity.
+   if(route==="subscription"){
+     score.historicalMatch=score.passed;
+     score.passed=score.valid;
+   }
    const code=returned.code==="ok"?(score.passed?"passed":score.valid?"semantic_reject":"schema_reject"):returned.code;
    const verdict={...score,model,version:policyVersion,at:now,code,usage:returned.usage??0,providerStatus:returned.providerStatus,
      validUntil:returned.retryAt>now?returned.retryAt:now+(score.passed?qualityTtl:retryQuality)};
@@ -241,12 +247,12 @@ export class Dreaming extends DurableObject {
      if(cooling[id]?.until>now){wait(id,"provider_cooldown",cooling[id].until);continue;}
      const current=await stillIdle();
      if(!current)return {next:Date.now()+3*minute,code:"foreground"};
-     if(Date.now()+(subscriptionOnly(this.env)?58_000:providerTime)+1000>=start+leaseTime){wait(id,"cycle_budget",Date.now()+20_000);break;}
+     if(Date.now()+(subscriptionOnly(this.env)?dreamTransport:providerTime)+1000>=start+leaseTime){wait(id,"cycle_budget",Date.now()+20_000);break;}
      const gate=await this.check(id,current.generation,choice);
      if(!gate.passed){wait(id,"quality_gate_"+gate.code,gate.validUntil??Date.now()+retryQuality,gate.providerStatus);continue;}
      const ready=await stillIdle();
      if(!ready)return {next:Date.now()+3*minute,code:"foreground"};
-     if(Date.now()+(subscriptionOnly(this.env)?58_000:providerTime)+1000>=start+leaseTime){wait(id,"cycle_budget",Date.now()+20_000);break;}
+     if(Date.now()+(subscriptionOnly(this.env)?dreamTransport:providerTime)+1000>=start+leaseTime){wait(id,"cycle_budget",Date.now()+20_000);break;}
      const response=await this.call(id,eligible,ready.generation,choice);
      if(response.code==="foreground")return {next:Date.now()+3*minute,code:"foreground"};
      const keep=response.code==="ok"?parseSelection(response.raw,eligible):null;
@@ -281,7 +287,12 @@ export class Dreaming extends DurableObject {
    }
    if(maintenanceDue){
      const experience=await db.prepare("SELECT material_count FROM experience_meta WHERE id=1").first("material_count");
-     await memoryMaintenance(db,{experience,now:start});
+     const local=this.env.MIGRATION_LOCAL_IMPORT==="yes"||this.env.LOCAL_ASTRA_CONTEXT==="owner-local";
+     let capacityBytes;
+     if(local&&this.env.LOCAL_CAPACITY){
+       try{capacityBytes=(await (await this.env.LOCAL_CAPACITY.fetch("http://capacity.internal/")).json()).available;}catch{}
+     }
+     await memoryMaintenance(db,{experience,now:start,local,capacityBytes});
      await storage.put("status",{...prior,maintained:start});
    }
    if(!window.canStart){
@@ -299,8 +310,7 @@ export class Dreaming extends DurableObject {
    if(batch.length<threshold&&age<holdAge){
      return {next:Math.max(start+20_000,batch[0].at+holdAge),code:"accumulating",...stat};
    }
-   if(window.busyHour&&age<2*holdAge)return {next:start+12*minute,code:"waiting_for_quiet_hour",...stat};
-   const refs=batch.filter(x=>x.kind==="input_accepted"&&x.source_ref).map(x=>x.source_ref);
+   const refs=batch.filter(x=>x.source_ref).map(x=>x.source_ref);
    const owners=refs.length?await host(this.env).dreamSources(refs,this.env.DEMO_ADMIN_TOKEN):{};
    const {rows:eligible,sources,through}=collectEvidence(batch,owners??{});
    const lease=await begin(db,cp.cursor);

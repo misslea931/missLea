@@ -1,20 +1,20 @@
 
-import {astraModel,astraModes,subscriptionEfforts,subscriptionRequestBytes} from "../src/astra-route.mjs";
+import {astraModel,astraModes,fixedEffort,inferenceDeadline,dreamDeadline} from "../src/astra-route.mjs";
 import {AstraError,refreshSession} from "./oauth.mjs";
 import {listModelChoices,requestDecision} from "./responses.mjs";
 
 const minute = 60_000, hour = 60*minute;
-const reviewCodes = new Set(["unexpected_completed_model_or_status","astra_http_404"]);
-const deadlines = {foreground:85_000,wake:85_000,dreaming:55_000};
+const reviewCodes = new Set(["unexpected_completed_model_or_status","wrong_chatgpt_account"]);
+
 
 function enabled(profile, mode) {
-  const {session,billing,modes} = profile.value;
-  return session?.refreshToken && billing?.clientId === session.clientId &&
-    (billing.creditsDisabled === true || billing.appLimitBelow100 === true) && modes?.includes(mode);
+  const {session,modes,authorizedClientId,billing} = profile.value;
+  // Older encrypted profiles stored the consent binding alongside billing metadata.
+  return session?.refreshToken && (authorizedClientId??billing?.clientId)===session.clientId && modes?.includes(mode);
 }
 
 export function createLocalAstra(profile, {fetcher = fetch, now = Date.now, onError = () => {}} = {}) {
-  let active;
+  let tail=Promise.resolve();
   let refreshing;
   let refreshRetryAt = 0;
   let catalog;
@@ -40,7 +40,7 @@ export function createLocalAstra(profile, {fetcher = fetch, now = Date.now, onEr
       } catch (error) {
         if (error.code === "sign_in_required" || error.code === "wrong_chatgpt_account") {
           const {clientId,subject} = session;
-          await save(current => ({...current,session:{clientId,subject},billing:null}));
+          await save(current => ({...current,session:{clientId,subject},billing:null,authorizedClientId:null,modes:[]}));
           catalog = undefined;
         }
         refreshRetryAt = now() + 5*minute;
@@ -51,23 +51,31 @@ export function createLocalAstra(profile, {fetcher = fetch, now = Date.now, onEr
     finally {refreshing = undefined;}
   }
 
-  async function readCatalog(mode, signal=AbortSignal.timeout(10_000)) {
+  async function readCatalog(mode, signal=AbortSignal.timeout(10_000), refreshCatalog=true) {
     if (!storageHealthy || !enabled(profile,mode)) throw new AstraError("astra_local_permission_required",403);
     await refresh();
     const session=profile.value.session;
     if (!enabled(profile,mode) || session.expiresAt<=now()+1000) throw new AstraError("astra_sign_in_required",401);
-    if (catalog?.clientId !== session.clientId || catalog.until <= now()) {
+    if (refreshCatalog || catalog?.accessToken !== session.accessToken) {
       const models = await listModelChoices(session.accessToken,fetcher,signal);
-      catalog = {clientId:session.clientId,until:now()+hour,models};
+      catalog = {accessToken:session.accessToken,models};
     }
     const pause=profile.value.pause;
     return {models:catalog.models, available:!pause?.requiresReview && !(pause?.retryAt>now()),
       ...(pause?.retryAt>now()?{retryAt:pause.retryAt}:{}), transport:"siwc_responses"};
   }
 
-  async function complete({mode,system,context,model=astraModel,effort="xhigh"}, callerSignal) {
-    if (!astraModes.includes(mode) || typeof model!=="string" || !subscriptionEfforts.includes(effort) || typeof system !== "string" || !system.length ||
-        typeof context !== "string" || Buffer.byteLength(system) + Buffer.byteLength(context) > subscriptionRequestBytes) {
+  function complete(job, callerSignal) {
+    // Queue time counts against the caller's lease. Recheck consent, expiry
+    // and quota when the operation reaches the head, not at enqueue time.
+    const signal=AbortSignal.any([AbortSignal.timeout(job.mode==="dreaming"?dreamDeadline:inferenceDeadline),...(callerSignal?[callerSignal]:[])]);
+    const task=tail.then(()=>{signal.throwIfAborted();return run(job,signal);});
+    tail=task.catch(()=>{});
+    return task;
+  }
+  async function run({mode,system,context,model=astraModel,effort="xhigh"}, signal) {
+    if (!astraModes.includes(mode) || typeof model!=="string" || !fixedEffort(effort) || typeof system !== "string" || !system.length ||
+        typeof context !== "string") {
       throw new AstraError("invalid_local_decision", 400);
     }
     if (!storageHealthy) throw new AstraError("local_profile_unavailable");
@@ -75,9 +83,6 @@ export function createLocalAstra(profile, {fetcher = fetch, now = Date.now, onEr
     const paused = profile.value.pause;
     if (paused?.requiresReview) throw new AstraError(paused.reason, 403);
     if (paused?.retryAt > now()) throw new AstraError(paused.reason, paused.status, paused.retryAt);
-    if (active) throw new AstraError("astra_busy", 503, now()+10_000);
-    const signal = AbortSignal.any([AbortSignal.timeout(deadlines[mode]), ...(callerSignal ? [callerSignal] : [])]);
-    active = signal;
     try {
       await refresh();
       const session = profile.value.session;
@@ -87,12 +92,13 @@ export function createLocalAstra(profile, {fetcher = fetch, now = Date.now, onEr
         throw new AstraError("astra_refresh_pending",503,refreshRetryAt);
       }
       signal.throwIfAborted();
-      const choices=await readCatalog(mode,signal);
+      let choices=await readCatalog(mode,signal,false);
+      if(!choices.models.some(row=>row.model===model && row.efforts.includes(effort)))choices=await readCatalog(mode,signal,true);
       if (!choices.models.some(row=>row.model===model && row.efforts.includes(effort))) {
         throw new AstraError("subscription_model_effort_unavailable",422);
       }
       // A restart while a request is in flight must not immediately resubmit it.
-      await save(current => ({...current,pause:{reason:"astra_interrupted",status:503,retryAt:now()+minute,
+      await save(current => ({...current,pause:{reason:"astra_interrupted",status:503,retryAt:now()+inferenceDeadline,
         failures:paused?.failures ?? 0}}));
       signal.throwIfAborted();
       const result = await requestDecision(session.accessToken, {system,context,model,effort}, {fetcher,signal});
@@ -109,19 +115,21 @@ export function createLocalAstra(profile, {fetcher = fetch, now = Date.now, onEr
       const previousSession = profile.value.session;
       const recoverAuth = !paused?.authRecovery && previousSession?.refreshToken &&
         ["astra_http_401","subscription_sharing_invalid_user"].includes(error.code);
-      const denied = !recoverAuth && ([400,401,403].includes(error.status)||reviewCodes.has(error.code));
-      const delay = quota ? Math.min(6*hour,hour*2**Math.min(failures-1,3)) :
-        Math.min(hour,minute*2**Math.min(failures-1,6));
+      if([400,404,413,422].includes(error.status)&&!reviewCodes.has(error.code)){
+        catalog=undefined;
+        await save(current=>({...current,pause:null}));
+        throw error;
+      }
+      const denied = !recoverAuth && ([401,403].includes(error.status)||reviewCodes.has(error.code));
+      const delay = Math.min(hour,(quota?minute:1000)*2**Math.min(failures-1,12));
       const refreshAt = recoverAuth ? Math.max(now(),previousSession.refreshNotBefore??0) : 0;
-      const retryAt = Math.max(error.retryAt ?? 0,now()+delay,refreshAt);
+      const retryAt = Math.max(error.retryAt>now()?error.retryAt:now()+delay,refreshAt);
       const status = recoverAuth ? 503 : error.status;
       onError({code:error.code,status,requestId:error.requestId,retryAt:denied ? undefined : retryAt});
       if (storageHealthy) await save(current => ({...current,
         ...(recoverAuth?{session:{...current.session,refreshAt}}:{}),pause:{reason:error.code,
           status,failures,authRecovery:Boolean(recoverAuth||paused?.authRecovery),requiresReview:denied,retryAt:denied?null:retryAt}}));
       throw new AstraError(error.code,status,denied ? undefined : retryAt);
-    } finally {
-      active = undefined;
     }
   }
 
@@ -131,12 +139,12 @@ export function createLocalAstra(profile, {fetcher = fetch, now = Date.now, onEr
       return new Response(null,{status:404});
     }
     try {
-      // The service binding belongs to the local host, which caps its context before sending.
+      // Only the enrolled local host binds this service.
       const job = await request.json();
-      if (!job || typeof job!=="object" || Object.keys(job).some(key=>!(catalogRequest?["mode","model"]:["mode","system","context","model","effort"]).includes(key))) {
+      if (!job || typeof job!=="object" || Object.keys(job).some(key=>!(catalogRequest?["mode","model","cached"]:["mode","system","context","model","effort"]).includes(key))) {
         throw new AstraError("invalid_local_decision",400);
       }
-      return Response.json(catalogRequest?await readCatalog(job.mode,request.signal):await complete(job,request.signal));
+      return Response.json(catalogRequest?await readCatalog(job.mode,request.signal,!job.cached):await complete(job,request.signal));
     } catch (error) {
       return Response.json({resource:error instanceof AstraError ? error.code : "astra_unavailable",
         retryAt:error instanceof AstraError ? error.retryAt : undefined},
@@ -144,5 +152,5 @@ export function createLocalAstra(profile, {fetcher = fetch, now = Date.now, onEr
     }
   }
 
-  return {complete,binding,refresh,readCatalog,async dispose(){await refreshing;}};
+  return {complete,binding,refresh,readCatalog,async dispose(){await tail;await refreshing;}};
 }
