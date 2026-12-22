@@ -8,6 +8,8 @@ import {snapshot,setup,metrics,memory,reading} from "./observatory.mjs";
 import {requestBody} from "./context-builder.mjs";
 import {projectCognitiveView} from "./cognitive-view.mjs";
 import {runtimeCognitiveSnapshot} from "./cognitive-sources.mjs";
+import {deliveredWorld,inspectWorld,recordWorld,sourceStatus,worldAction} from "./world.mjs";
+import {feedKeys,profileKey,refreshFeeds} from "./world-feeds.mjs";
 import {selectPage} from "./read-interface.mjs";
 import {inferenceScopes,inferenceSecrets,protectInference,workspaceEvent} from "./inference-policy.mjs";
 import {decisionProbe} from "./decision-protocol.mjs";
@@ -290,6 +292,10 @@ class Channel extends RpcTarget{
  contextHistory(before,limit){return this.#host.contextHistory(before,limit,this.#conversation,this.#inputIds?[...this.#inputIds]:[]);}
  contextMemory(query,limit,options){return this.#host.contextMemory(query,limit,options);}
  async experience(filters){return this.#host.channelExperience(this.#sequence,filters,this.#token);}
+ async world(d){
+   if(this.#workspace||this.#privatePlan)return {error:"source_policy"};
+   return this.#host.channelWorld(this.#sequence,this.#token,this.#subscriptionMode,d);
+ }
  async experienceEvent(kind,data){return this.#host.channelEvent(this.#sequence,kind,data,this.#token);}
  async memoryAction(d,options){return this.#host.channelMemory(this.#sequence,d,{...options,restricted:this.#workspace||options?.restricted},this.#token);}
  async memorySql(statement,args,offset,limit){return this.#host.channelSql(this.#sequence,statement,args,this.#token,offset,limit);}
@@ -410,6 +416,12 @@ class Channel extends RpcTarget{
    if(!await this.#host.subscriptionAdmission(this.#sequence,this.#token,this.#subscriptionMode))return {status:403,resource:"subscription_expired"};
    this.stats.calls.subscription=(this.stats.calls.subscription??0)+1;
    this.#record("primary",request,result,{iteration,requestBytes});
+   if(typeof result.raw==="string"&&result.model===model){
+     try{
+       const cards=deliveredWorld(request.context);
+       if(cards.length)await this.#host.presented(this.#sequence,this.#token,this.#subscriptionMode,iteration,cards);
+     }catch{this.#note("world_receipt_unavailable",{iteration},true);}
+   }
    return result;
  }
  #admitted(raw){
@@ -799,6 +811,46 @@ export class FirstDemo extends DurableObject {
    await flushExperience(this);
    return readExperience(this,filters);
  }
+ async worldRefresh(){
+   if(this.env.MIGRATION_LOCAL_IMPORT!=="yes"||!subscriptionOnly(this.env))return {polled:0};
+   return migrationWork(this,async()=>{
+     const state=await this.ctx.storage.get(key);
+     if(!["active","listening","agent_paused"].includes(state?.mode))return {polled:0};
+     return refreshFeeds(this.ctx.storage);
+   },()=>({frozen:true}));
+ }
+ async worldStatus(){
+   const snapshot=await this.ctx.storage.get([profileKey,...feedKeys]);
+   const {sources}=sourceStatus(snapshot,Date.now());
+   return sources.map(({source,enabled,objects,versions,checked,attempt,due,stale})=>
+     ({source,enabled,objects,versions,checked,attempt,due,stale}));
+ }
+ worldSelf(state,at,limit){
+   const last=state.lastExecution;
+   // Describe actual decisions and their outcomes, without reading sealed arguments or conversation.
+   const actions=this.sql.exec(`SELECT id,action,state,updated_at AS at,CASE WHEN json_valid(intent) THEN json_extract(intent,'$.op') END AS op
+     FROM execution_actions WHERE wake<? ORDER BY ordinal DESC LIMIT ?`,state.pending.sequence,limit).toArray()
+     .map(({id,action,state,at,op})=>({id,action,state,at,...(/^[a-zA-Z]+$/.test(op??"")?{op}:{})}));
+   return {previous:last?{wake:last.wake,outcome:last.outcome,elapsedMs:Math.max(0,at-last.at)}:null,actions};
+ }
+ async channelWorld(sequence,token,mode,d){
+   const state=await this.ctx.storage.get(key);
+   if(!subscriptionOnly(this.env)||this.env.MIGRATION_LOCAL_IMPORT!=="yes"||
+      !this.#subscriptionAdmitted(state,sequence,token,mode,false))return {error:"source_policy"};
+   const now=Date.now();
+   return worldAction(this.ctx.storage,d,now,d.view==="self"?this.worldSelf(state,now,12):undefined,
+     async tx=>this.#subscriptionAdmitted(await tx.get(key),sequence,token,mode,false),sequence);
+ }
+ async presented(sequence,token,mode,iteration,cards){
+   const now=Date.now();
+   const added=await this.ctx.storage.transaction(async tx=>{
+     if(!this.#subscriptionAdmitted(await tx.get(key),sequence,token,mode,false))return [];
+     const {profile,newCards}=recordWorld(await tx.get(profileKey),cards,sequence,now,mode==="wake");
+     if(newCards.length)await tx.put(profileKey,profile);
+     return newCards;
+   });
+   for(const card of added)this.journal("perception",{wake:sequence,iteration,origin:"host",card,actionId:card.actionId},now);
+ }
  async channelEvent(sequence,kind,data,token){
    if(!["decision_rejected","decision_accepted","action_attempt","action_result","memory_revision"].includes(kind)||
       !await this.channelActive(sequence,token))return false;
@@ -1120,8 +1172,15 @@ export class FirstDemo extends DurableObject {
      }catch{}
    }
    const asOf=Date.now();
-   return runtimeCognitiveSnapshot(this.env,state,{asOf,instance,workspace:workspace===true,restrictedContext:restrictedContext===true,retained,mail,earlierWakes,
-     subscriptionMode:!workspace&&this.#subscriptionAdmitted(state,sequence,token,mode)?mode:null});
+   const admitted=!workspace&&this.#subscriptionAdmitted(state,sequence,token,mode);
+   const snapshot=runtimeCognitiveSnapshot(this.env,state,{asOf,instance,workspace:workspace===true,restrictedContext:restrictedContext===true,retained,mail,earlierWakes,
+     subscriptionMode:admitted?mode:null});
+   if(snapshot&&admitted&&!restrictedContext&&subscriptionOnly(this.env)&&this.env.MIGRATION_LOCAL_IMPORT==="yes"){
+     const world=await localReading(()=>inspectWorld(this.ctx.storage,asOf,this.worldSelf(state,asOf,3)));
+     if(!await this.channelActive(sequence,token))return undefined;
+     if(world)snapshot.world=world;
+   }
+   return snapshot;
  }
  async subscriptionAdmission(sequence,token,mode,raw=false){
    const state=await this.ctx.storage.get(key);
@@ -2024,6 +2083,7 @@ export default {async fetch(req,env){
    }catch(error){return json({ready:false,error:/^migration_[a-z_]+$/.test(error?.message)?error.message:"migration_failure"},409);}
  }
  if(path==="/status")return json(await stub.status());
+ if(path==="/world-status"&&req.method==="GET"&&env.MIGRATION_LOCAL_IMPORT==="yes")return json(await stub.worldStatus());
  if(path==="/core-status"&&req.method==="GET"){
    return json({actor:await stub.status(),formats:await stub.decisionFormatHints()});
  }
@@ -2034,6 +2094,7 @@ export default {async fetch(req,env){
  if(await stub.migrationStatus())return json({error:"migration_frozen"},409);
  if(req.method!=="POST")return json({},405);
  if(path==="/core-evaluate")return json(await stub.evaluateDecisionFormats());
+ if(path==="/world-refresh"&&env.MIGRATION_LOCAL_IMPORT==="yes")return json(await stub.worldRefresh());
  if(path==="/core-tool-verify"){
    let request;try{request=await req.json();}catch{return json({error:"verification_phase"},400);}
    return json(await stub.verifyTools(request?.phase));

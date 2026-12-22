@@ -23,6 +23,12 @@ export class Fixture extends FirstDemo{
   const model=await infer({AI:{run:async name=>({response:name})}},"cloudflare","","","@cf/other/model");
   return {blocked:blocked.status,media:media.role,other:other.role,model:model.raw};
  }
+ async scheduleFixture(){
+  const s=await this.ctx.storage.get("demo-v1-state");
+  s.nextAt=Date.now()+80;s.alarmCause="scheduled";
+  await this.ctx.storage.put("demo-v1-state",s);
+  await this.ctx.storage.setAlarm(s.nextAt);
+ }
  async seed(){
   const s=initialState(Date.now());
   s.mode="active";s.wakes=25;s.daily.wakes=25;s.nextAt=Date.now()+60000;

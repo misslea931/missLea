@@ -23,6 +23,8 @@ const single={sleep:{minutes:1,allowEarlyWake:false},history:{limit:2},observe:{
  patch:{find:"fixture",replacement:"new"},github:{path:"/contents/README.md"},cloudflare:{path:"/queues"},
  api:{origin,path:"/"},model:{provider:"cloudflare",context:text}};
 const byOperation={
+ world:{sources:{},list:{view:"common"},read:{id:"art:01234567890123456789"},history:{id:"art:01234567890123456789"},
+   follow:{id:"art:01234567890123456789"},unfollow:{id:"art:01234567890123456789"},set:{personal:1},reset:{}},
  event:{read:{id:"telegram:123"},resolve:{id:"telegram:123"},defer:{id:"telegram:123",afterMs:1},cancel:{id:"telegram:123",relatedIds:["telegram:124"]},resume:{id:"telegram:123"},list:{},archive:{}},
  work:{list:{},read:{id:"1:2:0"},close:{id:"1:2:0"},note:{offset:0}},
  journal:{list:{},read:{id},create:{id:"fixture-new",title:text,text},edit:{id,revision:1,text},delete:{id,revision:1}},
@@ -62,7 +64,7 @@ function parse(action,mode){
 
 test("each advertised operation traverses the actual Decision Protocol and executor dispatch boundary",async t=>{
  const control=new Set(["sleep"]);
- const local=new Set(["reply","send","history","experience","memory","remember","revise","sql","event","work","observe","runtime","help","telegram","model"]);
+ const local=new Set(["world","reply","send","history","experience","memory","remember","revise","sql","event","work","observe","runtime","help","telegram","model"]);
  let calls=[];
  const request=async (binding,init)=>{
    const d=JSON.parse(init.body);calls.push({binding,action:d.action,op:d.op});

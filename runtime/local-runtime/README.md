@@ -4,6 +4,8 @@ This runner hosts the existing Miss Lea Host and replaceable Agent in Workerd on
 
 See the [portable living state contract](../../docs/portable-runtime.md) for the transfer protocol and [subscription cognition](../../docs/subscription-cognition.md) for provider admission.
 
+The subscription-only runtime collects [public world observations](../../docs/world-perception.md) in the existing maintenance loop. Local authenticated status includes source counts, check times and freshness. No separate job, account or model configuration is required.
+
 ## Runtime storage and launch
 
 Use Node.js 24 and the pinned `runtime/package-lock.json`. Run `npm ci` in `runtime`. The default owner-local directory is `%LOCALAPPDATA%\MissLeaLocal`. It contains:

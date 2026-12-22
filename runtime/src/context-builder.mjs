@@ -3,6 +3,7 @@ import {dispatchState} from "./progress.mjs";
 import {isProtectedTraceTool} from "./trace.mjs";
 import {protectInference} from "./inference-policy.mjs";
 import {projectCognitiveView} from "./cognitive-view.mjs";
+import {clockView} from "./world.mjs";
 
 const encoder=new TextEncoder();
 const bytes=value=>encoder.encode(value).byteLength;
@@ -379,7 +380,7 @@ export function shareContent(selection){
 }
 
 function selectContext({job,iteration,events,decisions,receipts,history,memories,system,candidate,serializeRequest,
- evidenceSystem,restrictedContext,reduction=1,progress},extra=0){
+ evidenceSystem,restrictedContext,reduction=1,progress,cognitiveSnapshot},extra=0){
  const route=candidate.profile||candidate.origin||candidate.handle?"custom":candidate.provider;
  const configured=candidate.contextBytes;
  const serialize=serializeRequest??(encoded=>requestBody(route,system,encoded,candidate.model));
@@ -415,6 +416,21 @@ function selectContext({job,iteration,events,decisions,receipts,history,memories
      openInputsOmitted:job.openWork?.length||undefined,openInputsBefore:job.openWorkBefore??undefined},
    history:{pastDialogue:[],omitted:history.length},
    memory:{recollections:[],omitted:memories.length}};
+ // Reserve the first view before filling optional history. It stays separate
+ // from trusted host measurements and never becomes an input or open work.
+ if(subscription&&job.subscriptionMode&&job.subscriptionOnly&&!restrictedContext&&iteration===1){
+   const world=cognitiveSnapshot?.world??{coverage:"World cache unavailable",cards:[],...clockView(Date.now())};
+   const own=memories.find(m=>m.origin==="deliberate"&&!m.providerRestricted&&!m.partial&&m.text&&m.sensitivity!=="restricted");
+   const self={...world.self,...(own?{recollection:{id:own.id,revision:own.revision,kind:own.kind,
+     excerpt:Array.from(own.text.slice(0,200)).slice(0,155).join("")}}:{})};
+   const remaining=evidenceCeiling-bytes(JSON.stringify(measure(JSON.stringify(context))));
+   const choices=[{...world,self},{...world,cards:world.cards.slice(0,2)},
+     {...world,self:undefined,cards:world.cards.slice(0,1)}];
+   for(const view of choices){
+     const safe=protectInference(view);
+     if(size(safe)+24<=remaining/3){context.world=safe;break;}
+   }
+ }
  const frame=bytes(JSON.stringify(measure(JSON.stringify(context))));
  let room=Math.max(0,evidenceCeiling-frame+extra);
  const referenceBytes=events.reduce((sum,event)=>sum+size(inputReference(event))+1,0);
@@ -588,6 +604,7 @@ export function contextCoverage(encoded){
  const c=JSON.parse(encoded);
  const text=row=>row.detailsOmitted?"reference":typeof row.text==="string"||row.textRef!==undefined?"text":"metadata";
  return {
+   ...(c.world?{world:{asOf:c.world.asOf,objects:c.world.cards.map(({id,revision,lane})=>({id,revision,lane}))}}:{}),
    inputs:[...c.situation.newEvents,...c.situation.pendingEvents].map(row=>({id:row.inputId,coverage:text(row),role:row.role})),
    history:c.history.pastDialogue.map(row=>({dialogSeq:row.dialogSeq,id:row.inputId,role:row.role,coverage:text(row),
      open:row.workOpen,afterActiveInput:row.afterActiveInput})),

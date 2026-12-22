@@ -191,7 +191,7 @@ export async function startRuntime({root,settings,hostSource,initialAgent,call=r
    }
    let switchDuration=0;
    async function applyRevision(){
-     if(loaded===revisionStore.active)return;
+     if(loaded===revisionStore.active||worldWork)return;
      const [status,memory]=await Promise.all([manage("/status"),manage("/memory-status")]);
      // Keep the accepted Workerd segment alive until its normal boundary.
      // Existing watchdog/receipts handle a process loss during replacement.
@@ -218,7 +218,7 @@ export async function startRuntime({root,settings,hostSource,initialAgent,call=r
      }
      if(done.length)await invoke("ingressAck",[done]);
    }
-   let maintenancePaused=false;
+   let maintenancePaused=false,worldWork,nextWorldCheck=0;
    async function tick(){
      try{
        if(maintenancePaused||fenced||!imported?.activationAuthorized||imported.handedOff)return;
@@ -228,6 +228,15 @@ export async function startRuntime({root,settings,hostSource,initialAgent,call=r
        }
        const status=await manage("/migration/status");
        if(!status.active||status.frozen)return;
+       // Public collection is independent of ingress, alarms and inference. Never
+       // block delivery on a remote publisher or overlap maintenance batches.
+       if(subscriptionOnly&&!worldWork&&Date.now()>=nextWorldCheck){
+         nextWorldCheck=Date.now()+60000;
+         worldWork=manage("/world-refresh",{}).then(({nextCheck})=>{
+           if(Number.isSafeInteger(nextCheck))nextWorldCheck=nextCheck;
+         }).catch(()=>log({world:"unavailable"}))
+           .finally(()=>{worldWork=undefined;});
+       }
        await applyRevision();await ingress();
      }catch{log({maintenance:"unavailable"});}
    }
@@ -265,6 +274,7 @@ export async function startRuntime({root,settings,hostSource,initialAgent,call=r
      if(!imported?.activationAuthorized)throw Error("local_activation_required");
      maintenancePaused=true;
      await maintenanceWork;
+     await worldWork;
      const id=randomUUID();
      let frozen=false,committed=false;
      try{
@@ -297,7 +307,7 @@ export async function startRuntime({root,settings,hostSource,initialAgent,call=r
    }
    return {get runtime(){return runtime;},get loadedRevision(){return loaded;},get subscriptionBound(){return !!component;},get authority(){return imported?{id:imported.authorityId,generation:imported.generation,handedOff:!!imported.handedOff}:null;},authorityLost,revisions:revisionStore,manage,tick,importState,activate,checkpoint,
      importMemory:async sql=>importD1(await database(),sql),exportMemory:async()=>exportD1(await database()),
-     async close(){clearInterval(timer);await maintenanceWork;await runtime.dispose();await publicOutbound?.close();await revisionStore.close();await component?.close();await unlock();}};
+     async close(){clearInterval(timer);await maintenanceWork;await worldWork;await runtime.dispose();await publicOutbound?.close();await revisionStore.close();await component?.close();await unlock();}};
  }catch(error){clearInterval(timer);await runtime?.dispose();await publicOutbound?.close();await revisionStore?.close();await component?.close();await unlock();throw error;}
 }
 

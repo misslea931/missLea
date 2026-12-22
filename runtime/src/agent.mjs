@@ -48,6 +48,7 @@ async function model(env,io,r,system="",context="",signal){
 }
 export async function execute(env,io,d,meta={}){
  switch(d.action){
+ case "world":return io.world(d);
  case "help":return io.help(d);
  case "runtime":return io.runtime(d);
  case "observe":return d.wake!=null?io.readTrace(d.wake,d.offset):io.observe(d.fresh===true,meta.restricted===true,{facet:d.facet,budget:d.budget});
@@ -119,6 +120,7 @@ export function success(d,r){
  case "fetch":return typeof r.status==="number";
  case "model":return r.results?r.results.every(item=>typeof item.raw==="string"):!!(r.data??r.raw);
  case "observe":case "runtime":case "help":return typeof r==="object";
+ case "world":return typeof r==="object"&&!r.error;
  default:{
    if(!Object.hasOwn(r,"value"))return false;
    if(d.action==="config"&&d.op==="get")return true;
@@ -133,7 +135,7 @@ export function success(d,r){
  }
  }
 }
-const localActions=new Set(["event","work","history","experience","memory","remember","revise","sql","observe","pause","listen","sleep","none"]);
+const localActions=new Set(["event","work","history","experience","memory","remember","revise","sql","observe","world","pause","listen","sleep","none"]);
 const executionVersion=9;
 const providerRetryDelay=15_000;
 const firstContextRetryDelay=2_000;

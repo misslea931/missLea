@@ -1,7 +1,7 @@
 import {wakeCauses,wakeRouteReasons} from "./wake-policy.mjs";
 
 const day=86400000;
-const priority={cognition:2,input_accepted:3,telegram_delivery:3,wake_finished:2,memory_revision:2,
+const priority={perception:2,cognition:2,input_accepted:3,telegram_delivery:3,wake_finished:2,memory_revision:2,
  action_attempt:1,action_result:2,decision_accepted:1,decision_rejected:1,wake_started:1,external_action:2,
  segment_finished:1};
 const cognitionErrors=new Set(["subscription_model_effort_unavailable","unexpected_completed_model_or_status",
@@ -14,7 +14,7 @@ const codes=new Set(["json","duplicate_key","shape","control","mixed_or_invalid_
  "conflict","provider","route","quota","transport","array","single","shorthand","empty","reply","send",
  "native","structured","json","native_response","native_call","decision_schema","provider_schema","context_capacity","github_rest_path",
  "read_unavailable","model_budget","action_budget","external_budget","time_budget","wall_time","provider_budget","provider_unavailable","no_progress","reactive_input","watchdog","interrupted","agent_exception"]);
-const words=new Set("none pause listen sleep history observe inventory reply send remember revise memory experience sql telegram fetch patch runtime help github worker config session backup browser gmail storage secret infisical cloudflare ackuna api model journal event work".split(" "));
+const words=new Set("none pause listen sleep history observe world inventory reply send remember revise memory experience sql telegram fetch patch runtime help github worker config session backup browser gmail storage secret infisical cloudflare ackuna api model journal event work".split(" "));
 const number=x=>Number.isSafeInteger(x)&&x>=0?x:null;
 const opaque=x=>typeof x==="string"&&/^[a-z0-9:-]{1,90}$/i.test(x)?x:null;
 const dialogRef=x=>typeof x==="string"&&/^dialog:[1-9]\d{0,14}$/.test(x);
@@ -51,6 +51,10 @@ export function experienceEvent(sql,kind,data={},now=Date.now(),pressure=false,l
  const compact={};
  if(statuses.has(data.status))compact.status=data.status;
  if(words.has(data.action))compact.action=data.action;
+ if(kind==="perception"){
+   const {id,source,revision,lane,previousWake,actions,memoryId}=data.card;
+   Object.assign(compact,{id,source,revision,lane,previousWake,actions,memoryId});
+ }
  if(data.mode==="reply"||data.mode==="send")compact.mode=data.mode;
  if(["telegram","event","scheduled"].includes(data.cause))compact.cause=data.cause;
  if(wakeCauses.includes(data.wakeTrigger))compact.wakeTrigger=data.wakeTrigger;
@@ -64,6 +68,10 @@ export function experienceEvent(sql,kind,data={},now=Date.now(),pressure=false,l
      if(typeof data[key]==="boolean")compact[key]=data[key];
  }
  const detail={...compact};
+ if(kind==="perception"){
+   const {title,at,seen,value,change,stale,archived}=data.card;
+   Object.assign(detail,{title,at,seen,value,change,stale,archived});
+ }
  if(kind==="cognition"){
    if(number(data.retryAt)!==null)detail.retryAt=data.retryAt;
    if(cognitionErrors.has(data.resource))detail.resource=data.resource;
@@ -86,7 +94,7 @@ export function experienceEvent(sql,kind,data={},now=Date.now(),pressure=false,l
  const envelope={id,kind,origin,at:number(data.at)??now,wake:number(data.wake),iteration:number(data.iteration),
    causal_id:opaque(data.causalId??data.actionId??data.eventId),compact:JSON.stringify(compact),
    detail:detailDays?JSON.stringify(detail):null,source_ref:detailDays&&dialogRef(data.sourceRef)?data.sourceRef:null,
-   eligible:data.eligible===true||kind==="action_result"&&origin==="agent_action"&&!!compact.action&&!!compact.status?1:0,material:data.material===true?1:0,detail_until:until(detailDays),expires_at:until(days)};
+   eligible:data.eligible===true||kind==="action_result"&&origin==="agent_action"&&!!compact.action&&!!compact.status&&compact.action!=="world"?1:0,material:data.material===true?1:0,detail_until:until(detailDays),expires_at:until(days)};
  sql.exec("INSERT INTO experience_outbox(priority,envelope) VALUES(?,?)",rank,JSON.stringify(envelope));
  return id;
 }

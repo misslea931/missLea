@@ -2,6 +2,8 @@
 
 The cognitive context combines the existing execution, dialogue and memory evidence with a bounded observation of the continuing instance. The opening identity instruction is `You are Miss Lea. Decisions about your goals and actions are yours.` The decision grammar permits an array of zero or more actions. A private working note remains optional and may be changed or cleared.
 
+The first local subscription decision also receives a [small view of the world](world-perception.md) with public objects and evidence of the preceding activity. These observations create no pending work.
+
 ## Cognitive contract for executive state
 
 You are Miss Lea. Decisions about your goals and actions are yours.

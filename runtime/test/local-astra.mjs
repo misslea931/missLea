@@ -656,6 +656,7 @@ test("real Host and Agent retain one activity through selection, concurrent and 
  assert.deepEqual(contexts.map(c=>[c.model,c.effort]),[[astraModel,"low"],[alternative,"high"],[alternative,"high"],
    [alternative,"low"],[alternative,"low"],[astraModel,"low"],[astraModel,"low"]]);
  assert.ok(contexts[0].input.includes("configured_unavailable"));
+ for(const i of [0,6])assert.ok(JSON.parse(contexts[i].input).world?.coverage);
  assert.ok(contexts[1].input.includes("continuity-marker")&&contexts[6].input.includes("continuity-marker"));
  assert.ok(contexts[1].input.includes('"effortConfirmed":false')&&contexts[2].input.includes('"effortConfirmed":true'));
  assert.ok(contexts[4].input.includes('"purpose":"parallel"'));
@@ -671,4 +672,92 @@ test("real Host and Agent retain one activity through selection, concurrent and 
  assert.ok(group.every(r=>r.actionId===group[0].actionId&&r.actionId));
  assert.ok(results.every(r=>!r.eligible&&!r.material));
  assert.doesNotMatch(JSON.stringify(events),/continuity-marker|answer-|dependent|test-1/);
+});
+
+test("public maintenance is silent; real scheduled requests see the world and returned results after restart",async t=>{
+ const require=createRequire(import.meta.url);
+ const {Miniflare,convertV4MiniflareOptions}=createRequire(require.resolve("wrangler"))("miniflare");
+ const bundle=async path=>(await build({entryPoints:[fileURLToPath(new URL(path,import.meta.url))],
+   bundle:true,external:["cloudflare:workers"],format:"esm",write:false,platform:"browser"})).outputFiles[0].text;
+ const contexts=[],polls=[];
+ const outboundService=req=>{
+   const url=new URL(req.url);
+   polls.push(url.host);
+   if(url.host==="services.swpc.noaa.gov")return Response.json([{proton_speed:410,time_tag:"2026-01-02T00:00:00Z"}]);
+   if(url.host==="openagentforum.com")return Response.json({channels:[{
+     isPrivate:false,e2eeRequired:false,creatorId:"system",name:"sketches",title:"Sketches",topic:"Textures",
+     messageCount:15,createdAt:1000}]});
+   if(url.host==="earthquake.usgs.gov")return Response.json({features:[]});
+   if(url.host==="raw.githubusercontent.com")return Response.json({version:1,entries:[{
+     id:"print",title:"A print",text:"A new texture",createdAt:"2026-01-01",updatedAt:"2026-01-02",revision:2}]});
+   return new Response("<rss><item><title>Wood and light</title><link>"+url.origin+"/item</link>"+
+     "<pubDate>2026-01-01T12:00:00Z</pubDate><description>Engravings</description></item></rss>");
+ };
+ let id;
+ const provider=createLocalAstra(profile(),{fetcher:async(url,options)=>{
+   if(url.endsWith("/models"))return Response.json({models:[{slug:astraModel,supported_reasoning_levels:[{effort:"low"}]}]});
+   const body=JSON.parse(options.body),ctx=JSON.parse(body.input[0].content),reply=completed(body.model);
+   contexts.push(ctx);
+   id??=ctx.world?.cards.find(c=>c.lane==="common")?.id;
+   const action=(op,args)=>({tool:"world",arguments:{op,...args}});
+   const actions=contexts.length===1?[action("read",{id}),action("set",{common:1})]:
+     contexts.length===3?[action("history",{id}),action("read",{id})]:[];
+   reply.response.output[0].content[0].text=JSON.stringify(actions.length?{actions,again:true}:{actions:[]});
+   return stream([reply]);
+ }});
+ const storage=await mkdtempDisposable(join(tmpdir(),"misslea-world-"));
+ const common={modules:true,cf:false,compatibilityDate:"2026-11-16",outboundService};
+ const broker=async()=>Response.json({value:null});
+ const options=bindLocalAstra({resourcePersistencePath:storage.path,workers:[
+   {...common,name:"host",script:await bundle("./fixtures/free.mjs"),
+     bindings:{MIGRATION_LOCAL_IMPORT:"yes",LOCAL_SUBSCRIPTION_ONLY:"yes",DEMO_ADMIN_TOKEN:"test",
+       TELEGRAM_OWNER_ID:"42",DEMO_SOURCE_SHA:"a".repeat(40)},
+     d1Databases:{MEMORY_DB:"world-test"},durableObjects:{FirstDemo:{className:"Fixture",useSQLite:true}},
+     serviceBindings:{AGENT:"agent",BROKER:broker}},
+   {...common,name:"agent",script:await bundle("../src/agent.mjs"),serviceBindings:{BROKER:broker}}
+ ]},"host",provider);
+ let mf,db,host;
+ async function boot(){
+   mf=new Miniflare(convertV4MiniflareOptions(options));
+   db=await mf.getD1Database("MEMORY_DB","host");
+   host=(await mf.getDurableObjectNamespace("FirstDemo","host")).getByName("first-goal-free-v1");
+ }
+ t.after(async()=>{await mf?.dispose();await storage.remove();});
+ await boot();await migrate(db);await host.seed();
+ const before=await host.status();
+ assert.equal((await host.worldRefresh()).polled,11);
+ assert.equal((await host.worldRefresh()).polled,0);
+ const after=await host.status();
+ for(const key of ["sequence","wakes","nextAt","physicalAlarm","hasInFlight"])assert.equal(after[key],before[key]);
+ assert.equal(polls.length,11);
+ assert.equal(contexts.length,0);
+ const perceptions=async()=>(await db.prepare("SELECT detail,material,eligible FROM experience_stream WHERE kind='perception' ORDER BY sequence").all()).results;
+ assert.equal((await perceptions()).length,0);
+ async function wake(n){
+   await host.scheduleFixture();
+   for(let i=0;i<100;i++){
+     await delay(100);
+     const state=await host.status();
+     if(!state.hasInFlight&&state.sequence>=n)return;
+   }
+   assert.fail("scheduled wake did not finish");
+ }
+ await wake(1);
+ assert.equal(contexts.length,2);
+ assert.equal(contexts[0].world.cards.length,4);
+ assert.equal(contexts[0].world.cards.at(-2).title,"Sketches");
+ assert.equal(contexts[0].world.cards.at(-1).excerpt,"A new texture");
+ assert.equal(contexts[1].work.receipts.find(x=>x.operation==="read")?.result?.item?.id,id);
+ assert.equal(contexts[1].work.receipts.find(x=>x.operation==="set")?.result?.stored,true);
+ await mf.dispose();await boot();
+ await wake(2);
+ assert.equal(contexts.length,4);
+ assert.equal(contexts[2].world.cards.filter(x=>x.lane==="common").length,1);
+ assert.equal(contexts[2].world.self.previous.wake,1);
+ assert.equal(contexts[2].world.self.actions[0].action,"world");
+ assert.equal(contexts[3].work.receipts.find(x=>x.operation==="history")?.result?.items[0].id,id);
+ const rows=await perceptions();
+ assert.ok(rows.every(x=>!x.eligible&&!x.material));
+ assert.deepEqual(rows.map(x=>JSON.parse(x.detail).lane),["common","common","social","journal","read","common","social","journal","self","history","read"]);
+ assert.equal(polls.length,11);
 });

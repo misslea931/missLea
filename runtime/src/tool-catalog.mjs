@@ -1,10 +1,12 @@
 import * as z from "zod/mini";
 import {memoryFields,validMemoryAction} from "./living-memory.mjs";
 import {validJournalAction} from "./journal.mjs";
+import {validWorld} from "./world.mjs";
 import {isContinuityRead,isObservation} from "./progress.mjs";
 
 // Decision boundary. Validate the entire batch before performing any effects.
 export const fields={
+ world:"op view source id offset enabled common personal order",
  history:"before limit",observe:"fresh wake offset facet budget",inventory:"",event:"op id relatedIds afterMs offset before limit",work:"op id before offset",journal:"op id before title text revision fresh destination",
  reply:"text chat_id event_id preview",send:"text chat_id preview",...memoryFields,memory:memoryFields.memory+" fresh",sql:"sql args offset limit",experience:"id before limit wake kind material",
  telegram:"method body files",fetch:"url method body headers",patch:"find replacement",
@@ -21,6 +23,7 @@ export const fields={
  sleep:"minutes allowEarlyWake"
 };
 export const operations={
+ world:"sources list read history follow unfollow set reset",
  event:"read resolve defer cancel resume list archive",work:"list read close note",journal:"list read create edit delete",
  memory:"search read inspect remember revise redact pin unpin link unlink policy quota export",
  runtime:"status set",help:"request list status cancel",config:"list get set delete",session:"open verify rotate revoke",
@@ -58,6 +61,7 @@ const globals=Object.fromEntries([
 ].flatMap(([schema,names])=>names.split(" ").map(name=>[name,schema])));
 const anyTypes=new Set("body data value input capture fields migrations select query message attachment part base64 cursor account".split(" "));
 const types={
+ world:{enabled:bool,common:integer,personal:integer},
  event:{id:z.string().check(z.regex(sourceIdPattern))},work:{id:z.string().check(z.regex(workIdPattern))},
  journal:{before:str,id:str,destination:z.strictObject({repo:str,file:str,branch:str,home:str})},
  reply:{chat_id:identifier,event_id:replyEventId},send:{chat_id:identifier},
@@ -68,6 +72,7 @@ const types={
  storage:{service:allowed("drive","b2")}
 };
 export const mandatory={
+ world:"op",
  event:"op",work:"op",journal:"op",reply:"text",send:"text chat_id",remember:"text",revise:"id revision",memory:"op",
  sql:"sql",telegram:"method",fetch:"url",patch:"find replacement",runtime:"op",help:"op",github:"path",worker:"op",
  config:"op",session:"op",backup:"op",browser:"op",storage:"op service",secret:"op",infisical:"op",cloudflare:"path",ackuna:"op"
@@ -149,6 +154,7 @@ function valid(d){
  if(["github","cloudflare","storage","worker","api"].includes(a)&&
     ["body","text","base64","data"].filter(k=>k in d).length>1&&!driveMultipart(d))return false;
  switch(a){
+ case "world":return validWorld(d);
  case "journal":{const {fresh,...args}=d;return validJournalAction(args);}
  case "event":return (!("relatedIds" in d)||d.op==="cancel"&&Array.isArray(d.relatedIds)&&
    d.relatedIds.length>=1&&d.relatedIds.every(id=>sourceIdPattern.test(id)&&id!==d.id)&&
@@ -216,6 +222,7 @@ function valid(d){
  }
 }
 export const operationRequirements={
+ world:{read:"id",history:"id",follow:"id",unfollow:"id"},
  event:{read:"id",resolve:"id",defer:"id",resume:"id",cancel:"id"},
  work:{read:"id",close:"id"},journal:{read:"id",create:"id title text",edit:"id revision",delete:"id revision"},
  memory:{read:"id",inspect:"id",remember:"text",revise:"id revision",redact:"id revision text",pin:"id revision",unpin:"id revision",link:"id revision target type",unlink:"id revision target type"},
