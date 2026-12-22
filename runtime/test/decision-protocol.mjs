@@ -26,7 +26,7 @@ test("native and Structured Outputs share ordered typed tool contracts",()=>{
    assert.deepEqual([...supported].sort(),Object.keys(fields).sort());
    const event=types.find(x=>x.properties.tool.enum[0]==="event").properties.arguments;
    assert.equal(event.properties.id.type,"string");
-   assert.deepEqual(event.properties.op.enum,["read","resolve","defer","cancel","resume","list"]);
+   assert.deepEqual(event.properties.op.enum,["read","resolve","defer","cancel","resume","list","archive"]);
    assert.deepEqual(event.required,["op"]);
    assert.equal(event.additionalProperties,false);
    const github=types.find(x=>x.properties.tool.enum[0]==="github").properties.arguments;
@@ -77,6 +77,7 @@ test("Gmail aliases, Drive create/write/read, and lifecycle operations have prec
    ];
    const plan={actions:[
      {tool:"event",arguments:{op:"list",before:17,limit:8}},
+     {tool:"event",arguments:{op:"archive",before:17,limit:8}},
      {tool:"event",arguments:{op:"cancel",id:"telegram:123"}},
      {tool:"event",arguments:{op:"resume",id:"telegram:124"}},
      {tool:"gmail",arguments:{op:"parts",message:"external:mail:fixture"}},
@@ -85,8 +86,8 @@ test("Gmail aliases, Drive create/write/read, and lifecycle operations have prec
    ]};
    const read=p=>readDecision(mode,"groq",mode==="native"?reply("groq",p):{raw:JSON.stringify(p)});
    const got=read(plan);
-   assert.equal(got.plan.actions.length,8);
-   assert.equal(got.plan.actions[3].message,"fixture");
+   assert.equal(got.plan.actions.length,9);
+   assert.equal(got.plan.actions[4].message,"fixture");
    assert.equal(got.canonicalizedGmailMessages,1);
    const wrong=read({actions:[{tool:"gmail",arguments:{op:"send",text:"private body"}}]});
    assert.equal(wrong.issue.path,"actions[0].arguments.to");

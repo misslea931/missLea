@@ -2,30 +2,32 @@ import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
 import test from "node:test";
 import {setupLifecycle,claimInputs,classifyPriorInputs,persistDecision,startAction,completeAction,settleInput,finishLifecycle,recoveryDelay,
- recoverInterrupted,lastWork,inspectWork,recoverAuditedInputs,lifecycleCounts,
+ recoverInterrupted,recoverSegment,lastWork,inspectWork,recoverAuditedInputs,lifecycleCounts,retireLifecycle,archiveHeldInputs,
+ handoffLifetime,sealWorkingNote,readWorkingNote,sealCheckpoint,persistCheckpoint,resumeExecution,claimDelivery,
  sealIntents,readSealedIntent,openIntent,readInput,sealResult,readSealedResult,openResult,pageWork} from "../src/lifecycle.mjs";
 import {currentEvents,buildContext} from "../src/context-builder.mjs";
+import {setupExperience} from "../src/experience.mjs";
 
 const now=Date.parse("2026-12-16T10:00:00Z");
 function fixture(){
  const db=new DatabaseSync(":memory:");
  const sql={exec(query,...args){
    const statement=db.prepare(query);
-   if(statement.columns().length)return {toArray:()=>statement.all(...args),[Symbol.iterator]:()=>statement.iterate(...args)};
+   if(statement.columns().length)return {one:()=>statement.get(...args),toArray:()=>statement.all(...args),[Symbol.iterator]:()=>statement.iterate(...args)};
    return {rowsWritten:Number(statement.run(...args).changes)};
  }};
  for(const statement of [
    "CREATE TABLE dialog(seq INTEGER PRIMARY KEY,update_id INTEGER,role TEXT,text TEXT,at INTEGER,waiting INTEGER)",
    "CREATE TABLE updates(update_id INTEGER PRIMARY KEY,payload TEXT)",
-   "CREATE TABLE experience_dialog(seq INTEGER PRIMARY KEY,event_id TEXT)",
    "CREATE TABLE event_inbox(id TEXT PRIMARY KEY,body TEXT)",
    "CREATE TABLE wake_replies(update_id INTEGER PRIMARY KEY,sequence INTEGER,chat_id INTEGER,status TEXT)",
    "CREATE TABLE wake_log(sequence INTEGER PRIMARY KEY,receipt TEXT)"
  ])sql.exec(statement);
+ setupExperience(sql);
  setupLifecycle(sql);
  const incoming=(id,waiting=1)=>{
    sql.exec("INSERT INTO dialog VALUES(?,?,'owner',?,?,?)",id,id,"A private input "+id,now,waiting);
-   sql.exec("INSERT INTO experience_dialog VALUES(?,?)",id,"experience-"+id);
+   sql.exec("INSERT INTO experience_dialog VALUES(?,?,?)",id,"experience-"+id,now+30*handoffLifetime);
    sql.exec("INSERT INTO updates VALUES(?,?)",id,JSON.stringify({update_id:id,message:{chat:{id:42}},_dialogTextField:"text"}));
  };
  return {sql,incoming};
@@ -89,13 +91,14 @@ test("carries answered inputs independently of reply eligibility and respects a 
  const next=claimInputs(sql,3,now+120000).messages;
  assert.deepEqual(next.map(e=>e.inputId),["telegram:13"]);
  assert.equal(next[0].delivery.reason,"deferred");
- const carry=lastWork(sql,3);
- assert.deepEqual(carry.receipts.map(e=>e.state),["confirmed","uncertain","planned"]);
+ assert.deepEqual(lastWork(sql,3).receipts,[]);
+ const carry={receipts:inspectWork(sql,3,{op:"list"},now+120000).items.reverse()};
+ assert.deepEqual(carry.receipts.map(e=>e.state),["confirmed","uncertain","superseded"]);
  assert.equal(carry.receipts[0].receipt.result.receipts[0].messageId,7);
  assert.equal(carry.receipts[2].intent.text,"A planned thought");
  assert.equal(startAction(sql,3,"1:1:2",now),false);
  assert.equal(inspectWork(sql,3,{op:"close",id:"1:1:2"},now).status,"closed");
- assert.equal(lastWork(sql,3).receipts.length,2);
+ assert.equal(inspectWork(sql,3,{op:"list"},now+120000).items.length,2);
 });
 
 test("a quiet owner decision is held and can be explicitly resumed or cancelled",()=>{
@@ -104,7 +107,7 @@ test("a quiet owner decision is held and can be explicitly resumed or cancelled"
  claimInputs(sql,1,now);
  persistDecision(sql,{},1,1,"groq",[],["telegram:41"],now);
  finishLifecycle(sql,1,"no_action",{lifecycle:true,holdOpen:true,quietInputIds:["telegram:41"]},now+1);
- assert.equal(lifecycleCounts(sql).pending,1);
+ assert.equal(lifecycleCounts(sql,now+1).pending,1);
  assert.equal(sql.exec("SELECT outcome FROM execution_inputs WHERE id='telegram:41'").toArray()[0].outcome,"held");
  assert.deepEqual(claimInputs(sql,2,now+2).messages,[]);
  assert.equal(settleInput(sql,2,"telegram:41","resume",undefined,now+3,true).status,"resumed");
@@ -178,6 +181,7 @@ test("legacy recovery is scoped, idempotent and preserves the original received 
 });
 
 test("keeps exact undispatched actions private and reads the full plan in pages",async()=>{
+ const now=Date.now();
  const {sql}=fixture();
  const key=await crypto.subtle.generateKey({name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
  const patch={action:"patch",find:"An original line",replacement:""};
@@ -249,7 +253,7 @@ test("wake controls stay staged until the finish transaction selects the final c
  startAction(sql,3,"3:1:0",now);
  completeAction(sql,{},3,"3:1:0",{action:"pause",state:"staged"},now);
  recoverInterrupted(sql,now+1);
- assert.equal(lastWork(sql,4).receipts.at(-1).state,"planned");
+ assert.equal(inspectWork(sql,4,{op:"read",id:"3:1:0"},now+1).item.state,"superseded");
 });
 
 test("interrupted clock controls retain exact intent and committed controls remain readable",async()=>{
@@ -262,7 +266,7 @@ test("interrupted clock controls retain exact intent and committed controls rema
  assert.equal(startAction(sql,1,"1:1:0",now),true);
  assert.equal(completeAction(sql,{},1,"1:1:0",{action:"sleep",state:"staged"},now),true);
  recoverInterrupted(sql,now+1);
- assert.equal(inspectWork(sql,2,{op:"read",id:"1:1:0"},now).item.state,"planned");
+ assert.equal(inspectWork(sql,2,{op:"read",id:"1:1:0"},now).item.state,"superseded");
  assert.equal(startAction(sql,2,"1:1:0",now),false);
  const exact=await openIntent(key,"1:1:0",readSealedIntent(sql,2,"1:1:0"));
  assert.deepEqual(JSON.parse(exact.json),sleep);
@@ -352,4 +356,96 @@ test("idempotent resolution preserves cancellation and cannot rewrite the origin
  assert.equal(settleInput(sql,1,"telegram:33","cancel",undefined,now).status,"cancelled");
  assert.deepEqual(settleInput(sql,1,"telegram:33","resolve",undefined,now),
    {id:"telegram:33",already:true,status:"cancelled",priorOutcome:"cancelled"});
+});
+
+test("holds expire on the claim clock, independently of delivery, reading and maintenance",()=>{
+ const {sql,incoming}=fixture(),day=handoffLifetime;
+ for(const id of [1,2,3,4,5])incoming(id);
+ const ids=claimInputs(sql,7,now).messages.map(e=>e.inputId);
+ persistDecision(sql,{},7,1,"subscription",[],ids.slice(0,4),now);
+ sql.exec("UPDATE wake_replies SET status='uncertain' WHERE update_id=1");
+ sql.exec("UPDATE wake_replies SET status='confirmed' WHERE update_id=2");
+ settleInput(sql,7,ids[2],"defer",8*day,now);
+ settleInput(sql,7,ids[3],"resolve",undefined,now);
+ finishLifecycle(sql,7,"uncertain",{lifecycle:true,listen:true},now+1);
+ assert.equal(lifecycleCounts(sql,now+day-1).held,2);
+ assert.equal(readInput(sql,8,ids[0],0,now+day-1,true).text,"A private input 1");
+ const expired=lifecycleCounts(sql,now+day);
+ assert.deepEqual([expired.pending,expired.held,expired.deferred,expired.ready,expired.history.archivedInputs],[2,0,1,1,2]);
+ assert.equal(archiveHeldInputs(sql,now+day),2);
+ assert.equal(archiveHeldInputs(sql,now+day+1),0);
+ assert.deepEqual(lifecycleCounts(sql,now+day+1),expired);
+ assert.deepEqual(claimInputs(sql,8,now+day).messages.map(e=>e.inputId),[ids[4]]);
+ assert.equal(settleInput(sql,8,ids[0],"resume",undefined,now+day).error,"event_not_current");
+ for(const id of ids.slice(0,2))assert.equal(settleInput(sql,8,id,"resume",undefined,now+day,true).reopened,true);
+ assert.equal(settleInput(sql,8,ids[3],"resume",undefined,now+day,true).error,"event_not_current");
+ const resumed=claimInputs(sql,9,now+day+1).messages;
+ assert.deepEqual(resumed.map(e=>[e.delivery.reason,e.replyStatus]),[["resumed","uncertain"],["resumed","confirmed"]]);
+ assert.deepEqual(claimInputs(sql,10,now+8*day).messages.map(e=>e.inputId),[ids[2]]);
+});
+
+test("receipt history cannot become a backlog or outlive its provenance under cleanup pressure",()=>{
+ const {sql}=fixture(),day=handoffLifetime;
+ const actions=Array.from({length:389},()=>({action:"send",text:"Unverified"}));
+ persistDecision(sql,{},1,1,"subscription",actions,[],now,[],undefined,{},undefined,"s","peer:telegram:42");
+ for(const [index] of actions.entries()){
+   const id="1:1:"+index;
+   assert.ok(startAction(sql,1,id,now));
+   assert.ok(claimDelivery(sql,1,id,"send"));
+   if(index!==0)completeAction(sql,{},1,id,{state:index===388?"confirmed":index===387?"partial":"uncertain"},now);
+ }
+ recoverSegment(sql,1,now);
+ finishLifecycle(sql,1,"uncertain",{lifecycle:true},now);
+ const recovered=sql.exec("SELECT envelope FROM experience_outbox").toArray().map(r=>JSON.parse(r.envelope));
+ assert.deepEqual(recovered.map(r=>[r.causal_id,r.kind,JSON.parse(r.compact).status]),[["1:1:0","action_result","uncertain"]]);
+ const counts=lifecycleCounts(sql,now);
+ assert.equal(counts.activeActions,0);
+ assert.deepEqual(counts.history,{uncertain:387,partial:1,archivedInputs:0});
+ assert.deepEqual(lastWork(sql,2,"peer:telegram:42","other",false,false,now).receipts.map(r=>r.state),["confirmed"]);
+ for(const [seq,context,at] of [[2,"peer:telegram:43",now],[2,"peer:telegram:42",now+day],[3,"peer:telegram:42",now]])
+   assert.deepEqual(lastWork(sql,seq,context,"other",false,false,at),{receipts:[],decisions:[],more:false});
+ const read=()=>inspectWork(sql,2,{op:"read",id:"1:1:0"},now+day).item;
+ assert.equal(read().state,"uncertain");
+ assert.equal(startAction(sql,1,"1:1:0",now),false);
+ assert.equal(claimDelivery(sql,1,"1:1:0","send"),false);
+ assert.equal(completeAction(sql,{},1,"1:1:0",{state:"confirmed"},now),false);
+ assert.equal(inspectWork(sql,2,{op:"close",id:"1:1:0"},now+1).status,"closed");
+ assert.equal(inspectWork(sql,2,{op:"close",id:"1:1:0"},now+2).already,true);
+ assert.equal(read().state,"uncertain");
+ assert.equal(lifecycleCounts(sql,now+day).history.uncertain,387);
+ const expire=now+14*day;
+ assert.equal(inspectWork(sql,2,{op:"list"},expire).items.length,0);
+ assert.equal(inspectWork(sql,2,{op:"read",id:"1:1:0"},expire).error,"work_missing");
+ retireLifecycle(sql,expire);
+ assert.equal(sql.exec("SELECT count(*) n FROM execution_decision_contexts").toArray()[0].n,1);
+ for(let pass=0;pass<4;pass++)retireLifecycle(sql,expire);
+ for(const table of ["actions","decisions","decision_contexts","deliveries"])
+   assert.equal(sql.exec("SELECT count(*) n FROM execution_"+table).toArray()[0].n,0);
+});
+
+test("a parked plan outlives retention, through dispatch recovery and final release",async()=>{
+ const {sql,incoming}=fixture();
+ const key=await crypto.subtle.generateKey({name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
+ const context="peer:telegram:42",scope="telegram:1",future=now+60*handoffLifetime;
+ incoming(1);
+ claimInputs(sql,1,now);
+ const actions=[{action:"send",text:"Attempted once"},{action:"history"}];
+ persistDecision(sql,{},1,1,"subscription",actions,[scope],now,[scope],await sealIntents(key,1,1,actions),
+   {again:true},await sealWorkingNote(key,"Pending"),scope,context);
+ persistCheckpoint(sql,1,await sealCheckpoint(key,1,JSON.stringify({completedIteration:0})),now);
+ startAction(sql,1,"1:1:0",now);
+ assert.equal((await readWorkingNote(sql,key,2,"other",context,false,now+handoffLifetime-1)).text,"Pending");
+ assert.equal(await readWorkingNote(sql,key,2,"other",context,false,now+handoffLifetime),undefined);
+ retireLifecycle(sql,future,1);
+ assert.equal(lifecycleCounts(sql,future).leased,1);
+ assert.equal((await readWorkingNote(sql,key,1,scope,context,false,future)).text,"Pending");
+ recoverSegment(sql,1,future);
+ const {pendingPlan}=await resumeExecution(sql,key,1);
+ assert.deepEqual(pendingPlan.steps,[{index:1,action:actions[1]}]);
+ assert.deepEqual(pendingPlan.dispatched.map(row=>row.state),["uncertain"]);
+ finishLifecycle(sql,1,"uncertain",{lifecycle:true},future);
+ assert.equal((await resumeExecution(sql,key,1)).pendingPlan,null);
+ assert.equal(await readWorkingNote(sql,key,1,scope,context,false,future),undefined);
+ assert.equal(inspectWork(sql,2,{op:"read",id:"1:1:1"},future).item.state,"superseded");
+ assert.equal(lifecycleCounts(sql,future).activeActions,0);
 });

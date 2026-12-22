@@ -10,13 +10,13 @@ import {projectCognitiveView} from "./cognitive-view.mjs";
 import {runtimeCognitiveSnapshot} from "./cognitive-sources.mjs";
 import {inferenceScopes,inferenceSecrets,protectInference,workspaceEvent} from "./inference-policy.mjs";
 import {decisionProbe} from "./decision-protocol.mjs";
-import {setupExperience,experienceEvent,flushExperience,readExperience,maintainExperience,initialRetention} from "./experience.mjs";
+import {setupExperience,journalEvent,flushExperience,readExperience,maintainExperience,initialRetention} from "./experience.mjs";
 import {searchMemory,memoryAction} from "./living-memory.mjs";
 import {Dreaming,commitDream} from "./dreaming.mjs";
 import {setupLifecycle,claimInputs,classifyPriorInputs,recoverInterrupted,recoverSegment,finishInputScope,finishLifecycle,recoveryDelay,lifecycleCounts,
  persistDecision,startAction,completeAction,settleInput,lastWork,inspectWork,recoverAuditedInputs,retireLifecycle,
  sealIntents,readSealedIntent,openIntent,readInput,readWaitingTelegram,sealCheckpoint,persistCheckpoint,resumeExecution,
- sealWorkingNote,readWorkingNote,unseenWakeInputs,previousProgress,sealResult,openResult,readSealedResult,pageWork,
+ sealWorkingNote,readWorkingNote,unseenWakeInputs,handoffLifetime,inputLifetime,inputView,sealResult,openResult,readSealedResult,pageWork,
  openIntentJson,expandWork,claimDelivery,switchExecutionScope,supersedeScope} from "./lifecycle.mjs";
 import {claimWakeClock,rearmLegacyWait,claimWakeRouteRetries,discardDequeuedWakeRoutes,expectedWakeAlarm,finishWakeRouteRetry,finishWakeSchedule,
  isDirectTelegramMessage,pruneWakeIngress,queueWakeRouteRetry,resolveWakeRoute,routeAcceptedWake,saveWakeIngress,scheduleWake,
@@ -145,7 +145,7 @@ function executionWatchdog(){
    timer=setTimeout(()=>expire(segmentTimedOut),Math.max(1,due-Date.now()));
  }};
 }
-const executionCode=r=>["no_action","acted","unrecognized","decision_error","execution_error","partial_failure","listening","self_scheduled","agent_pause","routes_unavailable"].includes(r?.code)?r.code:"wake_failed";
+const executionCode=r=>["no_action","acted","unrecognized","decision_error","execution_error","partial_failure","uncertain","listening","self_scheduled","agent_pause","routes_unavailable"].includes(r?.code)?r.code:"wake_failed";
 const json=(v,status=200)=>Response.json(v,{status,headers:{"cache-control":"no-store"}});
 function matches(a,b){
  if(!a||!b||a.length!==b.length)return false;
@@ -207,13 +207,12 @@ async function sendPart(env,text){
 }
 // RPC grants methods, never an environment or a credential.
 class Channel extends RpcTarget{
- #host;#sequence;#token;#key;#watch;#scope;#isolated;#inputIds;#workspace;#privatePlan;#conversation;#subscriptionMode;#subscriptionRaw;#subscriptionRawPlan;
+ #host;#sequence;#token;#key;#watch;#scope;#inputIds;#workspace;#privatePlan;#conversation;#subscriptionMode;#subscriptionRaw;#subscriptionRawPlan;
  #note;
  constructor(host,sequence,note=()=>{},token,watch,job){
    super();this.#host=host;this.#sequence=sequence;this.#note=note;this.#token=token;
    this.#watch=watch;
    this.#scope=job?.scope;
-   this.#isolated=job?.isolated;
    this.#conversation=job?.conversation;
    this.#inputIds=job?new Set(job.messages.map(message=>message.inputId)):undefined;
    this.#workspace=job?.messages.some(workspaceEvent);
@@ -294,7 +293,7 @@ class Channel extends RpcTarget{
    this.#privatePlan=restricted;
    this.#subscriptionRawPlan=!restricted&&controls?.subscriptionRaw===true;
    return this.#execute(sql=>persistDecision(sql,this.#host.env,this.#sequence,iteration,route,actions,visibleIds,
-     Date.now(),quietIds,sealed,controls&&{...controls,privatePlan:this.#privatePlan},note,this.#scope,this.#isolated,this.#conversation));
+     Date.now(),quietIds,sealed,controls&&{...controls,privatePlan:this.#privatePlan},note,this.#scope,this.#conversation));
  }
  async beginAction(id){
    return this.#execute(sql=>startAction(sql,this.#sequence,id,Date.now()));
@@ -495,6 +494,7 @@ export class FirstDemo extends DurableObject {
  migrationThaw(id){
    return migrationThaw(this,id,async(t,alarm)=>{
      const state=await t.get(key);
+     if(state)retireLifecycle(this.sql,Date.now(),state.pending?.sequence);
      if(!rearmLegacyWait(state,Date.now(),idle))return alarm;
      await t.put(key,state);
      return expectedWakeAlarm(this.sql,state);
@@ -564,27 +564,27 @@ export class FirstDemo extends DurableObject {
    const count=Math.max(1,Math.min(40,Number.isSafeInteger(limit)?limit:18));
    if(conversation?.startsWith("peer:telegram:")){
      const peer=Number(conversation.slice("peer:telegram:".length)),owner=Number(this.env.TELEGRAM_OWNER_ID);
-     if(Number.isSafeInteger(peer))return this.sql.exec(`SELECT dialog.seq,update_id,role,text,at,wake_replies.status replyStatus,
+     if(Number.isSafeInteger(peer))return this.sql.exec(`WITH inputs AS ${inputView}
+       SELECT dialog.seq,update_id,role,text,at,wake_replies.status replyStatus,
        ${dialogRestricted} AS providerRestricted,
-       EXISTS(SELECT 1 FROM execution_inputs WHERE dialog_seq=dialog.seq AND settled_at IS NULL) AS workOpen,
-       (SELECT outcome FROM execution_inputs WHERE dialog_seq=dialog.seq) AS workState,
+       EXISTS(SELECT 1 FROM inputs WHERE dialog_seq=dialog.seq AND settled_at IS NULL AND next_at<=?
+         AND coalesce(disposition,'') NOT LIKE 'archived_%') AS workOpen,
+       (SELECT disposition FROM inputs WHERE dialog_seq=dialog.seq) AS workState,
        dialog.seq>coalesce((SELECT max(dialog_seq) FROM execution_inputs WHERE id IN (SELECT value FROM json_each(?))),dialog.seq) AS later
        FROM dialog LEFT JOIN updates USING(update_id) LEFT JOIN wake_replies USING(update_id) LEFT JOIN dialog_provenance USING(seq)
        WHERE length(text)>0 AND dialog.seq<?
        AND (CASE WHEN role='lea' THEN ? ELSE ${dialogPeer} END)=?
-       ORDER BY dialog.seq DESC LIMIT ?`,JSON.stringify(activeIds),end,owner,peer,count).toArray().reverse();
+       ORDER BY dialog.seq DESC LIMIT ?`,Date.now()-handoffLifetime,Date.now(),JSON.stringify(activeIds),end,owner,peer,count).toArray().reverse();
    }
    return this.sql.exec(`SELECT dialog.seq,update_id,role,text,at,wake_replies.status replyStatus,${dialogRestricted} AS providerRestricted
      FROM dialog LEFT JOIN wake_replies USING(update_id) LEFT JOIN dialog_provenance USING(seq) WHERE waiting=0 AND length(text)>0 AND dialog.seq<?
-     AND NOT EXISTS(SELECT 1 FROM execution_inputs WHERE dialog_seq=dialog.seq AND settled_at IS NULL)
+     AND NOT EXISTS(SELECT 1 FROM ${inputView} WHERE dialog_seq=dialog.seq AND settled_at IS NULL
+       AND coalesce(disposition,'') NOT LIKE 'archived_%')
      ORDER BY dialog.seq DESC LIMIT ?`,
-     end,count).toArray().reverse();
+     end,Date.now()-handoffLifetime,count).toArray().reverse();
  }
  journal(kind,data,now=Date.now()){
-   try{return experienceEvent(this.sql,kind,data,now,this.experiencePressure);}catch{
-     try{this.sql.exec("UPDATE experience_local SET rejected=rejected+1 WHERE id=1");}catch{}
-     return null;
-   }
+   return journalEvent(this.sql,kind,data,now,this.experiencePressure);
  }
  async memoryHealth(){
    try{return (await this.env.MEMORY_DB.prepare("SELECT id FROM experience_meta WHERE id=1").first())?.id===1;}catch{return false;}
@@ -603,20 +603,26 @@ export class FirstDemo extends DurableObject {
      id,Number(scope==="background"),peer).toArray()[0]??null;
  }
  pendingInputs(conversation,scope,activeIds,d={}){
+   const now=Date.now();
    const peer=conversation?.startsWith("peer:telegram:")?Number(conversation.slice("peer:telegram:".length)):null;
    const limit=Number.isSafeInteger(d.limit)?Math.max(1,Math.min(16,d.limit)):12;
    const before=Number.isSafeInteger(d.before)?d.before:Number.MAX_SAFE_INTEGER;
    const rows=this.sql.exec(`SELECT i.ordinal,i.id AS inputId,i.source,dialog.role,
-     json_extract(i.payload,'$.kind') AS kind,i.outcome AS workState,i.received_at AS receivedAt,
+     json_extract(i.payload,'$.kind') AS kind,i.disposition AS workState,i.received_at AS receivedAt,
      i.next_at AS nextAt,wake_replies.status AS replyStatus,
      CASE WHEN i.source='telegram' THEN substr(dialog.text,1,240) END preview,
      CASE WHEN i.source='telegram' THEN length(dialog.text)>240 END previewTruncated,
      CASE WHEN i.source='external' AND json_extract(i.payload,'$.kind') IN ('gmail','drive') THEN 1 ELSE 0 END restricted
-     FROM execution_inputs i LEFT JOIN dialog ON dialog.seq=i.dialog_seq LEFT JOIN updates USING(update_id)
-     LEFT JOIN wake_replies USING(update_id) WHERE i.settled_at IS NULL AND i.ordinal<?
+     FROM ${inputView} i LEFT JOIN dialog ON dialog.seq=i.dialog_seq LEFT JOIN updates USING(update_id)
+     LEFT JOIN wake_replies USING(update_id) WHERE i.ordinal<?
+       AND ${d.op==="archive"?
+         "i.disposition LIKE 'archived_%' AND coalesce(i.settled_at,coalesce(i.claimed_at,i.received_at)+?)>?":
+         "i.settled_at IS NULL AND coalesce(i.disposition,'') NOT LIKE 'archived_%' AND i.next_at<=?"}
        AND (? OR i.id IN (SELECT value FROM json_each(?)) OR i.source='telegram' AND ${dialogPeer}=?)
        AND (NOT ? OR i.id NOT IN (SELECT value FROM json_each(?)))
-     ORDER BY i.ordinal DESC LIMIT ?`,before,Number(scope==="background"),JSON.stringify(activeIds),peer,
+     ORDER BY i.ordinal DESC LIMIT ?`,now-handoffLifetime,before,
+     ...(d.op==="archive"?[handoffLifetime,now-inputLifetime]:[d.op==="list"?Number.MAX_SAFE_INTEGER:now]),
+     Number(scope==="background"),JSON.stringify(activeIds),peer,
      Number(d.excludeActive===true),JSON.stringify(activeIds),limit+1).toArray();
    const items=rows.slice(0,limit).map(({restricted,...row})=>row);
    return {items,before:rows.length>limit?rows[limit-1].ordinal:null,privateContext:rows.slice(0,limit).some(row=>row.restricted===1)};
@@ -624,7 +630,7 @@ export class FirstDemo extends DurableObject {
  async channelEventDisposition(sequence,token,conversation,scope,activeIds,d){
    return this.mutate((s,now)=>{
      if(!liveSegment(s,sequence,token))return {error:"expired"};
-     if(d?.op==="list")return this.pendingInputs(conversation,scope,activeIds,d);
+     if(d?.op==="list"||d?.op==="archive")return this.pendingInputs(conversation,scope,activeIds,d);
      if(d?.relatedIds!==undefined){
        if(d.op!=="cancel"||!Array.isArray(d.relatedIds)||d.relatedIds.length<1||d.relatedIds.length>15)
          return {error:"event_arguments"};
@@ -794,11 +800,15 @@ export class FirstDemo extends DurableObject {
        if(chatId!=null&&String(chatId)!==String(peer))return {error:"reply_chat_mismatch"};
      }
      if(!claimDelivery(this.sql,sequence,id,eventId==null?"send":"reply"))return {error:"delivery_already_claimed"};
+     if(eventId!=null)this.sql.exec(`UPDATE wake_replies SET status='dispatching',sequence=?
+       WHERE update_id=? AND status='open'`,sequence,eventId);
      return {ok:true,chatId:peer};
    });
  }
  async recordReplyStatus(sequence,eventId,chatId,status,token){
-   if(status==="failed"||!await this.channelActive(sequence,token))return;
+   if(!await this.channelActive(sequence,token))return;
+   if(status==="failed")return this.sql.exec(`UPDATE wake_replies SET status='open'
+     WHERE update_id=? AND sequence=? AND status='dispatching'`,eventId,sequence).rowsWritten;
    this.sql.exec(`INSERT INTO wake_replies VALUES(?,?,?,?)
      ON CONFLICT(update_id) DO UPDATE SET status=CASE WHEN wake_replies.status='confirmed' THEN 'confirmed' ELSE excluded.status END`,
      eventId,sequence,chatId,status);
@@ -920,8 +930,9 @@ export class FirstDemo extends DurableObject {
    if(!matches(token,this.env.DEMO_ADMIN_TOKEN))return {ok:false};
    const drained=await flushExperience(this);
    const now=Date.now();
-   await maintainExperience(this.env.MEMORY_DB,now);
-   this.ctx.storage.transactionSync(()=>{
+   await this.ctx.storage.transaction(async t=>{
+     const state=await t.get(key);
+     retireLifecycle(this.sql,now,state?.pending?.sequence);
      pruneWakeIngress(this.sql,now);
      const due=this.sql.exec(`SELECT seq FROM experience_dialog JOIN dialog USING(seq) WHERE retire_at<=? AND waiting=0
        AND NOT EXISTS(SELECT 1 FROM execution_inputs WHERE dialog_seq=dialog.seq AND settled_at IS NULL)
@@ -934,9 +945,9 @@ export class FirstDemo extends DurableObject {
      }
      const cutoff=(this.sql.exec("SELECT max(sequence) n FROM wake_replies").one().n??0)-5;
      this.sql.exec(`DELETE FROM wake_replies WHERE sequence<?
-       AND NOT EXISTS(SELECT 1 FROM execution_inputs WHERE id='telegram:'||wake_replies.update_id AND settled_at IS NULL)`,cutoff);
-     retireLifecycle(this.sql,now);
+       AND NOT EXISTS(SELECT 1 FROM execution_inputs WHERE id='telegram:'||wake_replies.update_id)`,cutoff);
    });
+   await maintainExperience(this.env.MEMORY_DB,now);
    return {ok:drained};
  }
  async kickMemory(signal={}){return migrationWork(this,()=>this.#kickMemory(signal),()=>false);}
@@ -1067,7 +1078,7 @@ export class FirstDemo extends DurableObject {
      privateInferenceRoutes:privateInferenceRoutes(this.env),
      execution:s.pending?.index?{segment:s.pending.index,running:s.pending.running,interruptions:s.pending.interruptions,
        yields:s.pending.yields,brokerOps:s.pending.brokerOps}:null,
-     queuedEvents:lifecycle.pending-lifecycle.leased+s.queue.length+this.sql.exec("SELECT count(*) n FROM event_inbox").one().n+
+     queuedEvents:lifecycle.ready+s.queue.length+this.sql.exec("SELECT count(*) n FROM event_inbox").one().n+
        this.sql.exec("SELECT count(*) n FROM dialog WHERE waiting=1").one().n};
  }
  async control(op){
@@ -1362,6 +1373,7 @@ export class FirstDemo extends DurableObject {
      if(!resuming){
        if(prior)s.outcomes.interrupted_no_replay=(s.outcomes.interrupted_no_replay??0)+1;
        recoverInterrupted(this.sql,now);
+       retireLifecycle(this.sql,now);
        s.wakes++;
        s.daily.wakes++;
        s.lastWake=now;
@@ -1390,7 +1402,6 @@ export class FirstDemo extends DurableObject {
      const scopeContexts=pending.scopeContexts??={};
      const conversation=conversationFor(messages,selected.id)??scopeContexts[selected.id]??selected.id;
      scopeContexts[selected.id]=conversation;
-     const isolated=otherAt!==null||pending.finishedInputIds?.length>0||Object.keys(pending.scopeTimes??{}).length>0;
      s.interrupt=false;
      s.interruptWake=null;
      wake=s.wakes;
@@ -1402,17 +1413,18 @@ export class FirstDemo extends DurableObject {
      s.pending=pending;
      s.segmentGeneration=(s.segmentGeneration??0)+1;
      const segment={index:pending.index,startedAt:now,trigger,triggerEventIds,recovering,limits:segmentLimits,
-       previous:resuming?(expired?{reason:"watchdog",interrupted:true,at:prior.segmentStartedAt}:prior.previousSegment):s.lastExecution};
+       previous:resuming?(expired?{reason:"watchdog",interrupted:true,at:prior.segmentStartedAt}:prior.previousSegment):
+         s.lastExecution?.at>now-handoffLifetime?s.lastExecution:undefined};
      if(!resuming)this.journal("wake_started",{wake:sequence,cause:pending.cause,count:messages.length,wakeTrigger:trigger.cause,
        alarmDueAt:trigger.dueAt,coalesced:trigger.coalesced},now);
      const openWork=conversation.startsWith("peer:telegram:")?this.pendingInputs(conversation,selected.id,pending.scopeIds,
        {limit:12,excludeActive:true}):!messages.length&&conversation==="background"?
        this.pendingInputs("peer:telegram:"+this.env.TELEGRAM_OWNER_ID,"owner-work",[],{limit:12}):null;
      return {token,expires,logicalStartAt:pending.startedAt,job:{sequence,now,messages,wake:pending.cause,trigger,segment,
-       scope:selected.id,conversation,isolated,otherAt,freshRemaining,providerRevision:pending.providerRevision??0,
+       scope:selected.id,conversation,otherAt,freshRemaining,providerRevision:pending.providerRevision??0,
        ...(hasLocalSubscription(this.env)&&pending.astraMode?{subscriptionMode:pending.astraMode,subscriptionRaw:s.subscriptionOwnerOnly===true}:{}),
        ...(openWork?{openWork:openWork.items,openWorkBefore:openWork.before}:{}),
-       carry:lastWork(this.sql,sequence,conversation,selected.id,messages.some(workspaceEvent),!!pending.reopenedScopes?.[selected.id])}};
+       carry:lastWork(this.sql,sequence,conversation,selected.id,messages.some(workspaceEvent),!!pending.reopenedScopes?.[selected.id],now)}};
    });
    if(!job)return;
    if(job.routeChecks)return this.#retryWakeRoutes(job.routeChecks);
@@ -1436,16 +1448,14 @@ export class FirstDemo extends DurableObject {
    const io=new Channel(this,current.sequence,note,token,watch,current);
    if(current.segment.index>1)watch.arm(expires);
    try{
-     if(current.segment.index>1||current.carry.receipts.length||this.sql.exec(`SELECT 1 FROM execution_note
-       UNION ALL SELECT 1 FROM execution_context_notes WHERE context=?
-       UNION ALL SELECT 1 FROM execution_continuations WHERE wake<? AND checkpoint IS NOT NULL LIMIT 1`,current.conversation,current.sequence).toArray().length){
+     if(current.segment.index>1||current.carry.receipts.length||this.sql.exec(`SELECT 1 FROM execution_context_notes
+       WHERE context=? AND updated_at>? LIMIT 1`,current.conversation,current.now-handoffLifetime).toArray().length){
        const privateKey=await intentKey(this.env);
        const working=await readWorkingNote(this.sql,privateKey,current.sequence,current.scope,
-         current.conversation!=="background"&&current.scope!=="legacy",current.conversation,current.messages.some(workspaceEvent));
+         current.conversation,current.messages.some(workspaceEvent),current.now);
        current.workingNote=working?.text;
        current.workingNotePrivate=working?.private===true;
        if(current.segment.index>1)current.resume=await resumeExecution(this.sql,privateKey,current.sequence);
-       else current.previousProgress=await previousProgress(this.sql,privateKey,current.sequence);
        await expandWork(this.sql,privateKey,current.sequence,current.carry.receipts);
        if(current.resume?.pendingPlan)await expandWork(this.sql,privateKey,current.sequence,current.resume.pendingPlan.dispatched);
        if(current.resume?.receipts){

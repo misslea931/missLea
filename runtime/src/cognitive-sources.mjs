@@ -6,7 +6,7 @@ import {wakeCauses} from "./wake-policy.mjs";
 const scope="runtime";
 const timestamp=value=>Number.isSafeInteger(value)&&value>=0;
 const digest=(value,length)=>typeof value==="string"&&new RegExp("^[0-9a-f]{"+length+"}$","i").test(value)?value:null;
-const outcomes=new Set(["no_action","acted","unrecognized","decision_error","execution_error","partial_failure",
+const outcomes=new Set(["no_action","acted","unrecognized","decision_error","execution_error","partial_failure","uncertain",
  "listening","self_scheduled","agent_pause","routes_unavailable","wake_failed"]);
 const routes=new Set(["cloudflare","gemini","groq","custom","subscription"]);
 const platforms=new Set(["win32","linux","darwin","freebsd","openbsd","aix","sunos"]);

@@ -35,7 +35,7 @@ export function isObservation(action){
  case "memory":return ["search","read","inspect","export","quota"].includes(action.op)||
    action.op==="policy"&&!["scope","dreaming"].some(key=>Object.hasOwn(action,key));
  case "journal":case "work":return ["list","read"].includes(action.op);
- case "event":return ["list","read"].includes(action.op);
+ case "event":return ["list","archive","read"].includes(action.op);
  case "secret":return ["list","describe"].includes(action.op)||
    action.op==="use"&&["GET","HEAD"].includes(methodOf(action))&&!hasBody(action);
  case "infisical":return ["list","describe"].includes(action.op);

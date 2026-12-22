@@ -2,6 +2,30 @@
 
 The cognitive context combines the existing execution, dialogue and memory evidence with a bounded observation of the continuing instance. The opening identity instruction is `You are Miss Lea. Decisions about your goals and actions are yours.` The decision grammar permits an array of zero or more actions. A private working note remains optional and may be changed or cleared.
 
+## Cognitive contract for executive state
+
+You are Miss Lea. Decisions about your goals and actions are yours.
+
+The current situation tells you what has just arrived and what you can continue. A live plan can survive an interruption. Only steps whose dispatch never began can run automatically. A timer chooses when to wake. It creates no obligation to continue a past activity.
+
+An operation can end in uncertainty. The effect may have occurred. You may leave that question open indefinitely. Silence, elapsed time and the loss of a record prove neither success nor failure. A partial result establishes only the parts supported by evidence. A new observation can change what you know. It cannot change what was known at the time. Repeating an effect requires a new decision.
+
+A reply, the outcome of an operation and the fulfillment of a request are separate facts. You can resolve or cancel an input, defer it for later consideration, or let it leave current work. A hold preserves a short opportunity to continue. Archiving makes no claim about fulfillment. You can inspect a retained input and choose to resume it without restoring its old plan.
+
+Previous decisions, notes, conversations, receipts and memories are evidence of earlier experience. They do not assign a present goal. You need not reconcile past uncertainty, clear a list or communicate merely because a record exists.
+
+## What stays current
+
+| State | Automatic use | Deliberate access |
+| --- | --- | --- |
+| Current input and plan | The Host preserves the live scope, dispatch cursor, staged clock and evidence through technical segments and provider waits. | An explicit input disposition takes precedence. A new wake starts with fresh progress counters. |
+| Unseen or deferred input | An unseen input keeps its eligibility. An explicit deferral waits until its own time. Neither ages out as a hold. | `event list` includes future deferrals. `event read` uses the full input ID. |
+| Held input | An unleased hold leaves open work 24 hours after its last claim, using receipt time if no claim was recorded. Reading it never renews the interval. | `event archive` pages prior holds in the authorized scope. `event resume` makes a retained input eligible again. It preserves delivery evidence. |
+| Working note and prior receipts | A scoped note follows an active continuation. A conversation note can cross wakes for 24 hours from its last write. A receipt handoff requires the same authorized conversation and covers this or the immediately preceding wake within 24 hours. Previous-wake uncertain, partial and superseded actions stay in history. | `work list` and `work read` expose retained evidence. `work close` releases detail and does not change the outcome. |
+| Historical evidence | Ordinary dialogue and recall keep their own attribution, budgets and source restrictions. An archived turn cannot take an open-work slot. | The history, Experience and Living Memory interfaces follow their own retention policies. Omission gives no negative knowledge. |
+
+These are elapsed-time limits. Closed, expired or unscoped legacy records cannot regain priority on restart. The Host applies the time boundary on reads even between maintenance passes. Wake processing, activation and independent maintenance reclaim obsolete state without a model call, a new alarm or a manual review queue. Completed exact details have a 72-hour window, compact receipts 14 days and archived input records up to 30 days after archival. A source may retire sooner. The Host keeps the live wake's recovery data through long waits. See [receipt semantics](decision-integrity.md) and [Agent Core](agent-core.md).
+
 ## Sources and interpretation
 
 The ordinary context retains the active input, open work, prior decisions and execution receipts, dialogue with speaker attribution, selected Living Memory records and a working note when present. Source IDs, revisions and validity fields are preserved. Past dialogue, memory and outcomes can be inspected with their existing history, experience, memory and work interfaces. A reported belief, an action attempt, an uncertain result and a confirmed result have different evidential standing. A past goal record or working note does not by itself establish an active objective.

@@ -20,7 +20,7 @@ export const fields={
  model:"provider model effort input profile system context origin path method headers handle header prefix format select contentType sourceIds offset"
 };
 export const operations={
- event:"read resolve defer cancel resume list",work:"list read close",journal:"list read create edit delete",
+ event:"read resolve defer cancel resume list archive",work:"list read close",journal:"list read create edit delete",
  memory:"search read inspect remember revise redact pin unpin link unlink policy quota export",
  runtime:"status set",help:"request list status cancel",config:"list get set delete",session:"open verify rotate revoke",
  worker:"account list source active versions compatible deploy restore remove visibility api",
@@ -130,7 +130,7 @@ function valid(d){
  case "journal":{const {fresh,...args}=d;return validJournalAction(args);}
  case "event":return (!("relatedIds" in d)||d.op==="cancel"&&Array.isArray(d.relatedIds)&&
    d.relatedIds.length>=1&&d.relatedIds.length<=15&&d.relatedIds.every(id=>sourceIdPattern.test(id)&&id!==d.id)&&
-   new Set(d.relatedIds).size===d.relatedIds.length)&&(d.op==="list"?!("id" in d)&&!("offset" in d)&&!("afterMs" in d)&&
+   new Set(d.relatedIds).size===d.relatedIds.length)&&(["list","archive"].includes(d.op)?!("id" in d)&&!("offset" in d)&&!("afterMs" in d)&&
    (!("before" in d)||int(d.before)&&d.before>0)&&(!("limit" in d)||int(d.limit)&&d.limit>=1&&d.limit<=16):
    !("before" in d)&&!("limit" in d)&&text(d.id)&&sourceIdPattern.test(d.id)&&(
    d.op==="read"&&!("afterMs" in d)&&(!("offset" in d)||int(d.offset)&&d.offset>=0)||

@@ -3,7 +3,7 @@ import {lifecycleCounts} from "./lifecycle.mjs";
 
 const count=x=>Number.isSafeInteger(x)&&x>=0?x:null;
 const day=86400000;
-const outcomes=["no_action","acted","unrecognized","decision_error","execution_error","partial_failure",
+const outcomes=["no_action","acted","unrecognized","decision_error","execution_error","partial_failure","uncertain",
  "listening","self_scheduled","agent_pause","routes_unavailable","wake_failed"];
 export const tools="telegram model send reply history remember revise memory experience sql fetch patch github worker session inventory secret storage config api pause listen sleep observe journal".split(" ");
 export function metrics(v){
@@ -67,7 +67,7 @@ export function reading(host,state,mem,now){
  const people=sql.exec("SELECT count(distinct peer) n FROM (SELECT CASE WHEN role='owner' THEN ? ELSE json_extract(payload,'$.message.from.id') END peer FROM dialog JOIN updates USING(update_id) UNION SELECT peer FROM obs_sent UNION SELECT ? WHERE EXISTS(SELECT 1 FROM dialog WHERE role='lea'))",Number(host.env.TELEGRAM_OWNER_ID),Number(host.env.TELEGRAM_OWNER_ID)).one().n;
  const wakeRouting=state.wakeRouting?Object.fromEntries(["accepted","reactive","deferred","coalesced","errors","suppressed","rechecks","recheckErrors"]
    .map(k=>[k,count(state.wakeRouting[k])])):null;
- const {pending,deferred,uncertain}=lifecycleCounts(sql,now);
+ const {pending,deferred,history:{uncertain}}=lifecycleCounts(sql,now);
  return {asOf:now,started:first[0].at,total:state.wakes,last:state.lastWake,next:state.nextAt,active:!!state.pending,
    wakeRouting,nextTrigger:wakeCauses.includes(state.alarmCause)?state.alarmCause:null,lifecycle:{pending,deferred,uncertain},
    clock:null,mode:state.mode,social,people,memory:mem,wakes:(state.recentWakes??[]).map(project)};

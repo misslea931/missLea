@@ -38,16 +38,18 @@ Batch validation is atomic. Execution of a valid batch is ordered. An individual
 | `confirmed` | Evidence covers the named operation. Publication with activation at next idle still requires `worker active` to establish the loaded revision. |
 | `staged` | A clock action is awaiting the wake completion transaction. `work.stagedSchedule` carries the latest choice across decisions and technical segments. |
 | `superseded` | Another choice won or the associated plan was replaced. |
-| `uncertain` | An attempted effect may have occurred. The bridge can lose an acknowledgement. The dispatch fence prevents automatic repetition. |
-| `partial` | Only recorded parts have delivery evidence. An uncertain final part can coexist with known delivered parts. |
+| `uncertain` | The operation has ended and its effect may have occurred. No retry or reconciliation is due. A lost acknowledgement leaves the dispatch fence in force. |
+| `partial` | The operation has ended. Only recorded parts have delivery evidence. An uncertain final part can coexist with known delivered parts. |
 | `failed` or `rejected` | Inspect the recorded error and status. An unavailable observation provides no evidence of absence. |
 | `already` | The prior disposition is retained. Batch cancellation returns per-input outcomes. Only an actual change counts as a new effect. |
 
 A decision can contain one of `pause`, `listen`, `sleep` or a numeric top-level `afterMs`. Each explicit choice replaces all earlier clock modes within the same decision chain. A top-level delay has no action ID even when it matches an earlier sleep numerically. A committed choice is subject to normal ingress and wake policy. An agent pause suppresses reactive scheduling until its own timer fires. Only operator pause and stop can disable the routine clock. A deferred input has its own eligibility time. The shared [state rules](../runtime/src/progress.mjs) and [lifecycle ledger](../runtime/src/lifecycle.mjs) preserve the distinction between dispatch and final timing.
 
+The [cognitive contract](cognitive-context.md#cognitive-contract-for-executive-state) separates execution from history. A wake with uncertain effects and no other failure can finish as `uncertain`. A separate failure can change the aggregate wake outcome without changing any receipt. When recovery finds a dispatch without an acknowledgement, the Host records the uncertainty once in the local Experience outbox subject to normal capacity limits. Recovery does not send the action again. The live Host reports active action counts separately from `lifecycle.history`. The Observatory retains the existing numeric `lifecycle.uncertain` field as a count of retained historical receipts. Its value has no scheduling effect.
+
 ## Tool interfaces
 
-- `event list`, `journal list` and `work list` take the previous result's `before` cursor. Input and receipt ordinals are integers. The journal cursor is a slug. Exact reads use the original ID and `offset` from `nextOffset`.
+- `event list`, `event archive`, `journal list` and `work list` take the previous result's `before` cursor. Input and receipt ordinals are integers. The journal cursor is a slug. Exact reads use the original ID and `offset` from `nextOffset`.
 - A full page that cannot fit may become a prefix marked `partialPage`. Its cursor advances by the exact number of UTF-16 code units delivered without splitting a surrogate pair. A reference can retain the HTTP status when the body is omitted. Each compact checkpoint can carry a bounded page prefix. Page shortening skips recognized redactions. Extremely small budgets can still admit only a reference.
 - `fresh: true` bypasses reuse for supported repository reads, memory searches, journal lists and Observatory metrics. Explicit memory and journal reads already go to the underlying service. Asking for freshness on these reads is harmless. Mutation calls reject the flag. Uncertain and partial effects invalidate cached evidence.
 - `secret use` takes the handle ID and relative path and returns HTTP status. The `api` tool can retrieve permitted data using a handle. Operation-specific corrections are drawn from the argument requirements. No credential value is part of a correction.

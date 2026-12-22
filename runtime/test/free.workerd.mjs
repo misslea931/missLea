@@ -181,7 +181,7 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
  const p=await object.probe();assert.ok(p.db && p.rpc && p.vault && p.decisionContract);
  const projected=await (await mf.dispatchFetch("https://local/probe",{
    method:"POST",headers:{authorization:"Bearer "+token}})).json();
- assert.equal(projected.executionVersion,7);
+ assert.equal(projected.executionVersion,8);
  assert.equal(projected.identityOpening,true);
  assert.equal(projected.localSubscriptionBinding,false);
  assert.equal(projected.contextFidelity,true);
@@ -204,7 +204,8 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
  }
  assert.equal(completed.wakes,waiting.wakes+1);
  assert.equal(completed.hasInFlight,false);
- assert.equal(completed.queuedEvents,waiting.queuedEvents+3);
+ assert.equal(completed.queuedEvents,waiting.queuedEvents+2);
+ assert.equal(completed.lifecycle.held,waiting.lifecycle.held+1);
  await object.control("pause");
  await post(42,104);
  assert.equal((await status()).physicalAlarm,null);

@@ -1,5 +1,6 @@
 import {scrub} from "./trace.mjs";
-import {createProgress,dispatchState} from "./progress.mjs";
+import {dispatchState} from "./progress.mjs";
+import {journalEvent} from "./experience.mjs";
 
 const page=16;
 const day=86400000;
@@ -8,6 +9,26 @@ const intentPage=1200;
 const intentIv=12;
 const checkpointLimit=96*1024;
 const completedDetailLifetime=3*day;
+// Inactivity is measured from the last claim, never from a read, a timer
+// or a maintenance pass. An explicit deferral is a different state.
+export const handoffLifetime=day;
+const receiptLifetime=14*day;
+export const inputLifetime=30*day;
+const activeStates="('planned','dispatching','staged')";
+const heldSince="coalesce(claimed_at,received_at)";
+const dormant=`settled_at IS NULL AND lease IS NULL AND outcome LIKE 'held%' AND ${heldSince}<=?`;
+export const inputView=`(SELECT *, CASE WHEN ${dormant} THEN 'archived_'||outcome ELSE outcome END AS disposition
+  FROM execution_inputs)`;
+
+// Archive is an executive disposition only. Keep the claim, original
+// reason, delivery evidence and source available for deliberate review.
+export function archiveHeldInputs(sql,now){
+ sql.exec(`UPDATE wake_replies SET status='closed' WHERE status='open' AND update_id IN
+   (SELECT dialog.update_id FROM execution_inputs JOIN dialog ON dialog.seq=execution_inputs.dialog_seq
+    WHERE ${dormant})`,now-handoffLifetime);
+ return sql.exec(`UPDATE execution_inputs SET settled_at=${heldSince}+?,outcome='archived_'||outcome
+   WHERE ${dormant}`,handoffLifetime,now-handoffLifetime).rowsWritten;
+}
 const encoder=new TextEncoder(),decoder=new TextDecoder();
 const states=["confirmed","failed","partial","uncertain","rejected","staged"];
 const actionId=(wake,iteration,index)=>`${wake}:${iteration}:${index}`;
@@ -122,20 +143,39 @@ function telegramText(event){
 }
 
 export function recoverInterrupted(sql,now){
- sql.exec("UPDATE wake_replies SET status='uncertain' WHERE status='dispatching'");
  sql.exec(`UPDATE execution_inputs SET lease=NULL,visible=0,outcome=CASE WHEN visible=-1 THEN 'deferred' ELSE 'interrupted' END
    WHERE lease IS NOT NULL AND settled_at IS NULL`);
- sql.exec(`UPDATE execution_actions SET state=CASE WHEN action IN ('pause','listen','sleep') THEN 'planned' ELSE 'uncertain' END,
-   updated_at=? WHERE state IN ('dispatching','staged')`,now);
+ abandonPlans(sql,now);
+}
+
+// Only an unfinished logical wake owns a dispatch cursor. Never revive
+// abandoned steps or infer a failed effect from a missing acknowledgement.
+function abandonPlans(sql,now,liveWake=null){
+ fenceDispatches(sql,now,liveWake,false);
+ sql.exec(`UPDATE execution_actions SET state='superseded',updated_at=?
+   WHERE state IN ('planned','staged') AND wake IS NOT ?`,now,liveWake);
+}
+
+function fenceDispatches(sql,now,sequence,current){
+ const match=current?"IS":"IS NOT";
+ sql.exec(`UPDATE wake_replies SET status='uncertain' WHERE sequence ${match} ? AND status='dispatching'`,sequence);
+ // A crash can prevent the Agent from journaling the result. Only the
+ // transition owns this fact, so another recovery cannot emit it twice.
+ const rows=sqlRows(sql,`UPDATE execution_actions
+   SET state=CASE WHEN action IN ('pause','listen','sleep') THEN 'planned' ELSE 'uncertain' END,
+   updated_at=? WHERE wake ${match} ? AND state='dispatching'
+   RETURNING wake,iteration,position,id,action,state`,now,sequence);
+ for(const {wake,iteration,position,id,action,state} of rows){
+   if(state==="uncertain")journalEvent(sql,"action_result",
+     {origin:"host",wake,iteration,index:position,actionId:id,action,status:state,reason:"interrupted"},now);
+ }
 }
 
 // A technical segment can end inside a logical wake. Preserve the wake's
 // input leases and controls already staged for commit, and fence dispatches
 // without acknowledgements.
 export function recoverSegment(sql,sequence,now){
- sql.exec("UPDATE wake_replies SET status='uncertain' WHERE sequence=? AND status='dispatching'",sequence);
- sql.exec(`UPDATE execution_actions SET state=CASE WHEN action IN ('pause','listen','sleep') THEN 'planned' ELSE 'uncertain' END,
-   updated_at=? WHERE wake=? AND state='dispatching'`,now,sequence);
+ fenceDispatches(sql,now,sequence,true);
 }
 
 // Earlier releases used the final wake outcome as the status of unfinished
@@ -158,6 +198,7 @@ export function classifyPriorInputs(sql){
 
 export function claimInputs(sql,sequence,now,legacy=[],resuming=false,finished=[]){
  classifyPriorInputs(sql);
+ archiveHeldInputs(sql,now);
  for(const row of sqlRows(sql,"SELECT seq,update_id,at FROM dialog WHERE waiting=1 ORDER BY seq LIMIT ?",page)){
    accept(sql,"telegram",row.update_id,row.seq,null,row.at);
    sql.exec("UPDATE dialog SET waiting=0 WHERE seq=?",row.seq);
@@ -207,11 +248,18 @@ export function lifecycleCounts(sql,now=Date.now()){
    coalesce(sum(lease IS NOT NULL),0) leased,
    coalesce(sum(next_at>?),0) deferred,
    coalesce(sum(recovered IS NOT NULL),0) recovered,
-   coalesce(sum(coalesce(outcome,'') LIKE 'held%'),0) held,
-   coalesce(sum(lease IS NULL AND next_at<=? AND coalesce(outcome,'') NOT LIKE 'held%'),0) ready
-   FROM execution_inputs WHERE settled_at IS NULL`,now,now);
- const uncertain=first(sql,"SELECT count(*) n FROM execution_actions WHERE state='uncertain' AND closed_at IS NULL").n;
- return {...count,uncertain};
+   coalesce(sum(coalesce(disposition,'') LIKE 'held%'),0) held,
+   coalesce(sum(lease IS NULL AND next_at<=? AND coalesce(disposition,'') NOT LIKE 'held%'),0) ready
+   FROM ${inputView} WHERE settled_at IS NULL AND coalesce(disposition,'') NOT LIKE 'archived_%'`,
+   now,now,now-handoffLifetime);
+ const {activeActions,uncertain,partial}=first(sql,`SELECT
+   count(*) FILTER(WHERE state IN ${activeStates}) activeActions,
+   count(*) FILTER(WHERE state='uncertain' AND updated_at>?) uncertain,
+   count(*) FILTER(WHERE state='partial' AND updated_at>?) partial FROM execution_actions`,
+   now-receiptLifetime,now-receiptLifetime);
+ const archivedInputs=first(sql,`SELECT count(*) n FROM ${inputView} WHERE disposition LIKE 'archived_%'
+   AND coalesce(settled_at,${heldSince}+?)>?`,now-handoffLifetime,handoffLifetime,now-inputLifetime).n;
+ return {...count,activeActions,history:{uncertain,partial,archivedInputs}};
 }
 export function unseenWakeInputs(sql,ids,now){
  const known=new Map(sqlRows(sql,"SELECT id,visible,settled_at,next_at,outcome FROM execution_inputs WHERE id IN (SELECT value FROM json_each(?))",
@@ -230,7 +278,10 @@ export function settleInput(sql,sequence,id,op,afterMs,now,related=false){
    AND (? OR lease=? AND visible>0)`,id,Number(related),sequence);
  if(!row){
    if(op==="resume"&&related&&sql.exec(`UPDATE execution_inputs SET settled_at=NULL,outcome='resumed',
-       next_at=?,visible=0,lease=NULL WHERE id=? AND source='telegram' AND settled_at IS NOT NULL AND outcome='quiet' AND dialog_seq IS NOT NULL`,now,id).rowsWritten)
+       next_at=?,visible=0,lease=NULL WHERE id=? AND settled_at>? AND
+       (outcome LIKE 'archived_%' OR outcome='quiet' AND source='telegram') AND
+       (payload IS NOT NULL OR EXISTS (SELECT 1 FROM experience_dialog WHERE seq=execution_inputs.dialog_seq))`,
+       now,id,now-inputLifetime).rowsWritten)
      return {id,status:"resumed",reopened:true};
    const settled=["resolve","cancel"].includes(op)&&first(sql,"SELECT outcome FROM execution_inputs WHERE id=? AND settled_at IS NOT NULL",id);
    return settled?{id,status:settled.outcome,already:true,priorOutcome:settled.outcome}:{error:"event_not_current"};
@@ -255,7 +306,9 @@ export function readInput(sql,sequence,id,offset=0,now=Date.now(),related=false)
  if(!validOffset(offset))return {error:"event_offset"};
  const row=first(sql,`SELECT * FROM execution_inputs WHERE id=? AND
    ((settled_at IS NULL AND (? OR lease=? AND visible>0 AND next_at<=?))
-   OR (? AND source='telegram' AND dialog_seq IS NOT NULL))`,id,Number(related),sequence,now,Number(related));
+   OR (? AND (settled_at IS NULL OR settled_at>?) AND
+     (source='telegram' AND dialog_seq IS NOT NULL OR outcome LIKE 'archived_%')))`,
+   id,Number(related),sequence,now,Number(related),now-inputLifetime);
  if(!row)return {error:"event_not_current"};
  const event=hydrate(sql,row);
  if(!event)return {error:"event_missing"};
@@ -278,19 +331,18 @@ export function finishInputScope(sql,sequence,code,result,now,scopeIds=null){
        WHERE update_id=? AND sequence=? AND status='open'`,Number(id.slice(9)),sequence);
    }
  }
- if(result?.holdReason||result?.holdOpen===true){
+ if(result?.holdReason||result?.holdOpen===true||result?.lifecycle===true){
    const status=result.holdReason==="protocol"?"held_protocol":result.holdReason==="no_progress"?"held_no_progress":result.holdReason==="source_policy"?"held_source_policy":
-     code==="partial_failure"||code==="execution_error"?"held_"+code:"held";
-   // A terminal empty or successful plan releases the execution lease; it
-   // cannot assert that an open Telegram request has been fulfilled.
+     ["partial_failure","execution_error","uncertain"].includes(code)?"held_"+code:"held";
+   // A clock controls the next wake, never replays the presented input.
+   // Keep unseen siblings and deliberate deferrals eligible independently.
    sql.exec(`UPDATE execution_inputs SET lease=NULL,visible=0,outcome=? WHERE lease=? AND settled_at IS NULL AND visible>=0
-     AND (? OR source='telegram' AND visible>0 AND EXISTS(
-       SELECT 1 FROM dialog WHERE dialog.seq=execution_inputs.dialog_seq AND role='owner'))
+     AND (? OR visible>0)
      AND (? IS NULL OR id IN (SELECT value FROM json_each(?)))`,
      status,sequence,Number(!!result.holdReason),scopeIds?1:null,JSON.stringify(scopeIds));
  }
  const outcome=result?.listen?"listening":result?.pause?"agent_pause":Number.isFinite(result?.afterMs)?"scheduled":code;
- const terminalWork=quiet||code==="partial_failure"||code==="execution_error";
+ const terminalWork=quiet||["uncertain","partial_failure","execution_error"].includes(code);
  sql.exec(`UPDATE execution_inputs SET lease=NULL,visible=0,
    outcome=CASE WHEN visible=-1 THEN 'deferred' WHEN visible=0 AND ? THEN outcome ELSE ? END
    WHERE lease=? AND settled_at IS NULL AND (? IS NULL OR id IN (SELECT value FROM json_each(?)))`,
@@ -323,18 +375,22 @@ export function finishLifecycle(sql,sequence,code,result,now,scopeIds=null,parke
  if(scopeIds)sql.exec(`UPDATE execution_inputs SET lease=NULL,visible=0,
    outcome=CASE WHEN visible=-1 THEN 'deferred' ELSE outcome END
    WHERE lease=? AND settled_at IS NULL`,sequence);
- sql.exec("UPDATE execution_actions SET state='uncertain',updated_at=? WHERE wake=? AND state='dispatching'",now,sequence);
+ recoverSegment(sql,sequence,now);
  const staged=sqlRows(sql,"SELECT id,action,intent FROM execution_actions WHERE wake=? AND state='staged' ORDER BY ordinal DESC",sequence);
  const applied=staged.find(row=>result?.scheduleActionId!==undefined?row.id===result.scheduleActionId:
    result?.pause?row.action==="pause":result?.listen?row.action==="listen":
    row.action==="sleep"&&Number.isFinite(result?.afterMs)&&JSON.parse(row.intent??"{}").minutes*60000===result.afterMs)?.id;
  for(const {id} of staged)sql.exec("UPDATE execution_actions SET state=?,updated_at=? WHERE id=?",
    id===applied?"confirmed":"superseded",now,id);
- // Retain one sealed prior checkpoint for its sanitized progress fingerprints.
- const latest=first(sql,`SELECT wake FROM execution_continuations WHERE wake<=? AND checkpoint IS NOT NULL
-   ORDER BY wake DESC LIMIT 1`,sequence)?.wake??-1;
- sql.exec("DELETE FROM execution_continuations WHERE wake<=? AND wake<>?",sequence,latest);
- sql.exec("UPDATE execution_continuations SET plan_iteration=NULL,controls=NULL WHERE wake=?",sequence);
+ sql.exec("UPDATE execution_actions SET state='superseded',updated_at=? WHERE wake=? AND state='planned'",now,sequence);
+ releaseCheckpoints(sql,null);
+}
+
+function releaseCheckpoints(sql,liveWake){
+ for(const table of ["execution_continuations","execution_scopes","execution_scope_notes"])
+   sql.exec(`DELETE FROM ${table} WHERE wake IS NOT ?`,liveWake);
+ // The pre-scope singleton has neither provenance nor a freshness witness.
+ if(liveWake===null)sql.exec("DELETE FROM execution_note");
 }
 
 // Swap only the active continuation. Action IDs and dispatch receipts belong to
@@ -395,8 +451,8 @@ function readSealed(sql,table,sequence,id,maxBytes){
  if(!validId(id))return null;
  if(maxBytes!==undefined&&first(sql,`SELECT sum(length(sealed)) bytes FROM ${table} WHERE id=?`,id)?.bytes>maxBytes)return null;
  const rows=sqlRows(sql,`SELECT part,sealed FROM ${table} JOIN execution_actions USING(id)
-   WHERE id=? AND wake<=? AND closed_at IS NULL AND (state IN ('planned','staged') OR updated_at>=?) ORDER BY part`,
-   id,sequence,Date.now()-completedDetailLifetime);
+   WHERE id=? AND wake<=? AND closed_at IS NULL AND (wake=? OR updated_at>?) ORDER BY part`,
+   id,sequence,sequence,Date.now()-completedDetailLifetime);
  if(!rows.length)return null;
  const blob=new Uint8Array(rows.reduce((size,row)=>size+row.sealed.byteLength,0));
  for(const {part,sealed} of rows)blob.set(new Uint8Array(sealed),part);
@@ -434,7 +490,7 @@ export async function expandWork(sql,key,sequence,rows){
  }
 }
 
-export function persistDecision(sql,env,sequence,iteration,route,actions,visibleIds,now,quietIds=visibleIds,sealed,controls,note,scope,isolated=false,context){
+export function persistDecision(sql,env,sequence,iteration,route,actions,visibleIds,now,quietIds=visibleIds,sealed,controls,note,scope,context){
  if(!Number.isSafeInteger(iteration)||iteration<1||!Array.isArray(actions)||!Array.isArray(visibleIds)||!Array.isArray(quietIds))return false;
  if(sealed!==undefined&&(!Array.isArray(sealed)||sealed.length!==actions.length||
    actions.some((action,index)=>action?.action!=="none"&&!(sealed[index] instanceof Uint8Array))))return false;
@@ -446,7 +502,6 @@ export function persistDecision(sql,env,sequence,iteration,route,actions,visible
  if(note instanceof Uint8Array){
    if(scope)sql.exec("INSERT OR REPLACE INTO execution_scope_notes VALUES(?,?,?)",sequence,scope,note);
    if(context&&scope)sql.exec("INSERT OR REPLACE INTO execution_context_notes VALUES(?,?,?,?)",context,restricted,note,now);
-   else if(!isolated)sql.exec("INSERT OR REPLACE INTO execution_note VALUES(1,?)",note);
  }
  if(controls&&typeof controls==="object"){
    const afterMs=Number.isSafeInteger(controls.afterMs)&&controls.afterMs>=0?controls.afterMs:undefined;
@@ -522,21 +577,14 @@ export async function sealWorkingNote(key,note,privateNote=false){
  return typeof note==="string"&&encoder.encode(note).byteLength<=4096?
    sealJson(key,"working-note",JSON.stringify({text:note,private:privateNote===true})):null;
 }
-export async function readWorkingNote(sql,key,sequence,scope,isolated=false,context,restricted=false){
+export async function readWorkingNote(sql,key,sequence,scope,context,restricted=false,now=Date.now()){
  const scoped=scope?first(sql,"SELECT sealed FROM execution_scope_notes WHERE wake=? AND scope=?",sequence,scope):null;
  const conversational=context?first(sql,`SELECT sealed FROM execution_context_notes WHERE context=? AND restricted<=?
-   ORDER BY updated_at DESC,restricted DESC LIMIT 1`,context,Number(restricted)):null;
- const row=scoped??conversational??(isolated?null:first(sql,"SELECT sealed FROM execution_note WHERE id=1"));
+   AND updated_at>? ORDER BY updated_at DESC,restricted DESC LIMIT 1`,context,Number(restricted),now-handoffLifetime):null;
+ const row=scoped??conversational;
  if(!row)return undefined;
  const value=JSON.parse(await openJson(key,"working-note",row.sealed));
  return typeof value==="string"?{text:value,private:true}:value;
-}
-export async function previousProgress(sql,key,sequence){
- const row=first(sql,`SELECT wake,checkpoint FROM execution_continuations
-   WHERE wake<? AND checkpoint IS NOT NULL ORDER BY wake DESC LIMIT 1`,sequence);
- if(!row)return undefined;
- const {progress}=JSON.parse(await openJson(key,"checkpoint:"+row.wake,row.checkpoint));
- return progress?createProgress(progress).snapshot():undefined;
 }
 
 export function persistCheckpoint(sql,sequence,blob,now){
@@ -568,36 +616,33 @@ export async function resumeExecution(sql,key,sequence){
    actionCount:planned.length,steps,dispatched}};
 }
 
-export function lastWork(sql,sequence,context,scope,restricted=false,includeCurrentScope=false){
- const joined="LEFT JOIN execution_decision_contexts c USING(wake,iteration)";
- const bounds=context?`((c.context=? AND c.restricted<=? AND (a.wake<? OR a.wake=? AND (c.scope<>? OR ?)))
-   OR (?='background' AND c.context IS NULL AND a.wake<?))`:"a.wake<?";
- const params=context?[context,Number(restricted),sequence,sequence,scope,Number(includeCurrentScope),context,sequence]:[sequence];
- const browse=`SELECT a.*,c.restricted providerRestricted FROM execution_actions a ${joined}
-   WHERE ${bounds} AND a.closed_at IS NULL`;
- const unfinished=sqlRows(sql,`${browse}
-   AND state IN ('planned','uncertain','partial') ORDER BY ordinal DESC LIMIT ?`,...params,page/2+1);
- const receipts=sqlRows(sql,`${browse}
-   AND state IN ('confirmed','failed','rejected','superseded') ORDER BY ordinal DESC LIMIT ?`,...params,page/2+1);
- const recentDelivery=first(sql,`${browse} AND state='confirmed' AND action IN ('reply','send') ORDER BY ordinal DESC LIMIT 1`,...params);
+export function lastWork(sql,sequence,context,scope,restricted=false,includeCurrentScope=false,now=Date.now()){
+ // A handoff needs a positive conversation match. Missing provenance is
+ // never permission to inject a legacy receipt into background cognition.
+ if(!context)return {decisions:[],receipts:[],more:false};
+ const joined="JOIN execution_decision_contexts c USING(wake,iteration)";
+ const bounds=`c.context=? AND c.restricted<=? AND
+   (a.wake=? OR a.wake=? AND (c.scope<>? OR ?))`;
+ const params=[context,Number(restricted),sequence-1,sequence,scope,Number(includeCurrentScope),now-handoffLifetime];
+ const receipts=sqlRows(sql,`SELECT a.*,c.restricted providerRestricted FROM execution_actions a ${joined}
+   WHERE ${bounds} AND a.updated_at>? AND a.closed_at IS NULL AND state NOT IN ${activeStates}
+   AND (a.wake=? OR state NOT IN ('uncertain','partial','superseded'))
+   ORDER BY ordinal DESC LIMIT ?`,...params,sequence,page/2+1);
  const decisions=sqlRows(sql,`SELECT a.wake,a.iteration,a.route,a.actions,a.at FROM execution_decisions a ${joined}
-   WHERE ${bounds} ORDER BY a.wake DESC,a.iteration DESC LIMIT 4`,...params).reverse();
- const important=recentDelivery?[recentDelivery,...receipts.filter(row=>row.id!==recentDelivery.id)]:receipts;
- const selected=[...unfinished.slice(0,page/2),...important.slice(0,page/2)].sort((a,b)=>a.ordinal-b.ordinal);
- return {decisions,receipts:selected.map(row=>({...actionView(row),providerRestricted:row.providerRestricted===0?false:undefined})),
-   more:unfinished.length>page/2||receipts.length>page/2};
+   WHERE ${bounds} AND a.at>? ORDER BY a.wake DESC,a.iteration DESC LIMIT 4`,...params).reverse();
+ return {decisions,receipts:receipts.slice(0,page/2).reverse().map(row=>({...actionView(row),providerRestricted:row.providerRestricted===0?false:undefined})),
+   more:receipts.length>page/2};
 }
 
 export function inspectWork(sql,sequence,d,now,context){
  if(d?.op==="list"){
    const before=d.before;
    if(before!==undefined&&(!Number.isSafeInteger(before)||before<1))return {error:"work_arguments"};
-   const rows=context?sqlRows(sql,`SELECT a.* FROM execution_actions a
+   const rows=sqlRows(sql,`SELECT a.* FROM execution_actions a
      LEFT JOIN execution_decision_contexts c USING(wake,iteration) WHERE wake<=? AND ordinal<? AND closed_at IS NULL
-     AND (c.context=? OR (?='background' AND c.context IS NULL)) ORDER BY ordinal DESC LIMIT ?`,
-     sequence,before??Number.MAX_SAFE_INTEGER,context,context,page+1):
-     sqlRows(sql,`SELECT * FROM execution_actions WHERE wake<=? AND ordinal<? AND closed_at IS NULL
-     ORDER BY ordinal DESC LIMIT ?`,sequence,before??Number.MAX_SAFE_INTEGER,page+1);
+     AND (wake=? OR updated_at>?) AND (? IS NULL OR c.context=? OR (?='background' AND c.context IS NULL))
+     ORDER BY ordinal DESC LIMIT ?`,sequence,before??Number.MAX_SAFE_INTEGER,sequence,now-receiptLifetime,
+     context??null,context??null,context??null,page+1);
    const items=rows.slice(0,page).map(row=>{
      const item=actionView(row);
      if(!context)return item;
@@ -609,37 +654,41 @@ export function inspectWork(sql,sequence,d,now,context){
    return {items,before:rows.length>page?rows[page-1].ordinal:null};
  }
  if(!validId(d?.id))return {error:"work_arguments"};
- const row=first(sql,"SELECT * FROM execution_actions WHERE id=? AND wake<=?",d.id,sequence);
+ const row=first(sql,`SELECT * FROM execution_actions WHERE id=? AND wake<=? AND (wake=? OR updated_at>?)`,
+   d.id,sequence,sequence,now-receiptLifetime);
  if(!row)return {error:"work_missing"};
  if(d.op==="read")return {item:actionView(row)};
- if(d.op!=="close"||row.state==="dispatching"||row.wake===sequence&&row.state==="planned")return {error:"work_close"};
+ if(d.op!=="close"||["dispatching","planned","staged"].includes(row.state)&&row.wake===sequence)return {error:"work_close"};
+ if(row.closed_at!==null)return {id:d.id,status:"closed",already:true};
  sql.exec("UPDATE execution_actions SET closed_at=? WHERE id=?",now,d.id);
  sql.exec("DELETE FROM execution_intents WHERE id=?",d.id);
  sql.exec("DELETE FROM execution_results WHERE id=?",d.id);
  return {id:d.id,status:"closed"};
 }
 
-export function retireLifecycle(sql,now){
+// Logical expiry is enforced on reads even when Dreaming or D1 is offline.
+// Reclaim in small transactions. Keep a decision's scope until its last
+// receipt is gone, including when a single plan spans many cleanup batches.
+export function retireLifecycle(sql,now,liveWake=null){
+ classifyPriorInputs(sql);
+ archiveHeldInputs(sql,now);
+ abandonPlans(sql,now,liveWake);
+ releaseCheckpoints(sql,liveWake);
  for(const table of ["execution_results","execution_intents"]){
    sql.exec(`DELETE FROM ${table} WHERE id IN (SELECT id FROM execution_actions WHERE
-     state NOT IN ('planned','staged','dispatching') AND updated_at<? AND id IN (SELECT id FROM ${table})
-     ORDER BY ordinal LIMIT 100)`,now-completedDetailLifetime);
+     wake IS NOT ? AND updated_at<=? AND id IN (SELECT id FROM ${table})
+     ORDER BY ordinal LIMIT 100)`,liveWake,now-completedDetailLifetime);
  }
- sql.exec(`DELETE FROM execution_continuations WHERE wake IN
-   (SELECT wake FROM execution_continuations WHERE updated_at<? ORDER BY updated_at LIMIT 50)`,now-14*day);
- sql.exec(`DELETE FROM execution_scopes WHERE (wake,scope) IN (SELECT wake,scope FROM execution_scopes
-   WHERE updated_at<? AND wake NOT IN (SELECT lease FROM execution_inputs WHERE lease IS NOT NULL) ORDER BY updated_at LIMIT 50)`,now-14*day);
- sql.exec(`DELETE FROM execution_scope_notes WHERE (wake,scope) IN (SELECT wake,scope FROM execution_scope_notes
-   WHERE wake NOT IN (SELECT wake FROM execution_continuations) AND wake NOT IN (SELECT wake FROM execution_scopes)
-   AND wake NOT IN (SELECT lease FROM execution_inputs WHERE lease IS NOT NULL) LIMIT 50)`);
  sql.exec(`DELETE FROM execution_context_notes WHERE (context,restricted) IN (SELECT context,restricted FROM execution_context_notes
-   WHERE updated_at<? ORDER BY updated_at LIMIT 50)`,now-30*day);
- sql.exec(`DELETE FROM execution_decisions WHERE (wake,iteration) IN
-   (SELECT wake,iteration FROM execution_decisions WHERE at<? ORDER BY at LIMIT 50)`,now-14*day);
+   WHERE updated_at<=? ORDER BY updated_at LIMIT 50)`,now-handoffLifetime);
  sql.exec(`DELETE FROM execution_actions WHERE ordinal IN (SELECT ordinal FROM execution_actions
-   WHERE (closed_at IS NOT NULL OR state IN ('confirmed','failed','rejected','superseded')) AND updated_at<? ORDER BY updated_at LIMIT 100)`,now-14*day);
+   WHERE wake IS NOT ? AND updated_at<=? ORDER BY updated_at LIMIT 100)`,liveWake,now-receiptLifetime);
+ sql.exec(`DELETE FROM execution_decisions WHERE (wake,iteration) IN
+   (SELECT wake,iteration FROM execution_decisions d WHERE wake IS NOT ? AND at<=?
+    AND NOT EXISTS (SELECT 1 FROM execution_actions a WHERE a.wake=d.wake AND a.iteration=d.iteration)
+    ORDER BY at LIMIT 50)`,liveWake,now-receiptLifetime);
  sql.exec(`DELETE FROM execution_inputs WHERE ordinal IN (SELECT ordinal FROM execution_inputs
-   WHERE settled_at<? ORDER BY settled_at LIMIT 100)`,now-30*day);
+   WHERE settled_at<=? AND lease IS NULL ORDER BY settled_at LIMIT 100)`,now-inputLifetime);
 }
 
 export function recoverAuditedInputs(sql,sequence,ids,now){

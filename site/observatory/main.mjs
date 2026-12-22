@@ -119,7 +119,7 @@ function render(){
  ["Routing errors",d.wakeRouting.errors],["Policy rechecks",d.wakeRouting.rechecks],
  ["Recheck errors",d.wakeRouting.recheckErrors],["Accepted while paused",d.wakeRouting.suppressed]])}</details>`:""}
  ${d.lifecycle?`<details><summary>Execution continuity</summary>${lines([["Unsettled inputs",d.lifecycle.pending],
- ["Inputs deferred",d.lifecycle.deferred],["Unresolved action outcomes",d.lifecycle.uncertain],
+ ["Inputs deferred",d.lifecycle.deferred],["Retained uncertain receipts",d.lifecycle.uncertain],
  ["Execution segments",sum(t.map(r=>r.segments).filter(Number.isSafeInteger))],
  ["Interrupted segments",sum(t.map(r=>r.interruptions).filter(Number.isSafeInteger))],
  ["Continuation yields",sum(t.map(r=>r.yields).filter(Number.isSafeInteger))],

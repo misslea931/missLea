@@ -10,7 +10,7 @@ const statuses=new Set(["confirmed","failed","uncertain","rejected","partial","a
 const codes=new Set(["json","duplicate_key","shape","control","mixed_or_invalid_actions","unrecognized","invalid_action",
  "conflict","provider","route","quota","transport","array","single","shorthand","empty","reply","send",
  "native","structured","json","native_response","native_call","decision_schema","provider_schema","context_capacity","github_rest_path",
- "read_unavailable","model_budget","action_budget","external_budget","time_budget","wall_time","provider_budget","provider_unavailable","no_progress","reactive_input","watchdog","agent_exception"]);
+ "read_unavailable","model_budget","action_budget","external_budget","time_budget","wall_time","provider_budget","provider_unavailable","no_progress","reactive_input","watchdog","interrupted","agent_exception"]);
 const words=new Set("none pause listen sleep history observe inventory reply send remember revise memory experience sql telegram fetch patch runtime help github worker config session backup browser gmail storage secret infisical cloudflare ackuna api model journal event work".split(" "));
 const number=x=>Number.isSafeInteger(x)&&x>=0?x:null;
 const opaque=x=>typeof x==="string"&&/^[a-z0-9:-]{1,90}$/i.test(x)?x:null;
@@ -23,6 +23,13 @@ export function setupExperience(sql){
  sql.exec("INSERT OR IGNORE INTO experience_local(id) VALUES(1)");
  sql.exec("CREATE TABLE IF NOT EXISTS experience_dialog (seq INTEGER PRIMARY KEY, event_id TEXT UNIQUE, retire_at INTEGER NOT NULL)");
  sql.exec("CREATE INDEX IF NOT EXISTS experience_dialog_retire ON experience_dialog(retire_at,seq)");
+}
+
+export function journalEvent(sql,kind,data,now,pressure){
+ try{return experienceEvent(sql,kind,data,now,pressure);}catch{
+   try{sql.exec("UPDATE experience_local SET rejected=rejected+1 WHERE id=1");}catch{}
+   return null;
+ }
 }
 
 export function experienceEvent(sql,kind,data={},now=Date.now(),pressure=false){

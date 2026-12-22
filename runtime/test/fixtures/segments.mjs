@@ -10,6 +10,9 @@ export class SegmentFixture extends Fixture{
  }
  async armFixture(mode){await this.ctx.storage.put("fixture-mode",mode);}
  async fixtureState(){return this.ctx.storage.get("fixture-segments");}
+ ageHolds(){
+   this.sql.exec("UPDATE execution_inputs SET claimed_at=claimed_at-86400000 WHERE outcome LIKE 'held%'");
+ }
  releaseFixture(){this.releaseFirst?.();}
  async runFixture(job,io){
    const state=(await this.fixtureState())??[];
@@ -18,6 +21,22 @@ export class SegmentFixture extends Fixture{
    state.push(row);
    if(!await io.beginSegment())throw Error("opt_in");
    const mode=await this.ctx.storage.get("fixture-mode");
+   if(mode==="archive"){
+     const active=row.incoming[0];
+     await io.beginDecision(1,"cloudflare",[],[active],[active],{again:false});
+     if(job.sequence===1){
+       this.sql.exec("UPDATE wake_replies SET status='uncertain' WHERE update_id=81");
+     }else if(job.sequence===2){
+       row.open=job.openWork;
+       row.history=await io.contextHistory();
+       row.archive=await io.settleEvent({op:"archive",limit:1});
+       row.retained=await io.readEvent({op:"read",id:"telegram:81"});
+       row.resume=await io.settleEvent({op:"resume",id:"telegram:81"});
+     }else row.delivery=job.messages[0]?.replyStatus;
+     if(job.sequence!==1)await io.settleEvent({op:"resolve",id:active});
+     await this.ctx.storage.put("fixture-segments",state);
+     return {code:job.sequence===1?"uncertain":"acted",lifecycle:true,holdOpen:true};
+   }
    if(mode==="communication"){
      const id=71;
      if(job.sequence===2){

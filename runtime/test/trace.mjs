@@ -509,9 +509,16 @@ test("an input reference permits an explicit disposition while quiet settles ful
 });
 test("failed, partial, uncertain and unavailable outcomes",async()=>{
  const a={action:"send",text:"ok"};
- for(const send of [async()=>({ok:false,status:403}),async()=>{throw Error();}]){
-   assert.equal((await play([a],[],false,{send})).result.code,"execution_error");
-   assert.equal((await play([{actions:[{action:"history"},a]}],[],false,{send})).result.code,"partial_failure");
+ const send=async()=>({ok:false,status:403});
+ assert.equal((await play([a],[],false,{send})).result.code,"execution_error");
+ assert.equal((await play([{actions:[{action:"history"},a]}],[],false,{send})).result.code,"partial_failure");
+ for(const send of [async()=>({ok:false,uncertain:true}),async()=>{throw Error();}]){
+   for(const plan of [a,{actions:[{action:"history"},a]}]){
+     const {result}=await play([plan],[],false,{send});
+     assert.equal(result.code,"uncertain");
+     assert.equal(result.failures,0);
+     assert.equal(result.technicalFailure,false);
+   }
  }
  assert.equal((await play([a],[],false,{send:async()=>({ok:false,sent:1})})).result.code,"partial_failure");
  assert.equal((await play([{reply:"ok",again:true},"{"],[],false,{},[owner])).result.code,"partial_failure");

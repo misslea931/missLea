@@ -492,7 +492,7 @@ test("Workerd resumes a resource-bounded plan and schedules an unseen reactive i
  assert.equal(second.physical.cause,"continuation");
  assert.deepEqual(followup.triggerIds,["telegram:22"]);
  assert.equal(followup.hasNote,true);
- assert.equal(followup.priorFingerprints,1);
+ assert.equal(followup.priorFingerprints,undefined);
  assert.equal(followup.hasPrivateCheckpointField,false);
  assert.equal(finished.wakes,27);
  assert.equal(finished.lifecycle.pending,0);
@@ -503,6 +503,34 @@ test("Workerd resumes a resource-bounded plan and schedules an unseen reactive i
  assert.equal(trace.complete,true);
  assert.deepEqual(trace.segments.map(x=>x.code),["yielded","acted"]);
  assert.equal(JSON.stringify(trace).includes("private fixture working note"),false);
+});
+
+test("Workerd archives an old hold, keeps attributed history and resumes only the named input",async t=>{
+ const {host,post}=await serveWakeFixture(t,true);
+ await host.armFixture("archive");
+ await post(81);
+ const first=await waitForStatus(host,s=>!s.hasInFlight&&s.sequence===1);
+ assert.equal(first.lastOutcome,"uncertain");
+ assert.equal(first.lifecycle.held,1);
+ await host.ageHolds();
+ const dormant=await host.status();
+ assert.equal(dormant.lifecycle.pending,0);
+ assert.equal(dormant.lifecycle.history.archivedInputs,1);
+ assert.equal(dormant.queuedEvents,0);
+ assert.equal(dormant.physicalAlarm,first.physicalAlarm);
+ await post(82);
+ const end=await waitForStatus(host,s=>!s.hasInFlight&&s.sequence===3);
+ const [,second,third]=await host.fixtureState();
+ assert.deepEqual(second.incoming,["telegram:82"]);
+ assert.deepEqual(second.open,[]);
+ assert.equal(second.history.find(e=>e.update_id===81).workOpen,0);
+ assert.equal(second.archive.items[0].workState,"archived_held_uncertain");
+ assert.equal(second.retained.eventExact.text,"Fixture input");
+ assert.equal(second.resume.reopened,true);
+ assert.deepEqual(third.incoming,["telegram:81"]);
+ assert.equal(third.delivery,"uncertain");
+ assert.equal(end.lifecycle.pending,0);
+ assert.equal(end.replies,0);
 });
 
 test("Workerd watchdog fences a stale segment and keeps accepted unstarted work",async t=>{
@@ -520,7 +548,7 @@ test("Workerd watchdog fences a stale segment and keeps accepted unstarted work"
  assert.deepEqual(second.states,["confirmed","uncertain"]);
  assert.deepEqual(second.steps,[2]);
  assert.equal(await host.fixtureStale(),false);
- assert.equal(finished.lifecycle.uncertain,1);
+ assert.equal(finished.lifecycle.history.uncertain,1);
  assert.deepEqual(followup.triggerIds,["telegram:32"]);
  let trace;
  for(let i=0;i<30&&trace?.segments?.length!==2;i++){await delay(60);trace=await archive.traceRead(26);}
@@ -542,7 +570,7 @@ test("Workerd reclaims the accepted plan after a process abort",async t=>{
  assert.deepEqual(second.states,["confirmed","uncertain"]);
  assert.deepEqual(second.steps,[2]);
  assert.deepEqual(followup.triggerIds,["telegram:42"]);
- assert.equal(finished.lifecycle.uncertain,1);
+ assert.equal(finished.lifecycle.history.uncertain,1);
  let trace;
  for(let i=0;i<30&&trace?.segments?.length!==2;i++){await delay(60);trace=await archive.traceRead(26);}
  assert.equal(trace.segments[0].code,"interrupted");
@@ -609,7 +637,7 @@ test("Workerd accepts independent replies to resolved work and fences interrupte
  const rows=await reconnect().fixtureState();
  assert.deepEqual(rows.map(row=>[row.index,row.delivery,row.incoming]),[
    [1,"confirmed",["telegram:71"]],[2,"uncertain",[]],[3,"confirmed",[]]]);
- assert.equal(finished.lifecycle.uncertain,1);
+ assert.equal(finished.lifecycle.history.uncertain,1);
  assert.equal(finished.replies,2);
  assert.equal((await (await post(72)).json()).accepted,true);
  const later=await waitForStatus({status:()=>readStatus().catch(()=>({}))},s=>s.recentWakes?.some(w=>w.wake===27));

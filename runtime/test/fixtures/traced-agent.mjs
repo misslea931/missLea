@@ -28,8 +28,9 @@ export default class FixtureAgent extends MissLea {
      const priorWake=snapshot?.rows?.find(row=>row.key==="lastCompletedWake");
      if(!priorWake||JSON.parse(priorWake.value).sequence!==1||priorWake.source!=="receipt")
        throw Error("cognitive_continuity");
-     const answered=job.messages.find(message=>message.role==="owner");
-     if(answered?.text!=="Hello"||answered.replyStatus!=="confirmed")throw Error("answered_input_carry");
+     const answered=job.openWork?.find(message=>message.role==="owner");
+     if(job.messages.length||answered?.preview!=="Hello"||answered.replyStatus!=="confirmed"||
+       answered.workState!=="held")throw Error("answered_input_carry");
      let resultOffset=0,exact="";
      do{
        const {workExact}=await io.executionWork({op:"read",id:"1:1:1",offset:resultOffset});
@@ -41,14 +42,15 @@ export default class FixtureAgent extends MissLea {
      const prior=await io.readTrace(26);
      if(!prior?.complete||prior.wake!==26||await io.readTrace(27)!==null)throw Error("trace_scope");
      const id="1:1000:0";
-     if(!job.carry.receipts.some(row=>row.id===id&&row.state==="planned")||await io.beginAction(id))throw Error("intent_scope");
+     if(job.carry.receipts.some(row=>row.id===id)||await io.beginAction(id))throw Error("intent_scope");
      let offset,encoded="";
      do{
-       const {intentExact}=await io.executionWork({op:"read",id,offset});
-       encoded+=intentExact.json;
-       offset=intentExact.nextOffset;
+       const {workExact,item}=await io.executionWork({op:"read",id,offset});
+       if(item.state!=="superseded")throw Error("orphaned_plan");
+       encoded+=workExact.json;
+       offset=workExact.nextOffset;
      }while(offset!==null);
-     if(encoded!==JSON.stringify(pendingPatch))throw Error("intent_roundtrip");
+     if(JSON.stringify(JSON.parse(encoded).arguments)!==JSON.stringify(pendingPatch))throw Error("intent_roundtrip");
      if((await io.executionWork({op:"close",id})).status!=="closed")throw Error("intent_close");
    }
    return super.wake({...job,privateInferenceRoutes:[...job.privateInferenceRoutes,"custom"]},io);

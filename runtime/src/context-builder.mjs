@@ -425,9 +425,7 @@ function selectContext({job,iteration,events,decisions,receipts,history,memories
  const openTurn=recentHistory.findLast(turn=>turn.workOpen);
  const anchors=[...new Set([newestTurn,counterpart,openTurn].filter(Boolean))];
  const receiptFloor=essentials.reduce((sum,item)=>sum+size(receiptReference(item,false))+1,0);
- const carried=latest(previous.receipts,12);
- const unfinished=carried.filter(row=>["planned","staged","dispatching","uncertain","partial"].includes(row.state));
- const carriedWork=unfinished.length?[...unfinished,...carried.filter(row=>!unfinished.includes(row))]:carried;
+ const carriedWork=latest(previous.receipts,12);
  const carryFloor=carriedWork.length?size(priorChoices(carriedWork[0],priorRoute).at(-1))+1:0;
  const aboveCarry=()=>Math.max(0,room-carryFloor);
  const anchorCapacity=()=>Math.floor(Math.max(0,aboveCarry()-receiptFloor)*reduction);

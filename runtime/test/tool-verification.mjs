@@ -23,7 +23,7 @@ const single={none:{},pause:{},listen:{},sleep:{minutes:1},history:{limit:2},obs
  patch:{find:"fixture",replacement:"new"},github:{path:"/contents/README.md"},cloudflare:{path:"/queues"},
  api:{origin,path:"/"},model:{provider:"cloudflare",context:text}};
 const byOperation={
- event:{read:{id:"telegram:123"},resolve:{id:"telegram:123"},defer:{id:"telegram:123",afterMs:1},cancel:{id:"telegram:123",relatedIds:["telegram:124"]},resume:{id:"telegram:123"},list:{}},
+ event:{read:{id:"telegram:123"},resolve:{id:"telegram:123"},defer:{id:"telegram:123",afterMs:1},cancel:{id:"telegram:123",relatedIds:["telegram:124"]},resume:{id:"telegram:123"},list:{},archive:{}},
  work:{list:{},read:{id:"1:2:0"},close:{id:"1:2:0"}},
  journal:{list:{},read:{id},create:{id:"fixture-new",title:text,text},edit:{id,revision:1,text},delete:{id,revision:1}},
  memory:{search:{query:text},read:{id},inspect:{id},remember:{text},revise:{id,revision:1,text},redact:{id,revision:1,text},pin:{id,revision:1},unpin:{id,revision:1},link:{id,revision:1,target:"fixture-other",type:"related"},unlink:{id,revision:1,target:"fixture-other",type:"related"},policy:{scope:"ordinary"},quota:{},export:{limit:2}},
