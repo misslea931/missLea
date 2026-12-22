@@ -21,6 +21,19 @@ export class SegmentFixture extends Fixture{
    state.push(row);
    if(!await io.beginSegment())throw Error("opt_in");
    const mode=await this.ctx.storage.get("fixture-mode");
+   if(mode==="note"){
+     const note="A".repeat(310000)+"end of the stored note";
+     const controls={again:false};
+     if(job.sequence===1)controls.workingNote=note;
+     if(job.sequence===3)controls.workingNote="";
+     row.seen=job.workingNote===note?"whole":job.workingNote===undefined?"absent":"partial";
+     if(!await io.beginDecision(1,"cloudflare",[],row.incoming,[],controls))throw Error("note");
+     const page=await io.executionWork({op:"note",offset:310000});
+     row.tail=page.workingNote?.text??page.error;
+     await io.settleEvent({op:"resolve",id:row.incoming[0]});
+     await this.ctx.storage.put("fixture-segments",state);
+     return {code:"acted",lifecycle:true,holdOpen:true};
+   }
    if(mode==="archive"){
      const active=row.incoming[0];
      await io.beginDecision(1,"cloudflare",[],[active],[active],{again:false});

@@ -14,7 +14,7 @@ export class Fixture extends FirstDemo{
      return op==="ready"?{active:true}:{cookies:op==="done",closed:true};
    }},AI:env.AI??{run:async()=>({response:JSON.stringify(++n===1?{
      actions:[{action:"remember",text:"X".repeat(16500)},{action:"reply",text:"a".repeat(4095)+"🌙"},{action:"send",text:"ok"}],again:true
-   }:n===2?{afterMs:100}:{actions:[]})})}});
+   }:n===2?{actions:[{tool:"sleep",arguments:{minutes:1/600}}]}:{actions:[]})})}});
  }
  async channels(){
   const blocked=await telegram(this.env,"sendMessage",{allow_paid_broadcast:true});

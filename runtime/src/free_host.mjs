@@ -16,7 +16,7 @@ import {Dreaming,commitDream} from "./dreaming.mjs";
 import {setupLifecycle,claimInputs,classifyPriorInputs,recoverInterrupted,recoverSegment,finishInputScope,finishLifecycle,recoveryDelay,lifecycleCounts,
  persistDecision,startAction,completeAction,settleInput,lastWork,inspectWork,recoverAuditedInputs,retireLifecycle,
  sealIntents,readSealedIntent,openIntent,readInput,readWaitingTelegram,sealCheckpoint,persistCheckpoint,resumeExecution,
- sealWorkingNote,readWorkingNote,unseenWakeInputs,handoffLifetime,inputLifetime,inputView,sealResult,openResult,readSealedResult,pageWork,
+ sealWorkingNote,readWorkingNote,workingNotePage,unseenWakeInputs,handoffLifetime,inputLifetime,inputView,sealResult,openResult,readSealedResult,pageWork,
  openIntentJson,expandWork,claimDelivery,switchExecutionScope,supersedeScope} from "./lifecycle.mjs";
 import {claimWakeClock,rearmLegacyWait,claimWakeRouteRetries,discardDequeuedWakeRoutes,expectedWakeAlarm,finishWakeRouteRetry,finishWakeSchedule,
  isDirectTelegramMessage,pruneWakeIngress,queueWakeRouteRetry,resolveWakeRoute,routeAcceptedWake,saveWakeIngress,scheduleWake,
@@ -302,7 +302,8 @@ class Channel extends RpcTarget{
    if(typeof encoded!=="string"||encoded.length>16_000)return false;
    let receipt;
    try{receipt=JSON.parse(encoded);}catch{return false;}
-   const sealed=typeof exact==="string"?await sealResult(await this.#intentKey(),id,exact):undefined;
+   const noteRead=receipt?.action==="work"&&receipt.operation==="note";
+   const sealed=!noteRead&&typeof exact==="string"?await sealResult(await this.#intentKey(),id,exact):undefined;
    return this.#execute(sql=>completeAction(sql,this.#host.env,this.#sequence,id,receipt,Date.now(),sealed));
  }
  async settleEvent(d){
@@ -322,6 +323,13 @@ class Channel extends RpcTarget{
    return {id,eventExact,...(related?.restricted?{privateContext:true}:{})};
  }
  async executionWork(d){
+   if(d?.op==="note"){
+     if(!await this.#host.channelActive(this.#sequence,this.#token))return {error:"expired"};
+     const note=await readWorkingNote(this.#host.sql,await this.#intentKey());
+     if(!await this.#host.channelActive(this.#sequence,this.#token))return {error:"expired"};
+     if(note?.private&&!this.#privatePlan&&!this.#workspace)return {error:"source_policy"};
+     return workingNotePage(note,d.offset);
+   }
    const view=await this.#execute(sql=>{
      const result=inspectWork(sql,this.#sequence,d,Date.now(),this.#conversation);
      const sealed=d?.op==="read"&&result.item?readSealedIntent(sql,this.#sequence,d.id):null;
@@ -1448,11 +1456,10 @@ export class FirstDemo extends DurableObject {
    const io=new Channel(this,current.sequence,note,token,watch,current);
    if(current.segment.index>1)watch.arm(expires);
    try{
-     if(current.segment.index>1||current.carry.receipts.length||this.sql.exec(`SELECT 1 FROM execution_context_notes
-       WHERE context=? AND updated_at>? LIMIT 1`,current.conversation,current.now-handoffLifetime).toArray().length){
+     if(current.segment.index>1||current.carry.receipts.length||this.sql.exec(`SELECT 1 FROM execution_note
+       UNION ALL SELECT 1 FROM execution_context_notes LIMIT 1`).toArray().length){
        const privateKey=await intentKey(this.env);
-       const working=await readWorkingNote(this.sql,privateKey,current.sequence,current.scope,
-         current.conversation,current.messages.some(workspaceEvent),current.now);
+       const working=await readWorkingNote(this.sql,privateKey);
        current.workingNote=working?.text;
        current.workingNotePrivate=working?.private===true;
        if(current.segment.index>1)current.resume=await resumeExecution(this.sql,privateKey,current.sequence);
@@ -2041,7 +2048,7 @@ export default {async fetch(req,env){
      chat:chat.result?.type==="private"&&String(chat.result.id)===env.TELEGRAM_OWNER_ID,status:info.status??200,db:probe.db===true,rpc:probe.rpc===true,
      vault:probe.vault===true,decisionContract:probe.decisionContract===true,journalReady:probe.journalReady===true,
      contextFidelity:probe.contextFidelity===true,identityOpening:probe.identityOpening===true,
-     localSubscriptionBinding:hasLocalSubscription(env),
+     localSubscriptionBinding:hasLocalSubscription(env),promptDigest:probe.promptDigest,
      executionVersion:probe.executionVersion==="segments-v1"?"segments-v1":Number.isSafeInteger(probe.executionVersion)?probe.executionVersion:null});
  }
  return json({},404);

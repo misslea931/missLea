@@ -17,14 +17,14 @@ const require=createRequire(import.meta.url);
 const {Miniflare,convertV4MiniflareOptions}=createRequire(require.resolve("wrangler"))("miniflare");
 
 const id="fixture-id",text="Synthetic content",origin="https://example.test";
-const single={none:{},pause:{},listen:{},sleep:{minutes:1},history:{limit:2},observe:{},inventory:{},
+const single={sleep:{minutes:1,allowEarlyWake:false},history:{limit:2},observe:{},inventory:{},
  reply:{text,event_id:"telegram:123"},send:{text},remember:{text},revise:{id,revision:1,text},
  sql:{sql:"SELECT 1"},experience:{limit:2,material:true},telegram:{method:"getMe"},fetch:{url:origin},
  patch:{find:"fixture",replacement:"new"},github:{path:"/contents/README.md"},cloudflare:{path:"/queues"},
  api:{origin,path:"/"},model:{provider:"cloudflare",context:text}};
 const byOperation={
  event:{read:{id:"telegram:123"},resolve:{id:"telegram:123"},defer:{id:"telegram:123",afterMs:1},cancel:{id:"telegram:123",relatedIds:["telegram:124"]},resume:{id:"telegram:123"},list:{},archive:{}},
- work:{list:{},read:{id:"1:2:0"},close:{id:"1:2:0"}},
+ work:{list:{},read:{id:"1:2:0"},close:{id:"1:2:0"},note:{offset:0}},
  journal:{list:{},read:{id},create:{id:"fixture-new",title:text,text},edit:{id,revision:1,text},delete:{id,revision:1}},
  memory:{search:{query:text},read:{id},inspect:{id},remember:{text},revise:{id,revision:1,text},redact:{id,revision:1,text},pin:{id,revision:1},unpin:{id,revision:1},link:{id,revision:1,target:"fixture-other",type:"related"},unlink:{id,revision:1,target:"fixture-other",type:"related"},policy:{scope:"ordinary"},quota:{},export:{limit:2}},
  runtime:{status:{},set:{fallbackMs:60000}},help:{request:{text},list:{},status:{id},cancel:{id}},
@@ -61,7 +61,7 @@ function parse(action,mode){
 }
 
 test("each advertised operation traverses the actual Decision Protocol and executor dispatch boundary",async t=>{
- const control=new Set(["none","pause","listen","sleep"]);
+ const control=new Set(["sleep"]);
  const local=new Set(["reply","send","history","experience","memory","remember","revise","sql","event","work","observe","runtime","help","telegram","model"]);
  let calls=[];
  const request=async (binding,init)=>{

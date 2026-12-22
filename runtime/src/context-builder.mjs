@@ -116,7 +116,9 @@ export function receiptReference(receipt,includeMatches=true){
  const reference={actionId,iteration,index,action,operation,eventId,state,error,observation,reused,
    ...(Number.isInteger(status)?{status}:{}),
    ...(receipt.already||receipt.result?.already?{already:true,priorOutcome:receipt.priorOutcome??receipt.result?.priorOutcome}:{}),
-   resultDetailOmitted:true,read:{tool:"work",op:"read",id:actionId}};
+   resultDetailOmitted:true,read:action==="work"&&operation==="note"?
+     {tool:"work",op:"note",offset:receipt.arguments?.offset??receipt.read?.offset??0}:
+     {tool:"work",op:"read",id:actionId}};
  return includeMatches?searchReference(receipt,reference):reference;
 }
 
@@ -217,18 +219,42 @@ function fillOpenPreviews(rows,selected,room){
 
 function fitProgress(progress,work,budget){
  if(!progress)return 0;
- const {withoutProgress,observations,repeatedReads,reusedReads,unavailableReads,recentReads,workingNote,
+ const {withoutProgress,observations,repeatedReads,reusedReads,unavailableReads,recentReads,workingNote,workingNotePage,
    repeatedEffects,communicationContinuations,selfObservations,recentEffects}=progress;
  const counters={withoutProgress,observations,repeatedReads,reusedReads,unavailableReads,
    repeatedEffects,communicationContinuations,selfObservations};
  const effects=recentEffects?.slice(-4).map(({action,operation,kind})=>({action,operation,kind}));
- const details={...counters,workingNote,recentReads:recentReads?.slice(-4),recentEffects:effects};
- const candidates=[details,{...counters,workingNote,recentEffects:effects},{...counters,workingNote},{workingNote},counters];
+ const note={workingNote,workingNotePage};
+ const details={...counters,...note,recentReads:recentReads?.slice(-4),recentEffects:effects};
+ const candidates=[details,{...counters,...note,recentEffects:effects},{...counters,...note},note,counters];
  for(const value of candidates){
    const used=size({progress:value})+1;
    if(used<=budget){work.progress=value;return used;}
  }
  return 0;
+}
+
+// The provider envelope bounds a view, never the stored note. If a whole
+// note would crowd out the active input, keep a prefix and an exact cursor.
+function fitNote(progress,room,protectedBytes){
+ const note=progress?.workingNote;
+ if(typeof note!=="string")return {progress,used:0};
+ const cost=value=>size({progress:value})+1;
+ const used=note.length>room?Infinity:cost({workingNote:note});
+ if(used<=room-protectedBytes)return {progress,used};
+ const budget=Math.floor(room/3);
+ const page=end=>{
+   if(/[\uDC00-\uDFFF]/u.test(note[end]??""))end--;
+   return {workingNote:note.slice(0,end),workingNotePage:{length:note.length,nextOffset:end,
+     read:{tool:"work",op:"note",offset:end}}};
+ };
+ let lo=0,hi=Math.min(note.length,budget);
+ while(lo<hi){
+   const mid=Math.ceil((lo+hi)/2);
+   if(cost(page(mid))<=budget)lo=mid;else hi=mid-1;
+ }
+ const partial=page(lo);
+ return {progress:{...progress,...partial},used:cost(partial)};
 }
 
 const latest=(array,limit=24)=>array.slice(-limit).reverse();
@@ -250,21 +276,24 @@ function searchReference(receipt,reference){
 // Never invent a cursor in a redacted or otherwise transformed string.
 function pageChoices(receipt,reference){
  const {result,arguments:args,action}=receipt;
- const field=action==="work"?(result?.workExact?"workExact":"intentExact"):action==="event"?"eventExact":null;
- const page=result?.[field],key=field==="eventExact"?"text":"json",raw=page?.[key];
- if(!field||args?.op!=="read"||typeof args.id!=="string"||!Number.isSafeInteger(page?.offset)||
+ const note=action==="work"&&args?.op==="note";
+ const field=note?"workingNote":action==="work"?(result?.workExact?"workExact":"intentExact"):action==="event"?"eventExact":null;
+ const page=result?.[field],key=note||field==="eventExact"?"text":"json",raw=page?.[key];
+ if(!field||!note&&(args?.op!=="read"||typeof args.id!=="string")||!Number.isSafeInteger(page?.offset)||
     typeof raw!=="string"||raw.length<2||protectInference(raw)!==raw)return [];
  const choices=[];
  for(const n of [2048,1024,512,256,128,64]){
    if(n>=raw.length)continue;
    const end=/[\uDC00-\uDFFF]/u.test(raw[n])?n-1:n;
    const nextOffset=page.offset+end;
-   choices.push({...reference,read:{tool:action,op:"read",id:args.id,offset:nextOffset},
+   choices.push({...reference,read:{tool:action,op:args.op,id:args.id,offset:nextOffset},
      result:{[field]:{...page,[key]:raw.slice(0,end),nextOffset,partialPage:true}}});
  }
  return choices;
 }
 export function checkpointReceipt(receipt){
+ if(receipt.action==="work"&&receipt.operation==="note")
+   return receiptReference(receipt);
  if(bytes(JSON.stringify(receipt))<=8000)return receipt;
  const reference=receiptReference(receipt);
  return pageChoices(receipt,reference).find(choice=>bytes(JSON.stringify(choice))<=8000)??reference;
@@ -396,7 +425,9 @@ function selectContext({job,iteration,events,decisions,receipts,history,memories
  const frame=bytes(JSON.stringify(measure(JSON.stringify(context))));
  let room=Math.max(0,evidenceCeiling-frame+extra);
  const referenceBytes=events.reduce((sum,event)=>sum+size(inputReference(event))+1,0);
- const noteBytes=typeof progress?.workingNote==="string"?size({progress:{workingNote:progress.workingNote}})+1:0;
+ const note=fitNote(progress,room,progress?.workingNote?
+   Math.min(room/2,referenceBytes+size(events)+size(receipts.slice(-1))):0);
+ const noteBytes=note.used;
  const inputRoom=Math.max(0,room-Math.min(noteBytes,room));
  const normalSituation=Math.floor(inputRoom*(events.length?(receipts.length?0.46:0.67):0));
  const situationBudget=Math.max(normalSituation,Math.min(referenceBytes,inputRoom));
@@ -406,7 +437,7 @@ function selectContext({job,iteration,events,decisions,receipts,history,memories
    const field=!entry.delivery||entry.delivery.state==="new"?"newEvents":"pendingEvents";
    context.situation[field].push(entry);
  }
- room-=fitProgress(progress,context.work,Math.max(Math.min(room,noteBytes),Math.floor(room*0.2)));
+ room-=fitProgress(note.progress,context.work,Math.max(Math.min(room,noteBytes),Math.floor(room*0.2)));
  if(job.openWork?.length){
    const {items,used}=selectOpenWork(job.openWork,room,subscription);
    if(items.length){
@@ -514,7 +545,7 @@ function selectContext({job,iteration,events,decisions,receipts,history,memories
    historyReferences:context.history.pastDialogue.filter(r=>r.detailsOmitted).length,
    memoryReferences:context.memory.recollections.filter(r=>r.detailsOmitted).length,
    noteCoverage:typeof progress?.workingNote!=="string"?"absent":
-     context.work.progress?.workingNote===progress.workingNote?"whole":"omitted"
+     context.work.progress?.workingNotePage?"page":context.work.progress?.workingNote===progress.workingNote?"whole":"omitted"
  };
  const visibleInputIds=included.filter(e=>e.inputId).map(e=>e.inputId);
  const quietEligibleInputIds=included.filter(e=>e.inputId&&!e.detailsOmitted&&!e.textTruncated).map(e=>e.inputId);

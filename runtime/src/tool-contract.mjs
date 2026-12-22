@@ -6,15 +6,11 @@ import {argumentType,fields,mandatory,operations,operationRequirements} from "./
 const requiredOps=tool=>Object.entries(operationRequirements[tool]).map(([op,keys])=>
  op+"("+keys.split(" ").join(",")+")").join(" ");
 const semantics={
- none:"No operation.",
- pause:"Suppress reactive wakes until the next autonomous wake (optional minutes, default fallbackMs).",
- listen:"Wait for an eligible event or the next autonomous wake (optional minutes, default fallbackMs), whichever comes first.",
- sleep:"Schedule after minutes.",
  history:"Dialogue before sequence, up to 100. Earlier pages use smallest seq.",
  observe:"Timestamped metrics and current scoped cognitiveView if available. Remote data needs a separate read.",
  inventory:"Registered adapters, config IDs and opaque handles.",
  event:"list open or archive past holds (before?,limit 1..16). Others need id (telegram:123 or external:mail:abc). read(offset?) inspects. resolve/cancel close work. cancel accepts relatedIds (1..15). resume reopens a hold without replay. defer(afterMs?) sets eligibility only.",
- work:"list(before?) receipt history. read(id=actionId,offset?) pages retained arguments/results. close(id) retires details.",
+ work:"list(before?) receipt history. read(id=actionId,offset?) pages retained arguments/results. close(id) retires details. note(offset?) reads a workingNote page. Follow nextOffset.",
  journal:"Public. list(before=slug), read(id), create(id,title,text), edit(id,revision,title/text), delete(id,revision). Lower-case slugs.",
  reply:"event_id is Telegram inputId or update ID. Defaults to a unique pending owner input. chat_id must match.",
  send:"Defaults to owner.",
@@ -41,7 +37,8 @@ const semantics={
  cloudflare:"Delegated account REST path.",
  ackuna:"Signup adapter start, verify, use.",
  api:"HTTPS via origin, profile or handle (default scheme Bearer). body/text/base64 alternatives. capture:{id,field:[keys]} or array stores credential. fields:{name:{handle,totp?}}, form:true. format status/text/base64/JSON, select path.",
- model:"Host admission applies. cloudflare/gemini/groq or profile/origin/handle. Optional provider=subscription: model=list returns models, efforts and eligible sources. Consultation takes model, effort and 1..4 verified direct owner Telegram sourceIds and/or pinned architecture path (offset for pages). Alternatively system + context only with verified clean context."
+ model:"Host admission applies. cloudflare/gemini/groq or profile/origin/handle. Optional provider=subscription: model=list returns models, efforts and eligible sources. Consultation takes model, effort and 1..4 verified direct owner Telegram sourceIds and/or pinned architecture path (offset for pages). Alternatively system + context only with verified clean context.",
+ sleep:"End the wake after this batch. Optional nonnegative minutes from completion (default runtime.fallbackMs, fractional allowed). allowEarlyWake defaults to true for eligible events. Use once, without again:true."
 };
 
 export function toolSignature(tool){

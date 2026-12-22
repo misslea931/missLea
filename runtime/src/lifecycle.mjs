@@ -389,8 +389,7 @@ export function finishLifecycle(sql,sequence,code,result,now,scopeIds=null,parke
 function releaseCheckpoints(sql,liveWake){
  for(const table of ["execution_continuations","execution_scopes","execution_scope_notes"])
    sql.exec(`DELETE FROM ${table} WHERE wake IS NOT ?`,liveWake);
- // The pre-scope singleton has neither provenance nor a freshness witness.
- if(liveWake===null)sql.exec("DELETE FROM execution_note");
+ // The instance note is independent of every wake and execution lease.
 }
 
 // Swap only the active continuation. Action IDs and dispatch receipts belong to
@@ -500,8 +499,7 @@ export function persistDecision(sql,env,sequence,iteration,route,actions,visible
  const restricted=Number(controls?.privatePlan===true);
  if(context&&scope)sql.exec("INSERT INTO execution_decision_contexts VALUES(?,?,?,?,?)",sequence,iteration,context,scope,restricted);
  if(note instanceof Uint8Array){
-   if(scope)sql.exec("INSERT OR REPLACE INTO execution_scope_notes VALUES(?,?,?)",sequence,scope,note);
-   if(context&&scope)sql.exec("INSERT OR REPLACE INTO execution_context_notes VALUES(?,?,?,?)",context,restricted,note,now);
+   writeWorkingNote(sql,note);
  }
  if(controls&&typeof controls==="object"){
    const afterMs=Number.isSafeInteger(controls.afterMs)&&controls.afterMs>=0?controls.afterMs:undefined;
@@ -520,8 +518,8 @@ export function persistDecision(sql,env,sequence,iteration,route,actions,visible
    if(!action||action.action==="none")continue;
    const id=actionId(sequence,iteration,index);
    const intent=Object.fromEntries(["action","op","method","event_id","id","text","title","minutes","afterMs",
-     "query","path","provider","name","revision"]
-     .filter(k=>typeof action[k]==="string"||typeof action[k]==="number")
+     "query","path","provider","name","revision","allowEarlyWake"]
+     .filter(k=>typeof action[k]==="string"||typeof action[k]==="number"||typeof action[k]==="boolean")
      .map(k=>[k,typeof action[k]==="string"?action[k].slice(0,800):action[k]]));
    sql.exec(`INSERT INTO execution_actions(id,wake,iteration,position,action,intent,state,updated_at)
      VALUES(?,?,?,?,?,?,?,?)`,id,sequence,iteration,index,action.action,
@@ -574,17 +572,53 @@ export async function sealCheckpoint(key,sequence,encoded){
  return sealJson(key,"checkpoint:"+sequence,encoded);
 }
 export async function sealWorkingNote(key,note,privateNote=false){
- return typeof note==="string"&&encoder.encode(note).byteLength<=4096?
-   sealJson(key,"working-note",JSON.stringify({text:note,private:privateNote===true})):null;
+ return typeof note==="string"?
+   sealJson(key,"working-note",JSON.stringify({text:note,private:!!note&&privateNote===true})):null;
 }
-export async function readWorkingNote(sql,key,sequence,scope,context,restricted=false,now=Date.now()){
- const scoped=scope?first(sql,"SELECT sealed FROM execution_scope_notes WHERE wake=? AND scope=?",sequence,scope):null;
- const conversational=context?first(sql,`SELECT sealed FROM execution_context_notes WHERE context=? AND restricted<=?
-   AND updated_at>? ORDER BY updated_at DESC,restricted DESC LIMIT 1`,context,Number(restricted),now-handoffLifetime):null;
- const row=scoped??conversational;
+
+// Keep the existing singleton as the head. Split the sealed value across
+// SQLite rows only when necessary. The decision transaction owns every part.
+export function setupNoteParts(sql){
+ sql.exec("CREATE TABLE IF NOT EXISTS execution_note_parts(part INTEGER PRIMARY KEY, sealed BLOB NOT NULL)");
+}
+const hasNoteParts=sql=>!!first(sql,"SELECT 1 FROM sqlite_master WHERE type='table' AND name='execution_note_parts'");
+function writeWorkingNote(sql,blob){
+ sql.exec("DELETE FROM execution_scope_notes");
+ sql.exec("DELETE FROM execution_context_notes");
+ sql.exec("INSERT OR REPLACE INTO execution_note VALUES(1,?)",blob.slice(0,intentPart));
+ if(hasNoteParts(sql))sql.exec("DELETE FROM execution_note_parts");
+ if(blob.byteLength>intentPart){
+   setupNoteParts(sql);
+   for(let part=intentPart;part<blob.byteLength;part+=intentPart)
+     sql.exec("INSERT INTO execution_note_parts VALUES(?,?)",part,blob.slice(part,part+intentPart));
+ }
+}
+
+export async function readWorkingNote(sql,key){
+ // Until the first write, take the latest dated legacy note across all
+ // conversations. Its original restriction follows it. A clear is an
+ // encrypted empty value so an earlier checkpoint can never restore it.
+ const row=first(sql,"SELECT sealed FROM execution_note WHERE id=1")??
+   first(sql,"SELECT sealed FROM execution_context_notes ORDER BY updated_at DESC,restricted DESC,context LIMIT 1");
  if(!row)return undefined;
- const value=JSON.parse(await openJson(key,"working-note",row.sealed));
- return typeof value==="string"?{text:value,private:true}:value;
+ let sealed=row.sealed;
+ if(hasNoteParts(sql)){
+   const parts=sqlRows(sql,"SELECT part,sealed FROM execution_note_parts ORDER BY part");
+   if(parts.length){
+     sealed=new Uint8Array(parts.reduce((n,r)=>n+r.sealed.byteLength,row.sealed.byteLength));
+     sealed.set(new Uint8Array(row.sealed));
+     for(const part of parts)sealed.set(new Uint8Array(part.sealed),part.part);
+   }
+ }
+ const value=JSON.parse(await openJson(key,"working-note",sealed));
+ if(typeof value==="string")return value?{text:value,private:true}:undefined;
+ return value.text?value:undefined;
+}
+
+export function workingNotePage(note,offset=0){
+ if(!note)return {error:"note_missing"};
+ const page=pageText(note.text,offset);
+ return page?{workingNote:page,privateContext:note.private===true}:{error:"work_offset"};
 }
 
 export function persistCheckpoint(sql,sequence,blob,now){
@@ -679,8 +713,6 @@ export function retireLifecycle(sql,now,liveWake=null){
      wake IS NOT ? AND updated_at<=? AND id IN (SELECT id FROM ${table})
      ORDER BY ordinal LIMIT 100)`,liveWake,now-completedDetailLifetime);
  }
- sql.exec(`DELETE FROM execution_context_notes WHERE (context,restricted) IN (SELECT context,restricted FROM execution_context_notes
-   WHERE updated_at<=? ORDER BY updated_at LIMIT 50)`,now-handoffLifetime);
  sql.exec(`DELETE FROM execution_actions WHERE ordinal IN (SELECT ordinal FROM execution_actions
    WHERE wake IS NOT ? AND updated_at<=? ORDER BY updated_at LIMIT 100)`,liveWake,now-receiptLifetime);
  sql.exec(`DELETE FROM execution_decisions WHERE (wake,iteration) IN

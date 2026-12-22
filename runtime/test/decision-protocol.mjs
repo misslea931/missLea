@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {decisionModes,decisionProbe,decisionRequest,readDecision,wireInstruction} from "../src/decision-protocol.mjs";
+import {readFileSync} from "node:fs";
+import {cognitiveContract,decisionInstruction,decisionModes,decisionProbe,decisionRequest,readDecision,wireInstruction} from "../src/decision-protocol.mjs";
 import {decode,fields,operations} from "../src/tool-catalog.mjs";
 import {toolContractInstruction,toolSignature} from "../src/tool-contract.mjs";
 
@@ -125,7 +126,7 @@ test("audit decision mistakes identify the precise argument and reject the whole
    assert.ok(wireInstruction(mode,got).includes(path));
  }
  assert.equal(decode({actions:[],workingNote:" "}).issue.path,"workingNote");
- assert.equal(decode({actions:[],workingNote:"x".repeat(601)}).issue.path,"workingNote");
+ assert.equal(decode({actions:[],workingNote:"x".repeat(120000)}).plan.workingNote.length,120000);
  assert.equal(decode({actions:[],workingNote:"I might revisit this."}).plan.workingNote,"I might revisit this.");
  assert.equal(decode({actions:[],workingNote:""}).plan.workingNote,"");
  assert.equal(readDecision("native","gemini",reply("gemini",{actions:[],workingNote:"\n"})).issue.code,"invalid_working_note");
@@ -190,4 +191,29 @@ test("JSON fallback can establish a working route after provider schema rejectio
  assert.equal(checked.structured,false);
  assert.equal(checked.json,true);
  assert.deepEqual(decisionModes("gemini",{},{json:true,native:false,structured:false}),["json"]);
+});
+
+test("the documented cognitive contract is the deployed instruction followed by the generated catalog",()=>{
+ const documented=readFileSync(new URL("../../docs/cognitive-context.md",import.meta.url),"utf8").replaceAll("\r\n","\n");
+ assert.ok(documented.includes("\n\n"+cognitiveContract+"\n\n"));
+ for(const mode of ["json","structured","native"])
+   assert.equal(decisionInstruction(mode),cognitiveContract+wireInstruction(mode)+"\n\n"+toolContractInstruction());
+});
+
+test("JSON, native and structured agree on sleep, the last catalogue entry, and unlimited note validation",()=>{
+ const catalog=toolContractInstruction().split("\n");
+ assert.ok(catalog.at(-1).startsWith("sleep("));
+ assert.equal(Object.keys(fields).at(-1),"sleep");
+ assert.ok(!catalog.some(line=>/^(listen|none|pause)\(/.test(line)));
+ const note="🌙".repeat(70000);
+ for(const mode of ["json","native","structured"]){
+   const read=p=>readDecision(mode,"cloudflare",mode==="native"?reply("cloudflare",p):{raw:JSON.stringify(p)});
+   const sleep={tool:"sleep",arguments:{minutes:0.5,allowEarlyWake:false}};
+   assert.equal(read({actions:[sleep],workingNote:note}).plan.workingNote,note);
+   assert.equal(read({actions:[{tool:"sleep",arguments:{}}]}).plan.actions[0].action,"sleep");
+   for(const p of [{actions:[sleep],again:true},{actions:[sleep,sleep]},{actions:[],afterMs:1},
+     ...["none","pause","listen"].map(tool=>({actions:[{tool,arguments:{}}]})),
+     ...[{minutes:-1},{allowEarlyWake:"false"},{minutes:1e90}].map(args=>({actions:[{tool:"sleep",arguments:args}]}))])
+     assert.equal(read(p).plan,undefined,mode+JSON.stringify(p));
+ }
 });

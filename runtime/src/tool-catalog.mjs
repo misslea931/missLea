@@ -5,7 +5,7 @@ import {isContinuityRead,isObservation} from "./progress.mjs";
 
 // Decision boundary. Validate the entire batch before performing any effects.
 export const fields={
- none:"",pause:"minutes",listen:"minutes",sleep:"minutes",history:"before limit",observe:"fresh",inventory:"",event:"op id relatedIds afterMs offset before limit",work:"op id before offset",journal:"op id before title text revision fresh",
+ history:"before limit",observe:"fresh",inventory:"",event:"op id relatedIds afterMs offset before limit",work:"op id before offset",journal:"op id before title text revision fresh",
  reply:"text chat_id event_id",send:"text chat_id",...memoryFields,memory:memoryFields.memory+" fresh",sql:"sql args",experience:"id before limit wake kind material",
  telegram:"method body files",fetch:"url method body headers",patch:"find replacement",
  runtime:"op fallbackMs retryMs mailMs",help:"op id text url session",
@@ -17,10 +17,11 @@ export const fields={
  secret:"op id origin path method body field candidate",infisical:"op id name environment folder replace",
  cloudflare:"path method body contentType upload query format select text base64",ackuna:"op",
  api:"origin path method headers body text base64 handle header prefix capture profile format select contentType fields form",
- model:"provider model effort input profile system context origin path method headers handle header prefix format select contentType sourceIds offset"
+ model:"provider model effort input profile system context origin path method headers handle header prefix format select contentType sourceIds offset",
+ sleep:"minutes allowEarlyWake"
 };
 export const operations={
- event:"read resolve defer cancel resume list archive",work:"list read close",journal:"list read create edit delete",
+ event:"read resolve defer cancel resume list archive",work:"list read close note",journal:"list read create edit delete",
  memory:"search read inspect remember revise redact pin unpin link unlink policy quota export",
  runtime:"status set",help:"request list status cancel",config:"list get set delete",session:"open verify rotate revoke",
  worker:"account list source active versions compatible deploy restore remove visibility api",
@@ -49,7 +50,7 @@ const allowed=(...values)=>z.enum(values);
 const sourceIdPattern=/^(telegram:[0-9]+|external:[^\s]{1,200})$/;
 const workIdPattern=/^[0-9]+:[0-9]+:[0-9]+$/;
 const globals=Object.fromEntries([
- [bool,"api asUser renew replace form totp public upload fresh dreaming material"],
+ [bool,"allowEarlyWake api asUser renew replace form totp public upload fresh dreaming material"],
  [integer,"afterMs offset revision before limit wake keepAlive tab index since afterTombstone afterEventTombstone"],
  [number,"minutes strength confidence significance accessibility stability weight halfDays halfEvents"],
  [optionalTime,"fallbackMs retryMs mailMs observedAt validFrom validUntil"],
@@ -67,7 +68,7 @@ const types={
  storage:{service:allowed("drive","b2")}
 };
 export const mandatory={
- sleep:"minutes",event:"op",work:"op",journal:"op",reply:"text",send:"text",remember:"text",revise:"id revision",memory:"op",
+ event:"op",work:"op",journal:"op",reply:"text",send:"text",remember:"text",revise:"id revision",memory:"op",
  sql:"sql",telegram:"method",fetch:"url",patch:"find replacement",runtime:"op",help:"op",github:"path",worker:"op",
  config:"op",session:"op",backup:"op",browser:"op",storage:"op service",secret:"op",infisical:"op",cloudflare:"path",ackuna:"op"
 };
@@ -87,7 +88,7 @@ const argumentFields=Object.fromEntries(Object.entries(fields).map(([tool,keys])
    return [key,mandatory[tool]?.split(" ").includes(key)?type:z.optional(type)];
  }))]));
 export const argumentSchemas=Object.fromEntries(Object.entries(argumentFields).map(([tool,shape])=>[tool,z.strictObject(shape)]));
-export const workingNoteSchema=z.string().check(z.maxLength(600),z.refine(value=>value===""||text(value)));
+export const workingNoteSchema=z.string().check(z.refine(value=>value===""||text(value)));
 const repairAliases=new Set("repo repository eventId chatId source_id".split(" "));
 const knownArgumentNames=new Set(Object.values(fields).flatMap(keys=>keys.split(" ").filter(Boolean)));
 const issue=(path,code)=>({path,code});
@@ -135,7 +136,8 @@ function valid(d){
    !("before" in d)&&!("limit" in d)&&text(d.id)&&sourceIdPattern.test(d.id)&&(
    d.op==="read"&&!("afterMs" in d)&&(!("offset" in d)||int(d.offset)&&d.offset>=0)||
    !("offset" in d)&&(["resolve","cancel","resume"].includes(d.op)&&!("afterMs" in d)||d.op==="defer"&&(!("afterMs" in d)||delay(d.afterMs)))));
- case "work":return d.op==="list"&&!("id" in d)&&!("offset" in d)&&(!("before" in d)||int(d.before)&&d.before>0)||
+ case "work":return d.op==="note"&&!("id" in d)&&!("before" in d)&&(!("offset" in d)||int(d.offset)&&d.offset>=0)||
+   d.op==="list"&&!("id" in d)&&!("offset" in d)&&(!("before" in d)||int(d.before)&&d.before>0)||
    ["read","close"].includes(d.op)&&text(d.id)&&workIdPattern.test(d.id)&&!("before" in d)&&
    (!("offset" in d)||d.op==="read"&&int(d.offset)&&d.offset>=0);
  case "reply":case "send":return text(d.text)&&(!("chat_id" in d)||int(d.chat_id)&&d.chat_id!==0||text(d.chat_id))&&
@@ -145,8 +147,7 @@ function valid(d){
  case "experience":return ["limit","before","wake"].every(k=>!(k in d)||int(d[k])&&d[k]>0)&&
    (!("kind" in d)||text(d.kind));
  case "sql":return text(d.sql)&&(!("args" in d)||Array.isArray(d.args));
- case "listen":case "pause":return !("minutes" in d)||Number.isFinite(d.minutes)&&delay(d.minutes*60000);
- case "sleep":return Number.isFinite(d.minutes)&&delay(d.minutes*60000);
+ case "sleep":return !("minutes" in d)||Number.isFinite(d.minutes)&&d.minutes>=0&&delay(Math.round(d.minutes*60000));
  case "telegram":return text(d.method)&&/^[a-z][a-z0-9]*$/i.test(d.method)&&(!("body" in d)||object(d.body));
  case "fetch":return httpsUrl(d.url)&&!readHasBody(d,["body"]);
  case "patch":return text(d.find)&&typeof d.replacement==="string";
@@ -302,10 +303,9 @@ export function decode(raw,{wire=false,eventReadIds,references}={}){
  const {parsed,reason}=readJson(raw);
  if(reason)return {reason};
  if(!object(parsed))return {reason:"shape"};
- const {again,afterMs:requestedDelay,workingNote,...command}=parsed;
- const afterMs=requestedDelay??undefined;
+ const {again,workingNote,...command}=parsed;
  if("again" in parsed&&typeof again!=="boolean")return {reason:"control",issue:issue("again","invalid_type")};
- if(afterMs!==undefined&&!delay(afterMs))return {reason:"control",issue:issue("afterMs","invalid_delay")};
+ if("afterMs" in parsed)return {reason:"control",issue:issue("afterMs","clock_conflict")};
  if("workingNote" in parsed&&!workingNoteSchema.safeParse(workingNote).success)
    return {reason:"control",issue:issue("workingNote","invalid_working_note")};
  const keys=Object.keys(command);
@@ -341,9 +341,8 @@ export function decode(raw,{wire=false,eventReadIds,references}={}){
    const problem=actionIssue(entry,wire?at(entryPath,"arguments"):entryPath,at(entryPath,wire?"tool":"action"),references);
    if(problem)return {reason:problem.code==="github_rest_path"?"github_rest_path":"invalid_action",issue:problem,...actionDiagnostic(entry)};
  }
- const control=actions.filter(d=>["pause","listen","sleep"].includes(d.action));
- if(control.length+(afterMs!==undefined?1:0)>1)return {reason:"conflict",issue:issue("actions","clock_conflict")};
- if(actions.length>1&&actions.some(d=>d.action==="none"))return {reason:"conflict",issue:issue("actions","mixed_none")};
+ const sleeps=actions.filter(d=>d.action==="sleep").length;
+ if(sleeps>1||sleeps&&again)return {reason:"conflict",issue:issue("actions","clock_conflict")};
  return {parsed,dispatch,canonicalizedEventReads:canonicalizedEventReads||undefined,canonicalizedGmailMessages:canonicalizedGmailMessages||undefined,
-   plan:{actions,afterMs,again,...(workingNote===undefined?{}:{workingNote})}};
+   plan:{actions,again,...(workingNote===undefined?{}:{workingNote})}};
 }

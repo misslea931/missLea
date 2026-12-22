@@ -3,7 +3,7 @@ import {DatabaseSync} from "node:sqlite";
 import test from "node:test";
 import {setupLifecycle,claimInputs,classifyPriorInputs,persistDecision,startAction,completeAction,settleInput,finishLifecycle,recoveryDelay,
  recoverInterrupted,recoverSegment,lastWork,inspectWork,recoverAuditedInputs,lifecycleCounts,retireLifecycle,archiveHeldInputs,
- handoffLifetime,sealWorkingNote,readWorkingNote,sealCheckpoint,persistCheckpoint,resumeExecution,claimDelivery,
+ handoffLifetime,sealWorkingNote,readWorkingNote,workingNotePage,sealCheckpoint,persistCheckpoint,resumeExecution,claimDelivery,
  sealIntents,readSealedIntent,openIntent,readInput,sealResult,readSealedResult,openResult,pageWork} from "../src/lifecycle.mjs";
 import {currentEvents,buildContext} from "../src/context-builder.mjs";
 import {setupExperience} from "../src/experience.mjs";
@@ -434,18 +434,57 @@ test("a parked plan outlives retention, through dispatch recovery and final rele
    {again:true},await sealWorkingNote(key,"Pending"),scope,context);
  persistCheckpoint(sql,1,await sealCheckpoint(key,1,JSON.stringify({completedIteration:0})),now);
  startAction(sql,1,"1:1:0",now);
- assert.equal((await readWorkingNote(sql,key,2,"other",context,false,now+handoffLifetime-1)).text,"Pending");
- assert.equal(await readWorkingNote(sql,key,2,"other",context,false,now+handoffLifetime),undefined);
+ assert.equal((await readWorkingNote(sql,key)).text,"Pending");
+ assert.equal((await readWorkingNote(sql,key)).text,"Pending");
  retireLifecycle(sql,future,1);
  assert.equal(lifecycleCounts(sql,future).leased,1);
- assert.equal((await readWorkingNote(sql,key,1,scope,context,false,future)).text,"Pending");
+ assert.equal((await readWorkingNote(sql,key)).text,"Pending");
  recoverSegment(sql,1,future);
  const {pendingPlan}=await resumeExecution(sql,key,1);
  assert.deepEqual(pendingPlan.steps,[{index:1,action:actions[1]}]);
  assert.deepEqual(pendingPlan.dispatched.map(row=>row.state),["uncertain"]);
  finishLifecycle(sql,1,"uncertain",{lifecycle:true},future);
  assert.equal((await resumeExecution(sql,key,1)).pendingPlan,null);
- assert.equal(await readWorkingNote(sql,key,1,scope,context,false,future),undefined);
+ assert.equal((await readWorkingNote(sql,key)).text,"Pending");
  assert.equal(inspectWork(sql,2,{op:"read",id:"1:1:1"},future).item.state,"superseded");
  assert.equal(lifecycleCounts(sql,future).activeActions,0);
+});
+
+test("one encrypted note survives omission, arbitrary inactivity and scope changes until replaced or cleared",async()=>{
+ const {sql}=fixture();
+ const key=await crypto.subtle.generateKey({name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
+ const note="A".repeat(1199)+"🌙"+"reflection ".repeat(201000);
+ const sealed=await sealWorkingNote(key,note,true);
+ const accept=(wake,n,blob,ctx)=>persistDecision(sql,{},wake,n,"cloudflare",[],[],now,[],undefined,{},blob,"scope"+wake,ctx);
+ assert.equal(accept(1,1,sealed,"first"),true);
+ assert.equal(sql.exec("SELECT count(*) n FROM execution_note_parts").one().n>1,true);
+ assert.equal(accept(1,1,await sealWorkingNote(key,"wrong"),"second"),false);
+ finishLifecycle(sql,1,"no_action",{lifecycle:true},now);
+ retireLifecycle(sql,now+3650*handoffLifetime);
+ assert.equal(accept(2,1,undefined,"another"),true);
+ const retained=await readWorkingNote(sql,key);
+ assert.equal(retained.text,note);
+ assert.equal(retained.private,true);
+ const first=workingNotePage(retained);
+ assert.equal(first.workingNote.nextOffset,1199);
+ assert.equal(workingNotePage(retained,1200).error,"work_offset");
+ assert.ok(workingNotePage(retained,1199).workingNote.text.startsWith("🌙"));
+ assert.equal(accept(2,2,await sealWorkingNote(key,"A newer note"),"second"),true);
+ assert.deepEqual(await readWorkingNote(sql,key),{text:"A newer note",private:false});
+ assert.equal(sql.exec("SELECT count(*) n FROM execution_note_parts").one().n,0);
+ assert.equal(accept(3,1,await sealWorkingNote(key,""),"first"),true);
+ retireLifecycle(sql,now+8000*handoffLifetime);
+ assert.equal(await readWorkingNote(sql,key),undefined);
+});
+
+test("global note adoption keeps the newest legacy restriction and an explicit clear wins over every older scope",async()=>{
+ const {sql}=fixture();
+ const key=await crypto.subtle.generateKey({name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
+ sql.exec("INSERT INTO execution_context_notes VALUES('a',0,?,?)",await sealWorkingNote(key,"old"),now);
+ sql.exec("INSERT INTO execution_context_notes VALUES('b',1,?,?)",await sealWorkingNote(key,"later",true),now+1);
+ retireLifecycle(sql,now+60*handoffLifetime);
+ assert.deepEqual(await readWorkingNote(sql,key),{text:"later",private:true});
+ persistDecision(sql,{},5,1,"cloudflare",[],[],now,[],undefined,{},await sealWorkingNote(key,""),"s","a");
+ assert.equal(await readWorkingNote(sql,key),undefined);
+ assert.equal(sql.exec("SELECT count(*) n FROM execution_context_notes").one().n,0);
 });

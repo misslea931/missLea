@@ -4,7 +4,7 @@ The [interpreter](../runtime/src/agent.mjs) validates the full decision before d
 
 Native and structured requests use ordered `actions` with `tool` and `arguments` per entry. The compatibility path accepts an `actions` array with an `action` discriminator, or one action with its arguments at the top level. One nonblank string under `reply`, `send` or `remember` is also recognized. The JSON parser checks raw strings for duplicate keys. A provider SDK that already converted JSON to an object may have discarded duplicates.
 
-Unknown actions, unsupported arguments, invalid control fields and conflicting clock choices reject the batch before effects. A later decision with an omitted or null `afterMs` and no clock action retains the staged choice or the ordinary idle schedule. The broker and individual tools validate provider-specific details. A malformed attempt can receive a bounded correction before any execution. Provider availability failures can use the next configured route. The trace retains the response after redaction, its validation or dispatch outcome, ordered calls and receipts.
+Unknown actions, unsupported arguments, invalid control fields and conflicting clock choices reject the batch before effects. The only wake control tool is `sleep`. It may occur once in a terminal decision. The broker and individual tools validate provider-specific details. A malformed attempt can receive a bounded correction before any execution. Provider availability failures can use the next configured route. The trace retains the response after redaction, its validation or dispatch outcome, ordered calls and receipts.
 
 GitHub decisions use a REST path beginning with `/`, such as `/contents/README.md` for the default repository. A filesystem path triggers format correction. The broker still checks the resulting endpoint against its credential and repository scope.
 
@@ -31,19 +31,19 @@ Run the runtime test suite with `npm test`. Delivery and mutation tests use isol
 
 ## Decision boundaries and recoverability
 
-Batch validation is atomic. Execution of a valid batch is ordered. An individual failure can coexist with a successful sibling. When the arguments for one step depend on an earlier result, `again: true` permits a new decision using the receipts. No tool output is interpolated into a later call. Empty decisions, silence, listening and explicit scheduling remain available. Neither activity nor the choice of a provider earns a reward.
+Batch validation is atomic. Execution of a valid batch is ordered. An individual failure can coexist with a successful sibling. When the arguments for one step depend on an earlier result, `again: true` permits a new decision using the receipts. No tool output is interpolated into a later call. Empty decisions and scheduled sleep remain available. Neither activity nor the choice of a provider earns a reward.
 
 | Evidence | Meaning and continuation |
 | --- | --- |
 | `confirmed` | Evidence covers the named operation. Publication with activation at next idle still requires `worker active` to establish the loaded revision. |
-| `staged` | A clock action is awaiting the wake completion transaction. `work.stagedSchedule` carries the latest choice across decisions and technical segments. |
+| `staged` | A clock action is awaiting the wake completion transaction. `work.stagedSchedule` carries the choice across technical segments. |
 | `superseded` | Another choice won or the associated plan was replaced. |
 | `uncertain` | The operation has ended and its effect may have occurred. No retry or reconciliation is due. A lost acknowledgement leaves the dispatch fence in force. |
 | `partial` | The operation has ended. Only recorded parts have delivery evidence. An uncertain final part can coexist with known delivered parts. |
 | `failed` or `rejected` | Inspect the recorded error and status. An unavailable observation provides no evidence of absence. |
 | `already` | The prior disposition is retained. Batch cancellation returns per-input outcomes. Only an actual change counts as a new effect. |
 
-A decision can contain one of `pause`, `listen`, `sleep` or a numeric top-level `afterMs`. Each explicit choice replaces all earlier clock modes within the same decision chain. A top-level delay has no action ID even when it matches an earlier sleep numerically. A committed choice is subject to normal ingress and wake policy. An agent pause suppresses reactive scheduling until its own timer fires. Only operator pause and stop can disable the routine clock. A deferred input has its own eligibility time. The shared [state rules](../runtime/src/progress.mjs) and [lifecycle ledger](../runtime/src/lifecycle.mjs) preserve the distinction between dispatch and final timing.
+`sleep` ends the wake after the ordered batch. Its optional `minutes` is a nonnegative duration measured from completion, rounded to milliseconds. The default comes from `runtime.fallbackMs`. Eligible events can advance the timer unless `allowEarlyWake` is false. A second `sleep`, `sleep` with `again: true`, legacy clock tools and top-level `afterMs` fail validation before dispatch. `event defer` retains its independent eligibility delay. The Host still understands previously staged controls during recovery. The [lifecycle ledger](../runtime/src/lifecycle.mjs) records the committed alarm separately from dispatch.
 
 The [cognitive contract](cognitive-context.md#cognitive-contract-for-executive-state) separates execution from history. A wake with uncertain effects and no other failure can finish as `uncertain`. A separate failure can change the aggregate wake outcome without changing any receipt. When recovery finds a dispatch without an acknowledgement, the Host records the uncertainty once in the local Experience outbox subject to normal capacity limits. Recovery does not send the action again. The live Host reports active action counts separately from `lifecycle.history`. The Observatory retains the existing numeric `lifecycle.uncertain` field as a count of retained historical receipts. Its value has no scheduling effect.
 

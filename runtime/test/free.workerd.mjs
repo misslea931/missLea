@@ -57,7 +57,7 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
      const d=await req.json();
      if(d.action==="config"&&d.id==="wake")return Response.json({value:null});
      if(d.action==="config")return Response.json({value:[{profile:"any-model",model:"chosen"},{provider:"cloudflare",decisionMode:"json"}]});
-     if(d.action==="api"&&listen)return Response.json({value:{data:{actions:[{action:"listen"}]}}});
+     if(d.action==="api"&&listen)return Response.json({value:{data:{actions:[{tool:"sleep",arguments:{}}]}}});
      if(d.action==="api"){
        profiles.push(d.body.model);
        return Response.json({value:{status:429}});
@@ -181,7 +181,8 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
  const p=await object.probe();assert.ok(p.db && p.rpc && p.vault && p.decisionContract);
  const projected=await (await mf.dispatchFetch("https://local/probe",{
    method:"POST",headers:{authorization:"Bearer "+token}})).json();
- assert.equal(projected.executionVersion,8);
+ assert.equal(projected.executionVersion,9);
+ assert.match(projected.promptDigest,/^[a-f0-9]{64}$/);
  assert.equal(projected.identityOpening,true);
  assert.equal(projected.localSubscriptionBinding,false);
  assert.equal(projected.contextFidelity,true);

@@ -136,11 +136,11 @@ test("shorthand, canonical actions, identity instruction and no implicit replay"
  assert.equal(a.events.find(e=>e.kind==="accepted").data.dispatch,"shorthand");
  assert.equal(scrub(a.inputs[0].system,{}).data,a.inputs[0].system);
  assert.equal(a.inputs[0].system.split("\n")[0],"You are Miss Lea. Decisions about your goals and actions are yours.");
- assert.ok(a.inputs[0].system.includes("Use only dedicated free resources and explicitly authorized included resources within their data and no-extra-charge limits."));
- assert.ok(a.inputs[0].system.endsWith("Credentials stay in the broker. You may select and combine available cognitive resources, inspect and change your own implementation, prompts, tools and model routes, or leave them as they are. No particular action or schedule is expected."));
+ assert.ok(a.inputs[0].system.includes("Credentials are managed by the broker."));
+ assert.match(a.inputs[0].system.split("\n").at(-1),/^sleep\(/);
  assert.deepEqual((await play([{action:"send",text:"hello"}],[],true)).sends,["hello"]);
  assert.deepEqual(decode({remember:"idea"}).plan.actions,[{action:"remember",text:"idea"}]);
- for(const x of [{},{actions:[]},{action:"none"},'{"actions":[],"afterMs":null,"again":false}']){
+ for(const x of [{},{actions:[]},'{"actions":[],"again":false}']){
    const quiet=await play([x]);
    assert.equal(quiet.result.code,"no_action");
    assert.equal(quiet.result.afterMs,undefined);
@@ -320,46 +320,50 @@ test("repairing a malformed tool keeps the same available evidence budget",async
 test("new working notes do not reset unchanged-observation progress across #91-style reads",async()=>{
  const input={...owner,inputId:"telegram:8"},checkpoints=[];
  const plans=Array.from({length:5},(_,i)=>({actions:[{tool:"event",arguments:{op:"read",id:input.inputId}}],again:true,workingNote:`Observation ${i}`}));
- const result=await play(plans,[],false,{...segmentChannel,readEvent:async()=>({id:input.inputId,eventExact:{format:"text",text:input.text}}),
+ const result=await play([...plans,{actions:[]}],[],false,{...segmentChannel,readEvent:async()=>({id:input.inputId,eventExact:{format:"text",text:input.text}}),
    checkpoint:async encoded=>{checkpoints.push(JSON.parse(encoded));return true;}},[input],jsonRoute,{segment:segmentFixture()});
- assert.equal(result.result.continuationReason,"no_progress");
- assert.equal(checkpoints.at(-1).progress.withoutProgress,2);
- assert.equal(checkpoints.at(-1).workingNote,"Observation 2");
+ assert.equal(result.result.continuationReason,undefined);
+ assert.ok(checkpoints.at(-1).progress.withoutProgress>=4);
+ assert.equal(JSON.parse(result.inputs.at(-1).context).work.progress.workingNote,"Observation 4");
+ assert.ok(!checkpoints.some(cp=>"workingNote" in cp));
 });
 
-test("#92 repeated confirmed replies retain distinct deliveries but park work without new evidence",async()=>{
- const input={...owner,inputId:"telegram:8",replyStatus:"confirmed"},checkpoints=[];
- const plans=Array.from({length:6},(_,i)=>({actions:[{tool:"reply",arguments:{event_id:input.inputId,text:i<4?"I can read history.":"The history is accessible."}}],again:true}));
+test("external inactivity does not stop reflection or discard explicit continuation at a resource boundary",async()=>{
+ const checkpoints=[];
  const channel={...segmentChannel,checkpoint:async encoded=>{checkpoints.push(JSON.parse(encoded));return true;}};
- const settings={segment:segmentFixture(),scope:input.inputId};
- const first=await play(plans.slice(),[],false,channel,[input],jsonRoute,settings);
- assert.deepEqual(first.sends,["I can read history.","I can read history.","I can read history."]);
- assert.equal(first.result.continuationReason,"no_progress");
- assert.equal(checkpoints.at(-1).progress.repeatedEffects,2);
- const second=await play(plans.slice(3),[],false,channel,[input],jsonRoute,{...settings,segment:segmentFixture(),resume:checkpoints.at(-1)});
- assert.equal(second.result.continuationReason,"no_progress");
- assert.equal(second.sends.length,1);
- const third=await play(plans.slice(4),[],false,channel,[input],jsonRoute,{...settings,segment:segmentFixture(),resume:checkpoints.at(-1)});
- assert.equal(third.result.holdReason,"no_progress");
- assert.equal(third.result.continuation,undefined);
- assert.equal(third.sends.length,1);
- assert.equal(checkpoints.at(-1).progress.communicationContinuations,1);
- assert.equal(checkpoints.at(-1).progress.withoutProgress,4);
- const next=await play([{actions:[{tool:"reply",arguments:{event_id:input.inputId,text:"I can read history."}}]}],
-   [{seq:99,role:"owner",text:"Please repeat your answer."}],false,segmentChannel,[input],jsonRoute,
-   {...settings,segment:segmentFixture(),resume:{...checkpoints.at(-1),completedPlan:false,completedIteration:5}});
- assert.deepEqual(next.sends,["I can read history."]);
+ const settings={segment:segmentFixture({models:6})};
+ const steps=Array.from({length:6},()=>({actions:[],again:true}));
+ const first=await play(steps.slice(),[],false,channel,[],jsonRoute,settings);
+ assert.equal(first.inputs.length,6);
+ assert.equal(first.result.continuationReason,"model_budget");
+ assert.equal(first.result.holdReason,undefined);
+ const second=await play([...steps.slice(0,5),{actions:[]}],[],false,channel,[],jsonRoute,
+   {segment:segmentFixture({models:6}),resume:checkpoints.at(-1)});
+ assert.equal(second.inputs.length,6);
+ assert.equal(second.result.code,"no_action");
+ assert.equal(second.result.continuation,undefined);
+ assert.ok(checkpoints.at(-1).progress.withoutProgress>=11);
+ assert.deepEqual(second.sends,[]);
 });
 
-test("#92 Experience self-observation cannot sustain a task",async()=>{
+test("repeated effects remain distinct and require independent decisions",async()=>{
+ const input={...owner,inputId:"telegram:8",replyStatus:"confirmed"};
+ const plans=Array.from({length:5},()=>({actions:[{tool:"reply",arguments:{event_id:input.inputId,text:"A reply."}}],again:true}));
+ const result=await play([...plans,{actions:[]}],[],false,segmentChannel,[input],jsonRoute,{segment:segmentFixture()});
+ assert.equal(result.sends.length,5);
+ assert.equal(result.result.holdReason,undefined);
+ assert.equal(JSON.parse(result.inputs.at(-1).context).work.progress.repeatedEffects,4);
+});
+
+test("Experience self-observation is not new evidence and does not end thought",async()=>{
  const input={...owner,inputId:"telegram:8"},settings={segment:segmentFixture(),scope:input.inputId};
  let calls=0;
  const plans=Array.from({length:8},()=>({actions:[{tool:"experience",arguments:{limit:20}}],again:true}));
  const result=await play(plans,[],false,{...segmentChannel,experience:async()=>({items:[
    {id:"prior",wake:9,kind:"input_accepted"},{id:`attempt-${++calls}`,wake:10,kind:"action_attempt"}]})},[input],jsonRoute,settings);
- assert.equal(result.result.continuationReason,"no_progress");
- assert.equal(calls,3);
- assert.equal(result.events.filter(e=>e.kind==="tool_result"&&e.data.observation?.kind==="unchanged").length,2);
+ assert.equal(result.result.continuationReason,"model_budget");
+ assert.equal(calls,8);
+ assert.equal(result.events.filter(e=>e.kind==="tool_result"&&e.data.observation?.kind==="unchanged").length,7);
 });
 
 test("a failing previously preferred native format tries verified JSON before parking #91",async()=>{
@@ -425,17 +429,17 @@ test("resource yield preserves the accepted plan cursor and prior outbound recei
  assert.equal(local.result.stats.actionAttempts,1);
 });
 
-test("a repeated read becomes visible progress evidence and yields continuable work",async()=>{
+test("a repeated read is observed while the segment yields at its model budget",async()=>{
  const read={action:"memory",op:"search",query:"Living memory"};
  const plan={actions:[read],again:true};
  let underlyingReads=0;
  const result=await play([plan,plan,plan],[],false,{...segmentChannel,memoryAction:async()=>{
    underlyingReads++;
    return {matches:[]};
- }},[],jsonRoute,{segment:segmentFixture()});
+ }},[],jsonRoute,{segment:segmentFixture({models:3})});
  assert.equal(underlyingReads,1);
  assert.equal(result.inputs.length,3);
- assert.equal(result.result.continuationReason,"no_progress");
+ assert.equal(result.result.continuationReason,"model_budget");
  assert.equal(result.result.stats.reusedReads,2);
  assert.equal(result.result.stats.repeatedReads,2);
  const third=JSON.parse(result.inputs.at(-1).context);
@@ -529,7 +533,7 @@ test("failed, partial, uncertain and unavailable outcomes",async()=>{
  assert.equal(success({action:"config",op:"get"},{value:false}),true);
 });
 test("all dispatch families have explicit schemas and reject error receipts",()=>{
- const samples={none:{},listen:{},pause:{},sleep:{minutes:1},reply:{text:"test"},send:{text:"test"},
+ const samples={sleep:{minutes:1},reply:{text:"test"},send:{text:"test"},
    remember:{text:"note"},revise:{text:"note",id:"id",revision:1},history:{},experience:{},memory:{op:"quota"},observe:{},sql:{sql:"select 1"},
    model:{provider:"cloudflare"},telegram:{method:"getMe"},runtime:{op:"status"},help:{op:"list"},
    fetch:{url:"https://example.test"},patch:{find:"x",replacement:"y"},github:{path:"/user"},
@@ -768,24 +772,21 @@ test("calibration shares exact text while retaining action and dialogue identiti
  assert.equal(JSON.stringify(scrub(protectedContext,{})).includes(protectedText),false);
 });
 
-test("each new clock choice replaces the entire staged mode, including across a checkpoint",async()=>{
- const choices=[
-   [{action:"sleep",minutes:3},"delay",180000],[{action:"listen"},"listen"],
-   [{action:"pause"},"pause"],[{action:"pause",minutes:7},"pause",420000],
-   [{action:"listen",minutes:6},"listen",360000],[{actions:[],afterMs:0},"delay",0]
- ];
- for(const [initial,mode,delay] of choices)for(const [final,next,ms] of choices){
+test("sleep is the sole clock choice, commits after the batch and survives a lost segment",async()=>{
+ for(const args of [{},{minutes:0},{minutes:3.75,allowEarlyWake:true},{allowEarlyWake:false},{minutes:7,allowEarlyWake:false}]){
+   const plan={actions:[{tool:"sleep",arguments:args}]};
+   const early=args.allowEarlyWake!==false;
+   const delay=args.minutes===undefined?undefined:args.minutes*60000;
    let saved;
-   const a=await play([{...initial,again:true}],[],false,{...segmentChannel,
-     checkpoint:async encoded=>{saved=JSON.parse(encoded);return true;}},[],jsonRoute,{segment:segmentFixture({models:1})});
-   assert.equal(a.result.continuationReason,"model_budget");
-   const b=await play([final],[],false,segmentChannel,[],jsonRoute,{segment:segmentFixture(),resume:saved});
-   const work=JSON.parse(b.inputs[0].context).work;
-   assert.equal(work.stagedSchedule.mode,mode);
-   assert.equal(work.stagedSchedule.afterMs,delay);
-   if(initial.action)assert.equal(work.receipts[0].state,"staged");
-   assert.deepEqual([b.result.pause,b.result.listen,b.result.afterMs,b.result.scheduleActionId],
-     [next==="pause",next==="listen",ms,final.action?"10:2:0":null]);
+   const first=await play([plan],[],false,{...segmentChannel,checkpoint:async encoded=>{saved=JSON.parse(encoded);return true;}},[],jsonRoute,{segment:segmentFixture()});
+   const replay=await play([],[],false,segmentChannel,[],jsonRoute,{segment:segmentFixture(),resume:saved});
+   const staged=await play([],[],false,segmentChannel,[],jsonRoute,{segment:segmentFixture(),resume:{iteration:1,
+     pendingPlan:{iteration:1,steps:[],actionCount:1,dispatched:[{id:"10:1:0",iteration:1,index:0,action:"sleep",state:"staged",intent:args}]}}});
+   for(const run of [first,replay,staged]){
+     assert.deepEqual([run.result.pause,run.result.listen,run.result.afterMs,run.result.scheduleActionId],[!early,early,delay,"10:1:0"]);
+     assert.equal(run.result.continuation,undefined);
+   }
+   assert.equal(saved.receipts[0].state,"staged");
  }
 });
 
@@ -876,4 +877,30 @@ test("subscription-only foreground uses the primary subscription RPC and parks o
  const c=await play([],[],false,{...segmentChannel,subscriptionDecision:async()=>{throw Error("unauthorized");}},[],jsonRoute,{...job,subscriptionMode:undefined});
  assert.equal(c.result.holdReason,"source_policy");
  assert.equal(c.inputs.length,0);
+});
+
+test("an oversized note preserves current input, pages on request and clears page bodies from the next context",async()=>{
+ const note="🌙".repeat(90000)+"only the last page";
+ const checkpoints=[];
+ const offset=note.length-18;
+ const result=await play([
+   {actions:[{tool:"work",arguments:{op:"note",offset}}],again:true},
+   {actions:[],workingNote:"",again:true},
+   {actions:[]}
+ ],[],false,{...segmentChannel,
+   executionWork:async d=>({workingNote:{offset:d.offset,nextOffset:null,text:note.slice(d.offset)}}),
+   checkpoint:async encoded=>{checkpoints.push(encoded);return true;}
+ },[owner],jsonRoute,{workingNote:note,segment:segmentFixture()});
+ assert.equal(result.inputs.length,3);
+ const [first,second,third]=result.inputs.map(input=>JSON.parse(input.context));
+ assert.equal(first.situation.newEvents[0].text,owner.text);
+ const page=first.work.progress.workingNotePage;
+ assert.ok(page.nextOffset>0&&page.nextOffset<offset);
+ assert.equal(page.nextOffset%2,0);
+ assert.equal(first.work.progress.workingNote,note.slice(0,page.nextOffset));
+ assert.equal(second.work.receipts[0].result.workingNote.text,"only the last page");
+ assert.equal(third.work.progress.workingNote,undefined);
+ assert.ok(!result.inputs[2].context.includes("only the last page"));
+ assert.ok(checkpoints.length&&!checkpoints.some(cp=>cp.includes("only the last page")||cp.includes("🌙")));
+ assert.ok(checkpoints.some(cp=>JSON.parse(cp).receipts.some(r=>r.read?.op==="note"&&r.read.offset===offset)));
 });

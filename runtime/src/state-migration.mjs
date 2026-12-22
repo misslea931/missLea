@@ -1,3 +1,5 @@
+import {setupNoteParts} from "./lifecycle.mjs";
+
 const markerKey="portable-migration-v1";
 const authorityKey="portable-authority-v1";
 const idPattern=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -143,6 +145,8 @@ export async function migrationRestore(object,id,snapshot,local){
     return storage.transaction(async t=>{
       if(snapshot.sql.some(table=>table.name==="experience_bootstrap")&&!tables(sql).includes("experience_bootstrap"))
         sql.exec("CREATE TABLE experience_bootstrap (name TEXT PRIMARY KEY)");
+      if(snapshot.sql.some(table=>table.name==="execution_note_parts")&&tables(sql).includes("execution_note"))
+        setupNoteParts(sql);
       const current=tables(sql);
       if(current.length!==snapshot.sql.length||current.some(name=>!snapshot.sql.some(table=>table.name===name)))throw Error("migration_table_mismatch");
       for(const name of current){

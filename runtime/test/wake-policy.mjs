@@ -330,7 +330,7 @@ test("Workerd retains answered but open work across independent Telegram inputs,
  await waitForStatus(host,s=>!s.hasInFlight&&s.lifecycle.pending===2);
  const mail=(await host.requests()).find(row=>row.route==="cloudflare");
  assert.deepEqual(mail.context.situation.pendingEvents.map(event=>event.inputId),["external:mail:a","external:mail:b"]);
- assert.ok(!JSON.stringify(mail.context).includes(note));
+ assert.equal(mail.context.work.progress.workingNote,note);
 
  await host.exhaustCloudflare();
  await post(183,42,"Как продвигается открытое поручение?");
@@ -503,6 +503,18 @@ test("Workerd resumes a resource-bounded plan and schedules an unseen reactive i
  assert.equal(trace.complete,true);
  assert.deepEqual(trace.segments.map(x=>x.code),["yielded","acted"]);
  assert.equal(JSON.stringify(trace).includes("private fixture working note"),false);
+});
+
+test("Workerd commits one multi-row working note, pages it, retains it on omission and clears it across wakes",async t=>{
+ const {host,post}=await serveWakeFixture(t,true);
+ await host.armFixture("note");
+ for(let i=1;i<=4;i++){
+   await post(90+i);
+   await waitForStatus(host,s=>s.wakes===25+i&&!s.hasInFlight);
+ }
+ const state=await host.fixtureState();
+ assert.deepEqual(state.map(row=>row.seen),["absent","whole","whole","absent"]);
+ assert.deepEqual(state.map(row=>row.tail),["end of the stored note","end of the stored note","note_missing","note_missing"]);
 });
 
 test("Workerd archives an old hold, keeps attributed history and resumes only the named input",async t=>{

@@ -6,14 +6,20 @@ import {build} from "esbuild";
 const require=createRequire(import.meta.url);
 const {Miniflare,convertV4MiniflareOptions}=createRequire(require.resolve("wrangler"))("miniflare");
 const script=(await build({stdin:{contents:`import {Fixture} from './test/fixtures/free.mjs';
-import {derivePrivateKey} from './src/trace.mjs';import {sealIntents,persistDecision,readSealedIntent,openIntentJson} from './src/lifecycle.mjs';
+import {derivePrivateKey} from './src/trace.mjs';import {sealIntents,persistDecision,readSealedIntent,openIntentJson,sealWorkingNote,readWorkingNote} from './src/lifecycle.mjs';
 export {Dreaming} from './src/dreaming.mjs';export {default} from './test/fixtures/free.mjs';
 export class FirstDemo extends Fixture {
  async highWater(){this.sql.exec("INSERT INTO experience_outbox(priority,envelope) VALUES(1,'{}')");this.sql.exec('DELETE FROM experience_outbox');}
  async park(){const state=await this.ctx.storage.get('demo-v1-state');state.sequence=25;state.pending={sequence:25,index:1,running:false,opted:true};
    await this.ctx.storage.put('demo-v1-state',state);const action={action:'remember',text:'unexecuted intent'};
    const key=await derivePrivateKey(this.env.DEMO_ADMIN_TOKEN,'misslea-execution-intents-v1','ledger/aes-v1');
-   const sealed=await sealIntents(key,25,1,[action]);persistDecision(this.sql,this.env,25,1,'cloudflare',[action],[],Date.now(),[],sealed,{again:true});}
+   const note=await sealWorkingNote(key,'Future thoughts. '.repeat(19000),true);
+   const sealed=await sealIntents(key,25,1,[action]);persistDecision(this.sql,this.env,25,1,'cloudflare',[action],[],Date.now(),[],sealed,{again:true},note);}
+ async noteMatches(){
+   const key=await derivePrivateKey(this.env.DEMO_ADMIN_TOKEN,'misslea-execution-intents-v1','ledger/aes-v1');
+   const note=await readWorkingNote(this.sql,key);
+   return note.private&&note.text==='Future thoughts. '.repeat(19000);
+ }
  async intent(){const key=await derivePrivateKey(this.env.DEMO_ADMIN_TOKEN,'misslea-execution-intents-v1','ledger/aes-v1');
    const blob=readSealedIntent(this.sql,25,'25:1:0');return await openIntentJson(key,'25:1:0',blob);}
 }`,
@@ -64,6 +70,7 @@ test("portable state preserves SQLite high-water marks and defers activation unt
  assert.equal(after.hasInFlight,true);assert.equal(after.execution.running,false);
  const localNamespace=await local.getDurableObjectNamespace("FirstDemo","host"),localObject=localNamespace.get(localNamespace.idFromName("first-goal-free-v1"));
  assert.deepEqual(JSON.parse(await localObject.intent()),{action:"remember",text:"unexecuted intent"});
+ assert.equal(await localObject.noteMatches(),true);
  const next=randomUUID();
  assert.equal((await call(local,"/migration/freeze",{id:next})).status,200);
  const checkpoint=await call(local,"/migration/export",{id:next});
@@ -78,6 +85,7 @@ test("portable state preserves SQLite high-water marks and defers activation unt
  assert.equal(newAuthority.generation,next);
  assert.equal((await call(replacement,"/migration/activate",{id:next,authorityId:id,generation:next,proof:newAuthority.proof})).status,200);
  const afterRepeat=(await call(replacement,"/status")).data;
+ assert.equal(await (await replacement.getDurableObjectNamespace("FirstDemo","host")).getByName("first-goal-free-v1").noteMatches(),true);
  assert.equal(afterRepeat.nextAt,before.nextAt);assert.equal(afterRepeat.physicalAlarm,before.physicalAlarm);assert.equal(afterRepeat.wakes,before.wakes);
  assert.equal(afterRepeat.hasInFlight,true);assert.equal(afterRepeat.execution.running,false);
  const replacementNamespace=await replacement.getDurableObjectNamespace("FirstDemo","host");
