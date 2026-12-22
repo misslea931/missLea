@@ -1,9 +1,12 @@
 import {wakeCauses,wakeRouteReasons} from "./wake-policy.mjs";
 
 const day=86400000;
-const priority={input_accepted:3,telegram_delivery:3,wake_finished:2,memory_revision:2,
+const priority={cognition:2,input_accepted:3,telegram_delivery:3,wake_finished:2,memory_revision:2,
  action_attempt:1,action_result:2,decision_accepted:1,decision_rejected:1,wake_started:1,external_action:2,
  segment_finished:1};
+const cognitionErrors=new Set(["subscription_model_effort_unavailable","unexpected_completed_model_or_status",
+ "unexpected_completed_reasoning_effort","subscription_evidence_required","subscription_source_not_admitted",
+ "subscription_invalid_reply","subscription_invalid_group","subscription_unavailable","astra_interrupted","astra_deadline"]);
 const statuses=new Set(["confirmed","failed","uncertain","rejected","partial","acted","no_action","execution_error",
  "partial_failure","listening","self_scheduled","agent_pause","unrecognized","decision_error","routes_unavailable","wake_failed","superseded",
  "yielded","interrupted"]);
@@ -16,6 +19,14 @@ const number=x=>Number.isSafeInteger(x)&&x>=0?x:null;
 const opaque=x=>typeof x==="string"&&/^[a-z0-9:-]{1,90}$/i.test(x)?x:null;
 const dialogRef=x=>typeof x==="string"&&/^dialog:[1-9]\d{0,14}$/.test(x);
 export const initialRetention=30*day;
+
+export function cognition(purpose,request,result){
+ const confirmed=typeof result?.raw==="string"&&result.model===request.model;
+ return {purpose,route:"subscription",requestedModel:request.model,requestedEffort:request.effort,
+   modelConfirmed:confirmed,effortConfirmed:confirmed&&result.effortConfirmed===true,
+   status:confirmed?"confirmed":result?.status===403||result?.status===422?"rejected":"failed",
+   resource:result?.resource,providerStatus:result?.status??(confirmed?200:502),ms:result?.ms,tokens:result?.usage,retryAt:result?.retryAt};
+}
 
 export function setupExperience(sql){
  sql.exec("CREATE TABLE IF NOT EXISTS experience_outbox (serial INTEGER PRIMARY KEY AUTOINCREMENT, priority INTEGER NOT NULL, envelope TEXT NOT NULL)");
@@ -45,7 +56,18 @@ export function experienceEvent(sql,kind,data={},now=Date.now(),pressure=false,l
  if(wakeCauses.includes(data.wakeTrigger))compact.wakeTrigger=data.wakeTrigger;
  if(["cloudflare","gemini","groq","custom","subscription"].includes(data.route))compact.route=data.route;
  if(data.provenance==="workspace"||data.provenance==="independent")compact.provenance=data.provenance;
+ if(kind==="cognition"){
+   if(["primary","consultation","parallel","selection","reset","gate","dreaming"].includes(data.purpose))compact.purpose=data.purpose;
+   if(typeof data.requestedModel==="string"&&/^[a-z0-9._-]{1,128}$/i.test(data.requestedModel))compact.requestedModel=data.requestedModel;
+   if(typeof data.requestedEffort==="string"&&/^[a-z0-9_-]{1,32}$/i.test(data.requestedEffort))compact.requestedEffort=data.requestedEffort;
+   for(const key of ["modelConfirmed","effortConfirmed","stored","dreaming"])
+     if(typeof data[key]==="boolean")compact[key]=data[key];
+ }
  const detail={...compact};
+ if(kind==="cognition"){
+   if(number(data.retryAt)!==null)detail.retryAt=data.retryAt;
+   if(cognitionErrors.has(data.resource))detail.resource=data.resource;
+ }
  for(const name of ["messageId","parts","index","count","ms","revision","providerStatus","sent","wakes","recalled","receivedAt","routeRule","alarmDueAt","coalesced",
    "segment","tokens","externalUnits"]){
    if(number(data[name])!==null)detail[name]=data[name];

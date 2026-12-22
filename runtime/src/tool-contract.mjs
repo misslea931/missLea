@@ -26,7 +26,7 @@ const semantics={
  help:"request(text,url?,session?); status/cancel(id). Async human help.",
  github:"REST relative /path or api:true full path, own repo by default; asUser/renew for user grant.",
  worker:"Agent default. deploy(source), stage(name,source) for remote version only, compatible/restore(version), visibility(public), api/account(path). Local Agent takes a bundled module at next idle. active shows selected id and loaded revision. Named remote resources need their own grants. Host changes use owner recovery.",
- config:"list; get/delete(id); set(id,value). Non-secret models route order and wake rules.",
+ config:"list; get/delete(id); set(id,value). Non-secret wake rules and route order. Subscription-only models value is an ordered array of {provider:'subscription',model,effort,dreaming?}. First dreaming:true also selects Dreaming. Delete models to reset.",
  session:"GitHub session.",
  backup:"Except list requires id; import(archive,fileId?). keys limit restore, encrypted B2 archives.",
  browser:"Except list needs id; go/newTab(url), click/scroll/focus/hover(selector), select(selector,text), fill(selector,text OR handle,totp?), press(key). Handoff needs present human.",
@@ -37,7 +37,7 @@ const semantics={
  cloudflare:"Delegated account REST path.",
  ackuna:"Signup adapter start, verify, use.",
  api:"HTTPS via origin, profile or handle (default scheme Bearer). body/text/base64 alternatives. capture:{id,field:[keys]} or array stores credential. fields:{name:{handle,totp?}}, form:true. format status/text/base64/JSON, select path.",
- model:"Host admission applies. cloudflare/gemini/groq or profile/origin/handle. Optional provider=subscription: model=list returns models, efforts and eligible sources (continue with sources.nextOffset as offset). Consultation takes model, effort and verified direct owner Telegram sourceIds and/or pinned architecture path (offset for pages). Alternatively system + context only with verified clean context.",
+ model:"Host admission applies. cloudflare/gemini/groq or profile/origin/handle. With provider=subscription, model=list shows available pairs, sources (page via offset) and rawContext permission. In subscription-only mode op=select with model and/or effort replaces the entire route list for subsequent decisions and wakes. Omitted values come from this decision. Use config models for an ordered list or a separate Dreaming choice. A consultation leaves routing unchanged: give model, effort and question (or system + context) with rawContext, or verified sourceIds and/or pinned architecture path with optional offset. For concurrent consultations pass parallel:[{model,effort,question},...] with independent consultation arguments. Results follow input order. For dependent consultations continue with again:true. See experience kind=cognition for observed use.",
  sleep:"End the wake after this batch. Optional nonnegative minutes from completion (default runtime.fallbackMs, fractional allowed). allowEarlyWake defaults to true for eligible events. Use once, without again:true."
 };
 

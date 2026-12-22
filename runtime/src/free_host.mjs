@@ -11,7 +11,7 @@ import {runtimeCognitiveSnapshot} from "./cognitive-sources.mjs";
 import {selectPage} from "./read-interface.mjs";
 import {inferenceScopes,inferenceSecrets,protectInference,workspaceEvent} from "./inference-policy.mjs";
 import {decisionProbe} from "./decision-protocol.mjs";
-import {setupExperience,journalEvent,flushExperience,readExperience,maintainExperience,initialRetention} from "./experience.mjs";
+import {cognition,setupExperience,journalEvent,flushExperience,readExperience,maintainExperience,initialRetention} from "./experience.mjs";
 import {searchMemory,memoryAction} from "./living-memory.mjs";
 import {Dreaming,commitDream} from "./dreaming.mjs";
 import {setupLifecycle,claimInputs,classifyPriorInputs,recoverInterrupted,recoverSegment,finishInputScope,finishLifecycle,recoveryDelay,lifecycleCounts,
@@ -205,7 +205,7 @@ async function sendPart(env,text){
 // RPC grants methods, never an environment or a credential.
 class Channel extends RpcTarget{
  #host;#sequence;#token;#key;#watch;#scope;#inputIds;#workspace;#privatePlan;#conversation;#subscriptionMode;#subscriptionRaw;#subscriptionRawPlan;
- #note;
+ #note;#actionId;
  constructor(host,sequence,note=()=>{},token,watch,job){
    super();this.#host=host;this.#sequence=sequence;this.#note=note;this.#token=token;
    this.#watch=watch;
@@ -215,6 +215,8 @@ class Channel extends RpcTarget{
    this.#workspace=job?.messages.some(workspaceEvent);
    this.#subscriptionMode=job?.subscriptionMode;
    this.#subscriptionRaw=job?.subscriptionRaw===true;
+   this.#privatePlan=this.#workspace||job?.resume?.pendingPlan?.privatePlan===true;
+   this.#subscriptionRawPlan=!this.#privatePlan&&job?.resume?.pendingPlan?.subscriptionRaw===true;
  }
  #intentKey(){return this.#key??=intentKey(this.#host.env);}
  #execute(run){return this.#host.execution(this.#sequence,run,this.#token);}
@@ -305,7 +307,9 @@ class Channel extends RpcTarget{
      Date.now(),quietIds,sealed,controls&&{...controls,privatePlan:this.#privatePlan},note,this.#scope,this.#conversation));
  }
  async beginAction(id){
-   return this.#execute(sql=>startAction(sql,this.#sequence,id,Date.now()));
+   const started=await this.#execute(sql=>startAction(sql,this.#sequence,id,Date.now()));
+   this.#actionId=started?id:undefined;
+   return started;
  }
  async finishAction(id,encoded,exact){
    if(typeof encoded!=="string")return false;
@@ -385,12 +389,19 @@ class Channel extends RpcTarget{
    // Conservative one-byte-per-token packing estimate. A reported wire limit takes precedence.
    return result.data?.models?.find(row=>row.model===model)?.inputTokens??null;
  }
- async #renewSubscription(raw){
-   const due=await this.#host.reserveSubscription(this.#sequence,this.#token,this.#subscriptionMode,raw);
+ async #renewSubscription(raw,count=1){
+   const due=await this.#host.reserveSubscription(this.#sequence,this.#token,this.#subscriptionMode,raw,count);
    if(due)this.#watch?.arm(due);
    return !!due;
  }
- async subscriptionDecision(model,effort,system,context){
+ #record(purpose,request,result,meta){
+   const data=cognition(purpose,request,result);
+   this.#host.journal("cognition",{...data,...meta,wake:this.#sequence,origin:"host"});
+   this.#note("response",{...data,...meta,model:request.model,effort:request.effort,
+     status:data.providerStatus,usage:result.usage,resource:result.resource},true);
+   if(Number.isSafeInteger(result.usage)){this.stats.tokens+=result.usage;this.stats.reported++;}
+ }
+ async subscriptionDecision(model,effort,system,context,iteration){
    if(!subscriptionOnly(this.#host.env)||this.#workspace||!await this.#renewSubscription(false))return {status:403,resource:"subscription_not_admitted"};
    const known=inferenceSecrets(this.#host.env);
    const request={model,effort,system:protectInference(system,known),context:protectInference(context,known)};
@@ -398,41 +409,66 @@ class Channel extends RpcTarget{
    const result=await localSubscriptionCall(this.#host.env,this.#subscriptionMode,request,AbortSignal.timeout(inferenceDeadline+executionWindow.cleanup));
    if(!await this.#host.subscriptionAdmission(this.#sequence,this.#token,this.#subscriptionMode))return {status:403,resource:"subscription_expired"};
    this.stats.calls.subscription=(this.stats.calls.subscription??0)+1;
-   if(Number.isSafeInteger(result.usage)){this.stats.tokens+=result.usage;this.stats.reported++;}
-   this.#note("response",{route:subscriptionProvider,model,effort,requestBytes,status:result.status??200,usage:result.usage,resource:result.resource,retryAt:result.retryAt},true);
+   this.#record("primary",request,result,{iteration,requestBytes});
    return result;
  }
+ #admitted(raw){
+   return this.#subscriptionMode&&!this.#workspace&&this.#host.subscriptionAdmission(this.#sequence,this.#token,this.#subscriptionMode,raw);
+ }
+ async #rawAllowed(){
+   return this.#subscriptionRaw&&this.#subscriptionRawPlan===true&&this.#privatePlan===false&&await this.#admitted(true);
+ }
  async subscriptionModel(model,effort,system,context,references){
-   const admitted=raw=>this.#host.subscriptionAdmission(this.#sequence,this.#token,this.#subscriptionMode,raw);
-   if(!this.#subscriptionMode||this.#workspace||!await admitted(false)){
-     return model==="list"?{data:{available:false,models:[]}}:{status:403,resource:"subscription_not_admitted"};
-   }
-   const listing=model==="list",raw=!listing&&!references;
-   const rawContext=this.#subscriptionRaw&&this.#subscriptionRawPlan===true&&this.#privatePlan===false&&await admitted(true);
-   if(raw&&!rawContext)return {status:403,resource:"subscription_evidence_required"};
-   let sourceReceipt;
-   if(!listing&&!raw){
-     if(system||context)return {status:403,resource:"subscription_evidence_required"};
-     const selected=await subscriptionEvidence(references,this.#host.subscriptionOwnerInputs(references.sourceIds??[]),this.#host.env.TELEGRAM_OWNER_ID,
-       this.#host.env.DEMO_SOURCE_SHA,(url,init)=>fetch(url,init),AbortSignal.timeout(8_000));
-     if(!selected)return {status:403,resource:"subscription_source_not_admitted"};
-     ({system,context,sourceReceipt}=selected);
-   }
-   if(!listing&&!await this.#renewSubscription(raw))return {status:403,resource:"expired"};
-   const known=inferenceSecrets(this.#host.env);
-   const request=listing?{model}:{model,effort,system:protectInference(system,known),context:protectInference(context,known)};
-   const result=await localSubscriptionCall(this.#host.env,this.#subscriptionMode,request,AbortSignal.timeout(inferenceDeadline+executionWindow.cleanup));
-   if(!await admitted(raw))return {status:403,resource:"subscription_expired"};
-   if(listing&&result.data){
-     const offset=references?.offset??0;
-     const page=this.#host.subscriptionOwnerPage(offset);
+   if(model!=="list")return this.#consult([{model,effort,system,context,references}],false);
+   if(!await this.#admitted(false))return {data:{available:false,models:[]}};
+   const result=await localSubscriptionCall(this.#host.env,this.#subscriptionMode,{model},AbortSignal.timeout(inferenceDeadline+executionWindow.cleanup));
+   if(!await this.#admitted(false))return {status:403,resource:"subscription_expired"};
+   if(result.data){
+     const page=this.#host.subscriptionOwnerPage(references?.offset??0);
      const sources=subscriptionSources(page.items,this.#host.env.TELEGRAM_OWNER_ID,this.#host.env.DEMO_SOURCE_SHA);
      sources.nextOffset=page.nextOffset;
-     result.data.sources={...sources,currentOwnerInputIds:sources.ownerInputIds.filter(id=>this.#inputIds?.has(id)),rawContext};
+     result.data.sources={...sources,currentOwnerInputIds:sources.ownerInputIds.filter(id=>this.#inputIds?.has(id)),rawContext:await this.#rawAllowed()};
    }
-   if(sourceReceipt&&result.raw)result.evidence=sourceReceipt;
-   this.#note("response",{route:subscriptionProvider,model,effort,status:result.status,usage:result.usage,resource:result.resource},true);
    return result;
+ }
+ async subscriptionParallel(queries){return this.#consult(queries,true);}
+ async #consult(queries,group){
+   if(!Array.isArray(queries)||!queries.length||!await this.#admitted(false))return {status:403,resource:"subscription_not_admitted"};
+   const rawAllowed=await this.#rawAllowed(),known=inferenceSecrets(this.#host.env);
+   const results=[];
+   const prepared=await Promise.all(queries.map(async(query,index)=>{
+     let {model,effort,system,context,references}=query,sourceReceipt;
+     if(!references&&!rawAllowed||references&&(system||context)){
+       results[index]={status:403,resource:"subscription_evidence_required"};return;
+     }
+     if(references){
+       const selected=await subscriptionEvidence(references,this.#host.subscriptionOwnerInputs(references.sourceIds??[]),this.#host.env.TELEGRAM_OWNER_ID,
+         this.#host.env.DEMO_SOURCE_SHA,(url,init)=>fetch(url,init),AbortSignal.timeout(8_000));
+       if(!selected){results[index]={status:403,resource:"subscription_source_not_admitted"};return;}
+       ({system,context,sourceReceipt}=selected);
+     }
+     return {index,sourceReceipt,request:{model,effort,system:protectInference(system,known),context:protectInference(context,known)}};
+   }));
+   const accepted=prepared.filter(Boolean);
+   if(accepted.length){
+     const raw=accepted.some(entry=>!entry.sourceReceipt);
+     if(!await this.#renewSubscription(raw,accepted.length))return {status:403,resource:"expired"};
+     const body=group?{parallel:accepted.map(item=>item.request)}:{...accepted[0].request,consultation:true};
+     const response=await localSubscriptionCall(this.#host.env,this.#subscriptionMode,body,AbortSignal.timeout(inferenceDeadline+executionWindow.cleanup));
+     if(!await this.#admitted(raw))return {status:403,resource:"subscription_expired"};
+     this.stats.calls.subscription=(this.stats.calls.subscription??0)+accepted.length;
+     for(const [i,{index,sourceReceipt}] of accepted.entries()){
+       const result=response.results?.[i]??response;
+       results[index]={...result,...(sourceReceipt&&result.raw?{evidence:sourceReceipt}:{})};
+     }
+   }
+   for(const [index,result] of results.entries()){
+     const query=queries[index];
+     this.#record(group?"parallel":"consultation",query,result,{index,actionId:this.#actionId,
+       iteration:Number(this.#actionId?.split(":")[1])});
+     if(group)Object.assign(result,{requestedModel:query.model,requestedEffort:query.effort});
+   }
+   return group?{results}:results[0];
  }
  async model(route,system="",context="",model,input){
    if(subscriptionOnly(this.#host.env))return {status:403,resource:"subscription_only"};
@@ -766,6 +802,13 @@ export class FirstDemo extends DurableObject {
  async channelEvent(sequence,kind,data,token){
    if(!["decision_rejected","decision_accepted","action_attempt","action_result","memory_revision"].includes(kind)||
       !await this.channelActive(sequence,token))return false;
+   if(kind==="action_result"&&data?.selection?.stored===true&&data.status==="confirmed"){
+     const routes=data.selection.configured;
+     for(const [index,entry] of (Array.isArray(routes)?routes:[null]).entries())
+       this.journal("cognition",{wake:sequence,iteration:data.iteration,actionId:data.actionId,origin:"agent_action",
+         purpose:entry?"selection":"reset",route:"subscription",index,stored:true,status:"confirmed",
+         requestedModel:entry?.model,requestedEffort:entry?.effort,dreaming:entry?.dreaming});
+   }
    return !!this.journal(kind,{...data,wake:sequence,origin:"agent_action"});
  }
  async channelMemory(sequence,d,options,token){
@@ -877,6 +920,11 @@ export class FirstDemo extends DurableObject {
       cloudflareCalls:state.daily.date===new Date(now).toISOString().slice(0,10)?state.daily.cloudflare??0:0,
       geminiCalls:state.daily.date===new Date(now).toISOString().slice(0,10)?state.daily.gemini??0:0,
       groqCalls:state.daily.date===new Date(now).toISOString().slice(0,10)?state.daily.groq??0:0};
+ }
+ async dreamCognition(token,data){
+   if(!matches(token,this.env.DEMO_ADMIN_TOKEN)||await migrationStatus(this))return false;
+   this.journal("cognition",{...data,origin:"dream"});
+   return flushExperience(this);
  }
  async dreamAdmission(token){
    if(!matches(token,this.env.DEMO_ADMIN_TOKEN))return {allowed:false};
@@ -1100,10 +1148,10 @@ export class FirstDemo extends DurableObject {
    return hasLocalSubscription(this.env)&&(!raw||subscriptionOnly(this.env)||state?.subscriptionOwnerOnly===true)&&
      !!mode&&pending?.astraMode===mode&&pending.subscriptionScopes?.[pending.scope]===mode&&liveSegment(state,sequence,token);
  }
- async reserveSubscription(sequence,token,mode,raw){
+ async reserveSubscription(sequence,token,mode,raw,count=1){
    return this.mutate(state=>{
      if(state.mode!=="active"||!this.#subscriptionAdmitted(state,sequence,token,mode,raw))return false;
-     state.daily[subscriptionProvider]=(state.daily[subscriptionProvider]??0)+1;
+     state.daily[subscriptionProvider]=(state.daily[subscriptionProvider]??0)+count;
      // A late-starting request still needs the provider deadline plus time to persist.
      const due=Date.now()+watchdogMs;
      scheduleWake(state,due,"retry");
@@ -1501,7 +1549,7 @@ export class FirstDemo extends DurableObject {
      if(received.length)note("wake_routing",{trigger:current.trigger,events:received},true);
    }catch{note("wake_routing_error",{},true);}
    const watch=executionWatchdog();
-   const io=new Channel(this,current.sequence,note,token,watch,current);
+   let io;
    if(current.segment.index>1)watch.arm(expires);
    try{
      if(current.segment.index>1||current.carry.receipts.length||this.sql.exec(`SELECT 1 FROM execution_note
@@ -1522,10 +1570,14 @@ export class FirstDemo extends DurableObject {
          }
        }
      }
+     io=new Channel(this,current.sequence,note,token,watch,current);
      const result=await Promise.race([this.env.AGENT.wake(current,io),watch.timeout]);
      timedOut=result===segmentTimedOut;
      if(!timedOut)r=result;
-   }catch(e){note("agent_error",{type:e?.name,status:e?.status},true);}
+   }catch(e){
+     io??={stats:{}};
+     note("agent_error",{type:e?.name,status:e?.status},true);
+   }
    finally{watch.clear();}
    const ms=Date.now()-current.now;
    const finishScope=r&&r.continuation!==true&&current.otherAt!==null&&

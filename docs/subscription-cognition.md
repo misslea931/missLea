@@ -133,3 +133,24 @@ Explicit subscription entries determine the foreground order. Dreaming uses an e
 The existing authenticated owner activity and background consent fences remain authoritative. Other-user initiated scopes and Workspace-restricted contexts are held for review when they cannot be processed through the admitted route. Their stored inputs, receipts and memories remain accessible under existing authorization. Independent Dreaming alarms continue; ingress cannot accelerate those alarms in this mode. Quota errors retain the current decision checkpoint and provider retry time. The shared protected subscription profile persists backoff across process restarts. A provider denial cannot activate another model provider. Credit prevention relies on the existing confirmed ChatGPT app limit below 100 percent or disabled app credit use, enforced by ChatGPT.
 
 The owner can restore mixed inference through a verified owner upgrade with the final argument `mixed` instead of `subscription-only`. The selection is encrypted with Host settings and travels in recovery checkpoints. Existing provider bindings, configuration and credentials remain available for that operation.
+
+## Choosing resources during an activity
+
+The subscription catalog is obtained through the local account. A model's `efforts` are the fixed levels usable on this transport. The catalog also shows advertised levels, source availability, raw context permission and any current pause. Catalog reads and route changes do not initiate an inference.
+
+A `model` action with `op: "select"` replaces the entire ordered list with one primary route. If the action supplies just a model or just an effort, the other value comes from the decision making the selection. The complete pair is sealed with that action. Use `config set` with `id: "models"` for multiple routes or a separate Dreaming choice. The first marked entry determines Dreaming. A single primary selection clears the prior list, including any Dreaming marker. Deleting the setting restores the installation defaults.
+
+The Agent verifies the shape and catalog membership of every proposed entry before writing and reads back the result. A stored receipt describes configuration only. The next decision reads routing again, including after a checkpoint or a later wake. If every configured pair has vanished from the catalog, the runtime can use its existing installation default and identifies that condition in the reader observation. Authorization and quota failures remain subject to the shared profile.
+
+Consultations use the same `model` tool. Independent actions run in order. A single explicit group runs concurrently. Each member can use a question, a system and context pair, or eligible references. The Host checks each source and combines results in input order. For example, the following shows the wire format with placeholders for values returned by the catalog.
+
+~~~json
+{"actions":[{"tool":"model","arguments":{"provider":"subscription","parallel":[
+  {"model":"<model>","effort":"<level>","question":"<first question>"},
+  {"model":"<model>","effort":"<level>","question":"<second question>"}
+]}}],"again":true}
+~~~
+
+Consultants return evidence without execution authority. The next decision can make another consultation using earlier results. An explicit group has a single durable action identity and one profile reservation. A failed member leaves successful replies available. A late success cannot cancel a quota or authorization pause. No further decision or consultation is required.
+
+The subscription reader in the situation identifies the requested pair, its route source and its position. A previous response within the activity carries separate confirmation flags. The existing Stream of Experience accepts `experience` with `kind: "cognition"` for selection, reset, primary, consultation, parallel, gate and Dreaming records. A completed response must identify the requested model. An absent effort echo leaves the effort unconfirmed. A conflicting echo invalidates the response. Records carry available timing, token counts, status and action references. They exclude prompts and answer bodies and do not count as material for another wake. Existing work receipts retain the results under their normal access rules.

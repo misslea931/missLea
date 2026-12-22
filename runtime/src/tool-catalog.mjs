@@ -17,7 +17,7 @@ export const fields={
  secret:"op id origin path method body field candidate",infisical:"op id name environment folder replace",
  cloudflare:"path method body contentType upload query format select text base64",ackuna:"op",
  api:"origin path method headers body text base64 handle header prefix capture profile format select contentType fields form",
- model:"provider model effort input profile system context origin path method headers handle header prefix format select contentType sourceIds offset",
+ model:"provider op model effort question parallel input profile system context origin path method headers handle header prefix format select contentType sourceIds offset",
  sleep:"minutes allowEarlyWake"
 };
 export const operations={
@@ -54,7 +54,7 @@ const globals=Object.fromEntries([
  [integer,"budget afterMs offset revision before limit wake keepAlive tab index since afterTombstone afterEventTombstone"],
  [number,"minutes strength confidence significance accessibility stability weight halfDays halfEvents"],
  [optionalTime,"fallbackMs retryMs mailMs observedAt validFrom validUntil"],
- [strings,"keys sourceIds relatedIds"],[list,"args files modules bindings flags"],[record,"headers"]
+ [strings,"keys sourceIds relatedIds"],[list,"args files modules bindings flags parallel"],[record,"headers"]
 ].flatMap(([schema,names])=>names.split(" ").map(name=>[name,schema])));
 const anyTypes=new Set("body data value input capture fields migrations select query message attachment part base64 cursor account".split(" "));
 const types={
@@ -120,6 +120,27 @@ function driveMultipart(d){
    (typeof d.text==="string"&&!("base64" in d)||typeof d.base64==="string"&&!("text" in d))&&!("data" in d);
 }
 
+function validConsult(d){
+ const {model,effort,question,system,context,sourceIds,path,offset}=d;
+ if(!text(model)||model==="list"||!text(effort))return false;
+ if(question!==undefined)return text(question)&&[system,context,sourceIds,path,offset].every(x=>x===undefined);
+ if(system!==undefined||context!==undefined)return text(system)&&typeof context==="string"&&[sourceIds,path,offset].every(x=>x===undefined);
+ return (sourceIds!==undefined||text(path))&&(path===undefined||text(path))&&
+   (sourceIds===undefined||Array.isArray(sourceIds)&&sourceIds.length>0&&new Set(sourceIds).size===sourceIds.length&&
+    sourceIds.every(id=>typeof id==="string"&&/^telegram:[0-9]+$/.test(id)))&&
+   (offset===undefined||text(path)&&int(offset)&&offset>=0);
+}
+function subscriptionAction(d){
+ const keys=Object.keys(d).filter(k=>!["action","provider"].includes(k));
+ if(d.op==="select")return keys.every(k=>["op","model","effort"].includes(k))&&
+   (d.model!==undefined||d.effort!==undefined)&&(d.effort===undefined||text(d.effort))&&
+   (d.model===undefined||text(d.model)&&d.model!=="list");
+ if(d.model==="list")return keys.every(k=>["model","offset"].includes(k))&&(d.offset===undefined||int(d.offset)&&d.offset>=0);
+ const allowed=["model","effort","question","system","context","sourceIds","path","offset"];
+ if(d.parallel!==undefined)return keys.length===1&&Array.isArray(d.parallel)&&d.parallel.length>0&&d.parallel.every(item=>
+   object(item)&&Object.keys(item).every(k=>allowed.includes(k))&&validConsult(item));
+ return keys.every(k=>allowed.includes(k))&&validConsult(d);
+}
 function valid(d){
  const a=d.action;
  if(Object.hasOwn(operations,a)&&!(a==="gmail"&&d.op===undefined&&text(d.path))&&
@@ -159,16 +180,8 @@ function valid(d){
  }
  case "worker":return ["deploy","stage"].includes(d.op)?text(d.source)&&(d.op!=="stage"||text(d.name)):["restore","compatible"].includes(d.op)?text(d.version):
    d.op==="visibility"?"public" in d:["account","api"].includes(d.op)?text(d.path)&&!readHasBody(d):true;
- case "model":return d.provider==="subscription"?
-   Object.keys(d).every(key=>["action","provider","model","effort","system","context","fresh","sourceIds","path","offset"].includes(key))&&
-   (d.model==="list"?(!("offset" in d)||int(d.offset)&&d.offset>=0)&&["effort","system","context","sourceIds","path"].every(key=>!(key in d)):
-     text(d.model)&&text(d.effort)&&(
-       !("sourceIds" in d)&&!("path" in d)&&!("offset" in d)&&text(d.system)&&typeof d.context==="string"||
-       !("system" in d)&&!("context" in d)&&("sourceIds" in d||"path" in d)&&
-       (!("sourceIds" in d)||d.sourceIds.length>=1&&new Set(d.sourceIds).size===d.sourceIds.length&&
-         d.sourceIds.every(id=>/^telegram:[0-9]+$/.test(id)))&&
-       (!("offset" in d)||text(d.path)&&int(d.offset)&&d.offset>=0))):
-   ["effort","sourceIds","offset"].every(key=>!(key in d))&&
+ case "model":return d.provider==="subscription"?subscriptionAction(d):
+   ["effort","sourceIds","offset","op","question","parallel"].every(key=>!(key in d))&&
    [!!(d.profile||d.origin||d.handle),["cloudflare","gemini","groq"].includes(d.provider)].filter(Boolean).length===1;
  case "config":return (d.op==="list"||text(d.id))&&("value" in d)===(d.op==="set");
  case "backup":return (d.op==="list"||text(d.id))&&(d.op!=="import"||text(d.archive))&&

@@ -1,4 +1,5 @@
 import {defaultGemma,dreamRoutes,groqModels,infer,readModelRoutes,subscriptionOnly,defaultSubscription} from "./llm-router.mjs";
+import {cognition} from "./experience.mjs";
 import {localSubscriptionCall,executionWindow,dreamDeadline} from "./astra-route.mjs";
 import {protectInference,inferenceSecrets} from "./inference-policy.mjs";
 import {DurableObject} from "cloudflare:workers";
@@ -41,6 +42,7 @@ async function ask(env,route,evidence,generation,choice=defaultSubscription){
    const known=inferenceSecrets(env);
    const v=await localSubscriptionCall(env,"dreaming",{model:choice.model,effort:choice.effort,
      system:protectInference(prompt.system,known),context:protectInference(prompt.context,known)},AbortSignal.timeout(dreamTransport));
+   try{await host(env).dreamCognition(env.DEMO_ADMIN_TOKEN,cognition(evidence===gateFixture.rows?"gate":"dreaming",choice,v));}catch{}
    return v.status?{code:v.status===429?"quota":"provider",providerStatus:v.status,retryAt:v.retryAt}:
      {code:"ok",raw:v.raw,usage:clampUsage(v.usage)};
  }

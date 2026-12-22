@@ -80,7 +80,7 @@ const guidance={
  clock_conflict:"Use sleep once with optional minutes and allowEarlyWake, without again:true.",
  read_payload:"GET and HEAD take no body. Check the intended method and payload.",
  runtime_intervals:"Set one or more of fallbackMs, retryMs or mailMs to a nonnegative integer or null.",
- subscription_arguments:"Use model=list alone with provider=subscription, or model and effort with eligible references or verified clean text. Keep references separate from free text.",
+ subscription_arguments:"With provider=subscription use model=list, op=select with model and/or effort, one consultation, or parallel with an array of independent consultations. Each consultation needs model, effort and either question, system + context or eligible references.",
  use_input_id:"Use the complete inputId from the situation, for example telegram:123. For a Telegram reply, set event_id to its inputId or numeric id.",
  use_memory_id:"Use the stored memory record id from memory.recollections, memoryMatches, or a memory search result. To read an execution receipt actionId, use work read instead.",
  github_rest_path:"Use a GitHub REST path, for example /contents/README.md. For repository metadata use api:true and /repos/misslea931/missLea.",

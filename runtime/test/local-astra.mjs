@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import {createHash,generateKeyPairSync,sign} from "node:crypto";
 import test from "node:test";
-import {mkdtemp,readFile,rmdir,unlink} from "node:fs/promises";
+import {mkdtemp,mkdtempDisposable,readFile,rmdir,unlink} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {createRequire} from "node:module";
@@ -501,4 +501,174 @@ test("the context packing target is not a second API input limit",async()=>{
  assert.equal((await provider.complete({...request,system:"x",context})).usage,12);
  assert.equal(calls,2);
  assert.equal(state.value.pause,null);
+});
+
+test("one consultation group runs concurrently and the strongest outstanding pause survives late success",async()=>{
+ const state=profile();
+ let busy=0,peak=0,calls=0;
+ const provider=createLocalAstra(state,{fetcher:async(url,options)=>{
+   if(url.endsWith("/models"))return catalog();
+   const body=JSON.parse(options.body);
+   calls++;
+   peak=Math.max(peak,++busy);
+   const quota=body.input[0].content==="quota";
+   await delay(quota?5:35);
+   busy--;
+   if(quota)return new Response("",{status:429,headers:{"retry-after":"90"}});
+   return stream([completed()]);
+ }});
+ const env={LOCAL_ASTRA_CONTEXT:"owner-local",LOCAL_ASTRA:{fetch:(url,init)=>provider.binding(new Request(url,init))}};
+ const ask=context=>({model:astraModel,effort:"xhigh",system:"Consult",context});
+ const group=localSubscriptionCall(env,"wake",{parallel:[ask("first"),ask("quota"),{...ask("missing"),model:"missing"}]});
+ const result=await group;
+ assert.equal(peak,2);
+ assert.equal(result.results[0].model,astraModel);
+ assert.equal(result.results[1].status,429);
+ assert.equal(result.results[2].status,422);
+ assert.ok(state.value.pause.retryAt>Date.now());
+ assert.equal((await localSubscriptionCall(env,"wake",ask("blocked"))).status,429);
+ assert.equal(calls,2);
+});
+
+test("consultation results stay data and a wrong effort cannot masquerade as an unconfirmed one",async()=>{
+ const state=profile();
+ const provider=createLocalAstra(state,{fetcher:async(url,options)=>{
+   if(url.endsWith("/models"))return catalog();
+   const event=completed();
+   const text=JSON.parse(options.body).input[0].content;
+   event.response.output[0].content[0].text="Plain answer";
+   if(text==="wrong")event.response.reasoning={effort:"low"};
+   return stream([event]);
+ }});
+ const env={LOCAL_ASTRA_CONTEXT:"owner-local",LOCAL_ASTRA:{fetch:(url,init)=>provider.binding(new Request(url,init))}};
+ const ask=context=>({model:astraModel,effort:"xhigh",system:"Consult",context});
+ const group=await localSubscriptionCall(env,"foreground",{parallel:[ask("wrong"),ask("absent")]});
+ assert.equal(group.results[0].resource,"unexpected_completed_reasoning_effort");
+ assert.equal(group.results[0].raw,undefined);
+ assert.equal(group.results[1].raw,"Plain answer");
+ assert.equal(group.results[1].effortConfirmed,false);
+ assert.equal((await localSubscriptionCall(env,"foreground",ask("primary"))).status,422);
+});
+
+test("model changes require catalog validation and storage readback",async()=>{
+ const {changeModels}=await import("../src/cognitive-resources.mjs");
+ const models=[{model:"next",efforts:["low","max"]}];
+ const route={provider:"subscription",model:"next",effort:"max",dreaming:true};
+ let writes=0,stored=null;
+ const read=async()=>({data:{models}});
+ const config=async d=>{
+   if(d.op==="get")return {value:stored};
+   writes++;stored=d.value??null;
+   return {value:d.op==="delete"?"deleted":"stored"};
+ };
+ const set=value=>changeModels({action:"config",op:"set",value},read,config);
+ for(const wrong of [route,[],[{...route,effort:"unknown"}],[route,{...route,model:"retired"}],[{...route,profile:"x"}]])
+   assert.ok((await set(wrong)).error);
+ assert.equal(writes,0);
+ assert.deepEqual((await set([route])).value.configured,[route]);
+ assert.equal((await changeModels({action:"model",op:"select",model:"next",effort:"low"},read,
+   async d=>d.op==="get"?{value:[route]}:{value:"stored"})).uncertain,true);
+ assert.equal((await changeModels({op:"delete"},read,config)).value.configured,null);
+});
+
+test("real Host and Agent retain one activity through selection, concurrent and dependent consultations, and a later wake",async t=>{
+ const require=createRequire(import.meta.url);
+ const {Miniflare,convertV4MiniflareOptions}=createRequire(require.resolve("wrangler"))("miniflare");
+ const bundle=async path=>(await build({entryPoints:[fileURLToPath(new URL(path,import.meta.url))],
+   bundle:true,external:["cloudflare:workers"],format:"esm",write:false,platform:"browser"})).outputFiles[0].text;
+ const token="test-cognitive-resources",alternative="fixture-alternative";
+ const contexts=[],consulted=[],writes=[];
+ let configured=[{provider:"subscription",model:"retired",effort:"low"}],active=0,peak=0;
+ const broker=async req=>{
+   const d=await req.json();
+   if(d.action!=="config")return Response.json({error:"unavailable"});
+   if(d.op==="get")return Response.json({value:d.id==="models"?configured:null});
+   if(d.id==="models"&&d.op==="set"){writes.push(d.value);configured=d.value;return Response.json({value:"stored"});}
+   return Response.json({error:"unavailable"});
+ };
+ const model=args=>({tool:"model",arguments:{provider:"subscription",...args}});
+ const consult=(model,question)=>({model,effort:"low",question});
+ const next=(...actions)=>({actions,again:true});
+ const provider=createLocalAstra(profile(),{fetcher:async(url,options)=>{
+   if(url.endsWith("/models"))return Response.json({models:[astraModel,alternative].map(slug=>({slug,
+     supported_reasoning_levels:[{effort:"low"},{effort:"high"}]}))});
+   const body=JSON.parse(options.body),input=body.input[0].content;
+   const reply=completed(body.model);
+   let text;
+   if(body.instructions.startsWith("You are Miss Lea.")){
+     contexts.push({model:body.model,effort:body.reasoning.effort,input});
+     const steps=[
+       {...next(model({model:"list"}),model({op:"select",model:alternative,effort:"high"})),workingNote:"continuity-marker"},
+       next(model({parallel:[consult(astraModel,"slow"),consult(alternative,"fast"),consult("missing","unavailable")]})),
+       next(model(consult(alternative,input.includes("answer-slow")&&input.includes("answer-fast")?"dependent":"missing-evidence")),
+         model({op:"select",effort:"low"})),
+       next({tool:"experience",arguments:{kind:"cognition",limit:20}}),
+       next(model({op:"select",model:astraModel})),{actions:[]},{actions:[]}
+     ];
+     text=JSON.stringify(steps[contexts.length-1]??{actions:[]});
+     if(contexts.length>1)reply.response.reasoning={effort:body.reasoning.effort};
+   }else{
+     consulted.push(input);
+     peak=Math.max(peak,++active);
+     await delay(input==="slow"?45:5);
+     active--;
+     text="answer-"+input;
+   }
+   reply.response.output[0].content[0].text=text;
+   return stream([reply]);
+ }});
+ const common={modules:true,cf:false,compatibilityDate:"2026-11-16",outboundService:()=>new Response("",{status:403})};
+ const storage=await mkdtempDisposable(join(tmpdir(),"misslea-cognition-"));
+ const options=bindLocalAstra({resourcePersistencePath:storage.path,workers:[
+   {...common,name:"host",script:await bundle("./fixtures/free.mjs"),
+     bindings:{MIGRATION_LOCAL_IMPORT:"yes",LOCAL_SUBSCRIPTION_ONLY:"yes",DEMO_ADMIN_TOKEN:token,TELEGRAM_OWNER_ID:"42",
+       TELEGRAM_WEBHOOK_SECRET:token,TELEGRAM_BOT_TOKEN:"fixture",DEMO_SOURCE_SHA:"a".repeat(40)},
+     d1Databases:{MEMORY_DB:"cognition-test"},durableObjects:{FirstDemo:{className:"Fixture",useSQLite:true}},
+     serviceBindings:{AGENT:"agent",BROKER:broker}},
+   {...common,name:"agent",script:await bundle("../src/agent.mjs"),serviceBindings:{BROKER:broker}}
+ ]},"host",provider);
+ let mf,db,host;
+ async function boot(){
+   mf=new Miniflare(convertV4MiniflareOptions(options));
+   db=await mf.getD1Database("MEMORY_DB","host");
+   const space=await mf.getDurableObjectNamespace("FirstDemo","host");
+   host=space.getByName("first-goal-free-v1");
+ }
+ t.after(async()=>{await mf?.dispose();await storage.remove();});
+ await boot();
+ await migrate(db);
+ await host.seed();
+ async function post(id){
+   const response=await mf.dispatchFetch("https://local/telegram",{method:"POST",headers:{"x-telegram-bot-api-secret-token":token},
+     body:JSON.stringify({update_id:id,message:{text:"test-"+id,from:{id:42,is_bot:false},chat:{id:42,type:"private"}}})});
+   assert.ok((await response.json()).accepted);
+   for(let i=0;i<120;i++){
+     await delay(100);
+     const state=await host.status();
+     if(!state.hasInFlight&&state.sequence>=id)return;
+   }
+   assert.fail(JSON.stringify(await host.status()));
+ }
+ await post(1);
+ await mf.dispose();
+ await boot();
+ await post(2);
+ assert.deepEqual(contexts.map(c=>[c.model,c.effort]),[[astraModel,"low"],[alternative,"high"],[alternative,"high"],
+   [alternative,"low"],[alternative,"low"],[astraModel,"low"],[astraModel,"low"]]);
+ assert.ok(contexts[0].input.includes("configured_unavailable"));
+ assert.ok(contexts[1].input.includes("continuity-marker")&&contexts[6].input.includes("continuity-marker"));
+ assert.ok(contexts[1].input.includes('"effortConfirmed":false')&&contexts[2].input.includes('"effortConfirmed":true'));
+ assert.ok(contexts[4].input.includes('"purpose":"parallel"'));
+ assert.deepEqual(consulted,["slow","fast","dependent"]);
+ assert.equal(peak,2);
+ assert.equal(writes.length,3);
+ const {results}=await db.prepare("SELECT causal_id,detail,eligible,material FROM experience_stream WHERE kind='cognition' ORDER BY sequence").all();
+ const events=results.map(r=>JSON.parse(r.detail));
+ assert.equal(events.filter(r=>r.purpose==="primary"&&r.modelConfirmed).length,7);
+ assert.equal(events.filter(r=>r.purpose==="selection"&&r.stored).length,3);
+ const group=events.filter(r=>r.purpose==="parallel");
+ assert.deepEqual(group.map(r=>r.providerStatus),[200,200,422]);
+ assert.ok(group.every(r=>r.actionId===group[0].actionId&&r.actionId));
+ assert.ok(results.every(r=>!r.eligible&&!r.material));
+ assert.doesNotMatch(JSON.stringify(events),/continuity-marker|answer-|dependent|test-1/);
 });

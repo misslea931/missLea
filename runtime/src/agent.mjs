@@ -1,5 +1,6 @@
 import {executionWindow,inferenceDeadline,subscriptionRequestBytes} from "./astra-route.mjs";
-import {readModelRoutes} from "./llm-router.mjs";
+import {changeModels,consultation} from "./cognitive-resources.mjs";
+import {defaultSubscription,readModelRoutes} from "./llm-router.mjs";
 // This whole ES module can be replaced by its own running instance.
 import {WorkerEntrypoint} from "cloudflare:workers";
 import {buildContext,checkContextFidelity,contextCoverage,currentEvents,decisionReferences,historyContext,recallQuery,checkpointReceipt,requestBody,resolveReply,workReceipt} from "./context-builder.mjs";
@@ -31,7 +32,7 @@ async function committed(write){
 }
 const fault=e=>({type:e?.name,status:e?.status});
 async function model(env,io,r,system="",context="",signal){
- if(r.provider==="subscription"&&r.input&&io.subscriptionDecision)return io.subscriptionDecision(r.model,r.effort,system,context);
+ if(r.provider==="subscription"&&r.input&&io.subscriptionDecision)return io.subscriptionDecision(r.model,r.effort,system,context,r.iteration);
  if(r.provider==="subscription")return io.subscriptionModel?io.subscriptionModel(r.model,r.effort,system,context,
    r.sourceIds||r.path||r.offset!==undefined?{sourceIds:r.sourceIds,path:r.path,offset:r.offset}:undefined):{status:403,resource:"subscription_not_admitted"};
  if(r.profile||r.origin||r.handle){
@@ -59,7 +60,19 @@ export async function execute(env,io,d,meta={}){
  case "work":return io.executionWork(d);
  case "journal":return runJournal(command=>broker(env,command,meta.signal),d);
  case "telegram":return io.telegram(d.method,d.body,d.files);
- case "model":return model(env,io,d,d.system,d.context,meta.signal);
+ case "config":case "model":{
+   if(d.action==="model"&&d.op==="select"||meta.subscriptionOnly&&d.action==="config"&&d.id==="models"&&["set","delete"].includes(d.op)){
+     if(!meta.subscriptionOnly)return {error:"primary_subscription_unavailable"};
+     return changeModels(d,()=>io.subscriptionModel("list"),command=>broker(env,command,meta.signal));
+   }
+   if(d.action==="config")return broker(env,d,meta.signal);
+   if(d.parallel)return io.subscriptionParallel(d.parallel.map(consultation));
+   if(d.provider==="subscription"&&d.question){
+     const q=consultation(d);
+     return io.subscriptionModel(q.model,q.effort,q.system,q.context);
+   }
+   return model(env,io,d,d.system,d.context,meta.signal);
+ }
  case "send":case "reply":return io.send(d.text,meta.eventId,d.chat_id,meta.actionId,d.preview);
  case "history":return io.history(d.before,d.limit);
  case "experience":{
@@ -104,7 +117,7 @@ export function success(d,r){
  case "sql":return Array.isArray(r)||Array.isArray(r.rows);
  case "history":return Array.isArray(r);
  case "fetch":return typeof r.status==="number";
- case "model":return !!(r.data??r.raw);
+ case "model":return r.results?r.results.every(item=>typeof item.raw==="string"):!!(r.data??r.raw);
  case "observe":case "runtime":case "help":return typeof r==="object";
  default:{
    if(!Object.hasOwn(r,"value"))return false;
@@ -194,6 +207,7 @@ export async function think(env,io,job){
  let privateResults=!!resume.privateResults||!!job.messages?.some(workspaceEvent);
  const privateRoutes=new Set(job.privateInferenceRoutes??["cloudflare"]);
  const decisions=[...(resume.decisions??[])],receipts=[...(resume.receipts??[])];
+ let lastPrimary=resume.lastPrimary;
  let route=resume.route,afterMs=resume.afterMs,listen=!!resume.listen,pause=!!resume.pause,acted=!!resume.acted,writes=0,
    quietInputIds=resume.quietInputIds??[];
  let scheduleActionId=resume.scheduleActionId;
@@ -222,7 +236,7 @@ export async function think(env,io,job){
      progress:progress.snapshot(),preferredModes:Object.fromEntries(preferredModes),
      historyRevision,providerRevision:job.providerRevision??0,repairStates:Object.fromEntries(repairStates),contextCaps:Object.fromEntries(contextCaps),
      providerDelay,routeWaits:Object.fromEntries([...exhausted].filter(([,at])=>Number.isSafeInteger(at)&&at>Date.now())),
-     privateResults,route,afterMs,listen,pause,scheduleActionId,failures,partial,uncertain,acted,iterationMaterial,completedPlan,lastReceipt,quietInputIds})));
+     privateResults,lastPrimary,route,afterMs,listen,pause,scheduleActionId,failures,partial,uncertain,acted,iterationMaterial,completedPlan,lastReceipt,quietInputIds})));
  };
  const boundary=(modelCost=0)=>{
    if(!segment)return null;
@@ -232,13 +246,13 @@ export async function think(env,io,job){
    if(stats.actionAttempts>=segment.limits.actions)return "action_budget";
    return Date.now()-segment.startedAt>=segment.limits.milliseconds?"wall_time":null;
  };
- let routes;
+ let routes,routeSource;
  const exhausted=new Map(Object.entries((resume.providerRevision??0)===(job.providerRevision??0)?resume.routeWaits??{}:{})
    .filter(([,at])=>Number.isSafeInteger(at)&&at>Date.now()));
  const readRoutes=()=>readModelRoutes(command=>broker(env,command),async error=>{
    failures++;
    await mark(io,"routes_error",fault(error));
- },job.groqModels,job.subscriptionOnly===true);
+ },job.groqModels,job.subscriptionOnly===true,source=>{routeSource=source;});
  const finish=(code,holdReason)=>{
    const technicalFailure=["decision_error","routes_unavailable"].includes(code);
    return {code:partial||acted&&(failures||technicalFailure)?"partial_failure":failures?"execution_error":uncertain?"uncertain":code,
@@ -319,6 +333,7 @@ export async function think(env,io,job){
    const stagedSchedule=pause||listen||afterMs!=null?{tool:"sleep",allowEarlyWake:!pause,minutes:afterMs===undefined?undefined:afterMs/60000,actionId:scheduleActionId}:undefined;
    const contextJob={...job,openWork,stagedSchedule,providerDelay:Object.keys(providerDelay).length?{...providerDelay}:undefined};
    const evidenceSystem=instruction("json");
+   let unavailable=0;
    candidates:for(const candidate of plan?[]:routes){
      const candidateRoute=candidate.profile||candidate.origin||candidate.handle?"custom":candidate.provider;
      const ref={iteration,provider:candidate?.provider,model:candidate?.model};
@@ -363,12 +378,14 @@ export async function think(env,io,job){
          capacityHints.set(key,hint);
        }
        const capacity=contextCaps.get(key)??candidate.contextBytes??capacityHints.get(key);
-       const context=buildContext({job:contextJob,evidenceSystem,restrictedContext:privateResults,
+       const subscriptionReader=candidateRoute==="subscription"?{requestedModel:candidate.model,requestedEffort:candidate.effort,
+         source:routeSource,position:routes.indexOf(candidate),previousResponse:lastPrimary}:undefined;
+       const context=buildContext({job:subscriptionReader?{...contextJob,subscriptionReader}:contextJob,evidenceSystem,restrictedContext:privateResults,
          // The observation contains private operational metadata. Routes that
          // are not admitted for personal evidence retain their ordinary clean context.
          cognitiveSnapshot:allowedInference(candidateRoute,true,privateResults,privateRoutes)?cognitiveSnapshot:undefined,
          cognitiveExpected:!!io.cognitiveSnapshot&&allowedInference(candidateRoute,true,privateResults,privateRoutes),
-         cognitiveReader:{provider:candidateRoute,...(candidate.model?{requestedModel:candidate.model}:{})},
+         cognitiveReader:{provider:candidateRoute,...(subscriptionReader?{requestedEffort:candidate.effort}:{}),...(candidate.model?{requestedModel:candidate.model}:{})},
          iteration,events,decisions,receipts,
          history:privateResults?history:history.filter(row=>!row.providerRestricted),
          memories:privateResults?memories:memories.filter(row=>!row.providerRestricted),system,
@@ -394,7 +411,10 @@ export async function think(env,io,job){
        stats.externalUnits+=external;
        let result;
        try{
-         result=await withCallDeadline(segment,job.subscriptionOnly?inferenceDeadline+2*executionWindow.cleanup:42_000,signal=>model(env,io,{...candidate,input:serializeRequest(encoded)},system,encoded,signal));
+         result=await withCallDeadline(segment,job.subscriptionOnly?inferenceDeadline+2*executionWindow.cleanup:42_000,signal=>model(env,io,{...candidate,iteration,input:serializeRequest(encoded)},system,encoded,signal));
+         if(candidateRoute==="subscription")lastPrimary={requestedModel:candidate.model,requestedEffort:candidate.effort,
+           modelConfirmed:result?.model===candidate.model,effortConfirmed:result?.effortConfirmed===true,
+           status:result?.status??(result?.raw?200:502),usage:result?.usage,ms:result?.ms};
          custom(candidate,result);
        }catch(e){
          custom(candidate);
@@ -434,6 +454,15 @@ export async function think(env,io,job){
          exhausted.set(key,retryAt);
          await mark(io,"reject",{...request,reason:"exhausted",status:result.status});
          await journal(io,"decision_rejected",{...request,reason:"quota",status:"rejected",providerStatus:result.status});
+         continue candidates;
+       }
+       if(job.subscriptionOnly&&result?.status===422&&result.resource==="subscription_model_effort_unavailable"){
+         // A withdrawn catalog entry cannot be repaired by rewriting the prompt.
+         // Keep the explicit order. If the entire list disappeared, expose the existing default.
+         if(++unavailable===routes.length&&!routes.some(r=>r.model===defaultSubscription.model&&r.effort===defaultSubscription.effort)){
+           routes.push(defaultSubscription);
+           routeSource="configured_unavailable";
+         }
          continue candidates;
        }
        if([400,415,422].includes(result?.status)){
@@ -482,6 +511,11 @@ export async function think(env,io,job){
          continue;
        }
        plan=decision.plan;
+       // Seal the complete pair, even if execution resumes on a different route.
+       for(const action of plan.actions)if(action.action==="model"&&action.op==="select"){
+         action.model??=candidate.model;
+         action.effort??=candidate.effort;
+       }
        repairStates.delete(key);
        delete providerDelay[candidateRoute];
        quietEligibleInputIds=plan.workingNote?[]:context.quietEligibleInputIds??[];
@@ -541,7 +575,10 @@ export async function think(env,io,job){
      if(!d||d.action==="none"){await mark(io,"ignored",{...step,entry:d});continue;}
      const hit=segment?progress.lookup(d):null;
      const external=hit?0:externalCost(d);
-     const limit=boundary(d.action==="model"?1:0);
+     const modelCost=d.action==="model"&&d.op!=="select"&&d.model!=="list"?(d.parallel?.length??1):0;
+     // Yield to a fresh segment only if the group can actually fit in one.
+     const oversize=segment&&modelCost>segment.limits.models;
+     const limit=boundary(oversize?0:modelCost);
      if(limit)return yieldWork(limit);
      await mark(io,"tool_call",{...step,entry:d});
      if(Object.hasOwn(fields,d.action))stats[d.action]=(stats[d.action]||0)+1;
@@ -557,7 +594,7 @@ export async function think(env,io,job){
      }
      stats.externalUnits+=external;
      stats.actionAttempts++;
-     if(d.action==="model")stats.modelAttempts++;
+     if(!oversize)stats.modelAttempts+=modelCost;
      const control=["pause","listen","sleep"].includes(d.action);
      let result,original,receipt,error,thrown=false,ok=false,withheld;
      try{
@@ -568,12 +605,13 @@ export async function think(env,io,job){
          const modelRoute=d.profile||d.origin||d.handle?"custom":d.provider;
          // Listing and exact source references carry no raw model-generated
          // payload. The Host reconstructs and proves the individual sources.
-         const referencedSubscription=modelRoute==="subscription"&&(d.model==="list"||!!d.sourceIds||!!d.path);
-         result=binding.error?{error:binding.error}:job.subscriptionOnly&&d.action==="model"&&modelRoute!=="subscription"?{error:"subscription_only"}:d.action==="model"&&
+         const referencedSubscription=modelRoute==="subscription"&&(d.model==="list"||!!d.sourceIds||!!d.path||
+           d.parallel?.every(item=>item.sourceIds||item.path));
+         result=oversize?{error:"model_budget"}:binding.error?{error:binding.error}:job.subscriptionOnly&&d.action==="model"&&modelRoute!=="subscription"?{error:"subscription_only"}:d.action==="model"&&
            (referencedSubscription?!privateRoutes.has(modelRoute)&&d.model!=="list":
-              !allowedInference(modelRoute,!!(d.input||d.context||d.system),privateResults,privateRoutes))?{error:"source_policy"}:
+              !allowedInference(modelRoute,!!(d.input||d.context||d.system||d.question||d.parallel),privateResults,privateRoutes))?{error:"source_policy"}:
            hit?hit.result:await withCallDeadline(segment,d.action==="model"&&d.provider==="subscription"?inferenceDeadline+2*executionWindow.cleanup:d.action==="model"?42_000:executionWindow.tool,
-             signal=>execute(env,io,effective,{sourceIds,restricted:privateResults,eventId:binding.target?.id,actionId:io.beginAction?actionId:undefined,signal}));
+             signal=>execute(env,io,effective,{sourceIds,subscriptionOnly:job.subscriptionOnly,restricted:privateResults,eventId:binding.target?.id,actionId:io.beginAction?actionId:undefined,signal}));
          if(result!=null&&(result.privateContext===true||workspaceTool(d,events,result)||d.action==="sql"&&result.privateContext!==false||d.action==="trace"||
            d.action==="work"&&((result.workExact||result.intentExact||result.item?.intent||result.item?.receipt)&&result.privateContext!==false||
              result.items?.some(row=>row.intent||row.receipt))||
@@ -633,6 +671,7 @@ export async function think(env,io,job){
        progress.invalidate();
        memories=undefined;
      }
+     if(receipt.state==="partial")partial=true;
      if(receipt.state==="uncertain")uncertain=true;
      if(thrown){
        if(receipt.state!=="uncertain")failures++;
@@ -657,13 +696,17 @@ export async function think(env,io,job){
        }
        if(d.action==="secret"&&result?.value?.status==="stored"&&d.op==="acquire")stats.connected++;
        if(d.action==="secret"&&result?.value?.status==="forgotten_locally")stats.disconnected++;
-       if(d.action==="config"&&d.id==="models"){preferredModes.clear();routes=undefined;}
+       if(d.action==="config"&&d.id==="models"||d.action==="model"&&d.op==="select"){
+         preferredModes.clear();routes=undefined;
+       }
        if(ok&&["remember","revise","memory"].includes(d.action)&&
            !["read","inspect"].includes(d.op)&&result?.id&&int(result.revision)){
          writes++;
          await journal(io,"memory_revision",{...entry,memoryId:result.id,revision:result.revision});
        }
        await journal(io,"action_result",{...entry,status:receipt.state,reason:receipt.error,
+         selection:job.subscriptionOnly&&(d.action==="model"&&d.op==="select"||d.action==="config"&&d.id==="models"&&d.op!=="get")?
+           result?.data??result?.value:undefined,
          providerStatus:result?.status??result?.value?.status,sent:result?.sent,memoryId:result?.id,revision:result?.revision});
        if(control)await mark(io,"control",{...step,...result});
        else await mark(io,"tool_result",{...step,ok,observation:observed,receipt:{action:d.action,result,eventId:binding.target?.id,

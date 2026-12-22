@@ -73,11 +73,15 @@ export function createLocalAstra(profile, {fetcher = fetch, now = Date.now, onEr
     tail=task.catch(()=>{});
     return task;
   }
-  async function run({mode,system,context,model=astraModel,effort="xhigh"}, signal) {
-    if (!astraModes.includes(mode) || typeof model!=="string" || !fixedEffort(effort) || typeof system !== "string" || !system.length ||
-        typeof context !== "string") {
-      throw new AstraError("invalid_local_decision", 400);
-    }
+  // An explicit group owns one slot in the profile queue. Its calls share
+  // a crash marker and one final pause decision, including on partial failure.
+  async function run({mode,system,context,model=astraModel,effort="xhigh",parallel,consultation=false}, signal) {
+    const group=parallel!==undefined;
+    const jobs=group?parallel:[{model,effort,system,context}];
+    if(!astraModes.includes(mode)||!Array.isArray(jobs)||!jobs.length||
+       jobs.some(j=>!j||typeof j.model!=="string"||!fixedEffort(j.effort)||!j.system||
+         typeof j.system!=="string"||typeof j.context!=="string"))throw new AstraError("invalid_local_decision",400);
+    let replies;
     if (!storageHealthy) throw new AstraError("local_profile_unavailable");
     if (!enabled(profile,mode)) throw new AstraError("astra_local_permission_required", 403);
     const paused = profile.value.pause;
@@ -93,23 +97,44 @@ export function createLocalAstra(profile, {fetcher = fetch, now = Date.now, onEr
       }
       signal.throwIfAborted();
       let choices=await readCatalog(mode,signal,false);
-      if(!choices.models.some(row=>row.model===model && row.efforts.includes(effort)))choices=await readCatalog(mode,signal,true);
-      if (!choices.models.some(row=>row.model===model && row.efforts.includes(effort))) {
-        throw new AstraError("subscription_model_effort_unavailable",422);
+      const supported=j=>choices.models.some(row=>row.model===j.model&&row.efforts.includes(j.effort));
+      if(!jobs.every(supported))choices=await readCatalog(mode,signal,true);
+      const unavailable=()=>new AstraError("subscription_model_effort_unavailable",422);
+      if(!jobs.some(supported)){
+        if(!group)throw unavailable();
+        return {results:jobs.map(()=>({status:422,resource:unavailable().code}))};
       }
       // A restart while a request is in flight must not immediately resubmit it.
       await save(current => ({...current,pause:{reason:"astra_interrupted",status:503,retryAt:now()+inferenceDeadline,
         failures:paused?.failures ?? 0}}));
       signal.throwIfAborted();
-      const result = await requestDecision(session.accessToken, {system,context,model,effort}, {fetcher,signal});
-      signal.throwIfAborted();
+      if(!enabled(profile,mode))throw new AstraError("astra_local_permission_required",403);
+      const failures=[];
+      replies=await Promise.all(jobs.map(async j=>{
+        const start=now();
+        try{
+          if(!supported(j))throw unavailable();
+          const reply=await requestDecision(session.accessToken,{...j,consultation:group||consultation},{fetcher,signal});
+          signal.throwIfAborted();
+          return {...reply,ms:Math.max(0,now()-start)};
+        }catch(cause){
+          const error=cause instanceof AstraError?cause:new AstraError(signal.aborted?"astra_deadline":"astra_transport");
+          failures.push(error);
+          return {status:error.status,resource:error.code,retryAt:error.retryAt,ms:Math.max(0,now()-start)};
+        }
+      }));
+      // A late success must never clear a sibling's quota or authentication pause.
+      const severity=e=>reviewCodes.has(e.code)||[401,403].includes(e.status)?4:e.status===429?3:
+        [400,404,413,422].includes(e.status)?1:2;
+      failures.sort((a,b)=>severity(b)-severity(a)||(b.retryAt??0)-(a.retryAt??0));
+      if(failures.length)throw failures[0];
       await save(current => ({...current,pause:null}));
-      return result;
+      return group?{results:replies}:replies[0];
     } catch (cause) {
       const error = cause instanceof AstraError ? cause : new AstraError(signal.aborted ? "astra_deadline" : "astra_transport");
       // A malformed selection is a local rejection. It must not pause other
       // eligible model/effort choices or consume a request.
-      if(error.code==="subscription_model_effort_unavailable")throw error;
+      if(!replies&&error.code==="subscription_model_effort_unavailable")throw error;
       const failures = (paused?.failures ?? 0) + 1;
       const quota = error.status === 429;
       const previousSession = profile.value.session;
@@ -118,6 +143,7 @@ export function createLocalAstra(profile, {fetcher = fetch, now = Date.now, onEr
       if([400,404,413,422].includes(error.status)&&!reviewCodes.has(error.code)){
         catalog=undefined;
         await save(current=>({...current,pause:null}));
+        if(group&&replies)return {results:replies};
         throw error;
       }
       const denied = !recoverAuth && ([401,403].includes(error.status)||reviewCodes.has(error.code));
@@ -129,6 +155,7 @@ export function createLocalAstra(profile, {fetcher = fetch, now = Date.now, onEr
       if (storageHealthy) await save(current => ({...current,
         ...(recoverAuth?{session:{...current.session,refreshAt}}:{}),pause:{reason:error.code,
           status,failures,authRecovery:Boolean(recoverAuth||paused?.authRecovery),requiresReview:denied,retryAt:denied?null:retryAt}}));
+      if(group&&replies)return {results:replies,retryAt:denied?undefined:retryAt};
       throw new AstraError(error.code,status,denied ? undefined : retryAt);
     }
   }
@@ -141,7 +168,7 @@ export function createLocalAstra(profile, {fetcher = fetch, now = Date.now, onEr
     try {
       // Only the enrolled local host binds this service.
       const job = await request.json();
-      if (!job || typeof job!=="object" || Object.keys(job).some(key=>!(catalogRequest?["mode","model","cached"]:["mode","system","context","model","effort"]).includes(key))) {
+      if (!job || typeof job!=="object" || Object.keys(job).some(key=>!(catalogRequest?["mode","model","cached"]:["mode","system","context","model","effort","consultation","parallel"]).includes(key))) {
         throw new AstraError("invalid_local_decision",400);
       }
       return Response.json(catalogRequest?await readCatalog(job.mode,request.signal,!job.cached):await complete(job,request.signal));

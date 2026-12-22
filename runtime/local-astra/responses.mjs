@@ -73,7 +73,7 @@ async function* events(response) {
   }
 }
 
-export async function requestDecision(accessToken, {system, context, model=astraModel, effort="xhigh"}, {fetcher = fetch, signal} = {}) {
+export async function requestDecision(accessToken, {system, context, model=astraModel, effort="xhigh",consultation=false}, {fetcher = fetch, signal} = {}) {
   if (!fixedEffort(effort)) throw new AstraError("unsupported_reasoning_effort", 400);
   const response = await fetcher(resource + "/responses", {
     method:"POST", redirect:"error", signal,
@@ -105,7 +105,7 @@ export async function requestDecision(accessToken, {system, context, model=astra
     }
     const raw = content.map(item => item.text).join("").trim();
     if (!raw) throw new AstraError("decision_output_size", 422);
-    try {
+    if(!consultation)try {
       const object = JSON.parse(raw);
       if (!object || typeof object !== "object" || Array.isArray(object)) throw Error();
     } catch {throw new AstraError("decision_output_json", 422);}

@@ -520,7 +520,7 @@ export function persistDecision(sql,env,sequence,iteration,route,actions,visible
  if(controls&&typeof controls==="object"){
    const afterMs=Number.isSafeInteger(controls.afterMs)&&controls.afterMs>=0?controls.afterMs:undefined;
    const serialized=JSON.stringify({again:controls.again===true,afterMs,quietInputIds:quietIds.slice(0,page),
-     ...(controls.privatePlan?{privatePlan:true}:{})});
+     ...(controls.privatePlan?{privatePlan:true}:controls.subscriptionRaw===true?{subscriptionRaw:true}:{})});
    sql.exec(`INSERT INTO execution_continuations(wake,plan_iteration,controls,updated_at) VALUES(?,?,?,?)
      ON CONFLICT(wake) DO UPDATE SET plan_iteration=excluded.plan_iteration,controls=excluded.controls,updated_at=excluded.updated_at`,
      sequence,iteration,serialized,now);

@@ -18,15 +18,17 @@ export function privateInferenceRoutes(env){
  return ["cloudflare",...(env.GEMINI_PRIVATE_FREE_VERIFIED==="yes"?["gemini"]:[]),...(groqModels(env).length?["groq"]:[])];
 }
 
-export async function readModelRoutes(read,report=()=>{},groq=[],only=false){
- let list;
+export async function readModelRoutes(read,report=()=>{},groq=[],only=false,observe=()=>{}){
+ let list,failed=false;
  try{
    const cfg=await read({action:"config",op:"get",id:"models"});
    if(cfg.error)throw Error();
    list=cfg.value;
- }catch(error){await report(error);}
+ }catch(error){failed=true;await report(error);}
  if(only){
    const eligible=Array.isArray(list)?list.filter(r=>r?.provider==="subscription"&&!r.profile&&!r.origin&&!r.handle&&typeof r.model==="string"&&fixedEffort(r.effort)):[];
+   observe(failed?"read_failed":list==null?"default":!eligible.length?"invalid_configuration":
+     eligible.length===list.length?"configured":"partially_valid");
    return eligible.length?eligible:[defaultSubscription];
  }
  const routes=Array.isArray(list)?list.filter(candidate=>candidate&&typeof candidate==="object"&&!Array.isArray(candidate)&&

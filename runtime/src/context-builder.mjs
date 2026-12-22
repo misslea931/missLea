@@ -108,7 +108,7 @@ export function workReceipt(step,action,result,ok,target,rejected=false){
  const status=result?.status??result?.value?.status;
  const uncertain=result?.error!=="read_unavailable"&&(result?.uncertain||result?.value?.uncertain);
  const state=dispatchState(action.action,rejected?"rejected":ok?"confirmed":uncertain?"uncertain":
-   result?.sent>0?"partial":"failed",result?.error,status);
+   result?.sent>0||action.action==="model"&&result?.results?.some(r=>typeof r.raw==="string")?"partial":"failed",result?.error,status);
  return {...step,action:action.action,operation:action.op??action.method,eventId:target?.id,state,
    ...(!["confirmed","staged"].includes(state)?{error:result?.error??(state==="uncertain"?"unconfirmed":undefined)}:{}),
    ...(rejected?{}:outbound(action,result)),result};
@@ -408,7 +408,7 @@ function selectContext({job,iteration,events,decisions,receipts,history,memories
    previous:job.segment.previous,provider:job.providerDelay};
  const context={
    situation:{wake:job.wake,trigger:job.trigger,sequence:job.sequence,now:job.now,segment,
-     ...(job.subscriptionMode?{subscription:{admitted:true,origin:job.subscriptionMode,catalog:{tool:"model",provider:"subscription",model:"list"}}}:{}),
+     ...(job.subscriptionMode?{subscription:{admitted:true,origin:job.subscriptionMode,reader:job.subscriptionReader,catalog:{tool:"model",provider:"subscription",model:"list"}}}:{}),
      newEvents:[],pendingEvents:[],omitted:events.length},
    work:{iteration,...(job.stagedSchedule?{stagedSchedule:job.stagedSchedule}:{}),decisions:[],omittedDecisions:decisions.length,receipts:[],omittedReceipts:receipts.length,
      previous:{decisions:[],actions:[],more:!!previous.more},

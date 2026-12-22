@@ -41,7 +41,7 @@ const publicRepository="https://raw.githubusercontent.com/misslea931/missLea/";
 const publicArchitecturePaths=[
  "docs/architecture-principles.md","docs/agent-core.md","docs/free-runtime.md","docs/memory-runtime.md","docs/delegated-access.md",
  "docs/decision-integrity.md","docs/digital-independence.md","docs/subscription-cognition.md","docs/cognitive-context.md",
- ...["agent","astra-route","context-builder","cognitive-view","cognitive-sources","decision-protocol","dreaming","dream-policy","experience","free_host",
+ ...["agent","astra-route","context-builder","cognitive-resources","cognitive-view","cognitive-sources","decision-protocol","dreaming","dream-policy","experience","free_host",
    "inference-budget","inference-policy","lifecycle","living-memory","llm-router","progress","tool-catalog","tool-contract","wake-policy"]
    .map(name=>`runtime/src/${name}.mjs`)
 ];
@@ -125,6 +125,13 @@ export async function subscriptionEvidence(references,messages,ownerId,sha,fetch
      path:architecture.path,sha:architecture.sha,offset:architecture.offset,nextOffset:architecture.nextOffset}}};
 }
 
+function checkedReply(result,request){
+ if(!result||typeof result.raw!=="string"||result.model!==request.model||result.effort!==request.effort)
+   return {status:502,resource:"subscription_invalid_reply"};
+ return {raw:result.raw,model:result.model,effort:result.effort,effortConfirmed:result.effortConfirmed===true,
+   usage:result.usage,...(Number.isSafeInteger(result.ms)?{ms:result.ms}:{})};
+}
+
 export async function localSubscriptionCall(env,mode,request,signal){
  if(!hasLocalSubscription(env)||!astraModes.includes(mode))return {status:403,resource:"subscription_not_admitted"};
  try{
@@ -134,9 +141,13 @@ export async function localSubscriptionCall(env,mode,request,signal){
    const result=await response.json();
    if(!response.ok)return {status:response.status,resource:result.resource,retryAt:result.retryAt};
    if(request.model==="list")return Array.isArray(result.models)?{data:result}:{status:502,resource:"subscription_invalid_catalog"};
-   return typeof result.raw==="string"&&result.model===request.model&&result.effort===request.effort?
-     {raw:result.raw,model:result.model,effort:result.effort,effortConfirmed:result.effortConfirmed===true,usage:result.usage}:
-     {status:502,resource:"subscription_invalid_reply"};
+   if(request.parallel){
+     if(!Array.isArray(result.results)||result.results.length!==request.parallel.length)
+       return {status:502,resource:"subscription_invalid_group"};
+     return {results:result.results.map((r,i)=>r?.status>=400?
+       {status:r.status,resource:r.resource,retryAt:r.retryAt??result.retryAt,ms:r.ms}:checkedReply(r,request.parallel[i]))};
+   }
+   return checkedReply(result,request);
  }catch{
    return {status:503,resource:"subscription_unavailable"};
  }

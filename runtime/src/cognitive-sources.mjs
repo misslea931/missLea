@@ -77,7 +77,7 @@ export function runtimeCognitiveSnapshot(env,state,{asOf,instance,subscriptionMo
  add("access","subscription",subscription?
    (!workspace&&modes.has(subscriptionMode)?
      "Host scope admitted for "+subscriptionMode+(subscriptionOnly(env)?" primary subscription cognition. Component verifies authorization and entitlement; ":" consultation. Component verifies authorization and entitlement; ")+
-       (subscriptionOnly(env)?"config models selects subscription model and effort; default GPT-6.3 Astra low":restricted?"only eligible reference sources":"eligible reference sources or separately approved clean context")+"."
+       (subscriptionOnly(env)?"model select and config models control routing. The default is GPT-6.3 Astra low. See experience kind=cognition for receipts":restricted?"only eligible reference sources":"eligible reference sources or separately approved clean context")+"."
      :
      "Local subscription component bound; this execution scope is not admitted"):
    "Local subscription binding unavailable","grant");
