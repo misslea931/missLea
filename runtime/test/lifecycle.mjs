@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
 import test from "node:test";
-import {setupLifecycle,claimInputs,classifyPriorInputs,persistDecision,startAction,completeAction,settleInput,finishLifecycle,recoveryDelay,
+import {setupLifecycle,switchExecutionScope,claimInputs,classifyPriorInputs,persistDecision,startAction,completeAction,settleInput,finishLifecycle,recoveryDelay,
  recoverInterrupted,recoverSegment,lastWork,inspectWork,recoverAuditedInputs,lifecycleCounts,retireLifecycle,archiveHeldInputs,
  handoffLifetime,sealWorkingNote,readWorkingNote,workingNotePage,sealCheckpoint,persistCheckpoint,resumeExecution,claimDelivery,
  sealIntents,readSealedIntent,openIntent,readInput,sealResult,readSealedResult,openResult,pageWork} from "../src/lifecycle.mjs";
@@ -32,6 +32,26 @@ function fixture(){
  };
  return {sql,incoming};
 }
+
+test("large sealed checkpoints follow their scope and release obsolete parts",async()=>{
+ const {sql}=fixture();
+ const key=await crypto.subtle.generateKey({name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
+ const save=async note=>assert.equal(persistCheckpoint(sql,1,await sealCheckpoint(key,1,JSON.stringify({note})),now),true);
+ const read=async()=> (await resumeExecution(sql,key,1)).note;
+ const a="a".repeat(610000),b="b".repeat(277000);
+ await save(a);
+ switchExecutionScope(sql,1,"a","b");
+ assert.equal(await read(),undefined);
+ await save(b);
+ switchExecutionScope(sql,1,"b","a");
+ assert.ok(await read()===a);
+ await save("small");
+ assert.equal(await read(),"small");
+ switchExecutionScope(sql,1,"a","b");
+ assert.ok(await read()===b);
+ finishLifecycle(sql,1,"completed",{},now);
+ assert.equal(sql.exec("SELECT count(*) n FROM execution_checkpoint_parts").one().n,0);
+});
 
 test("retains unsettled messages through rejected plans and exposes them once as ongoing inputs",()=>{
  const {sql,incoming}=fixture();

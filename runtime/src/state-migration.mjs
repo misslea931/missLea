@@ -1,4 +1,4 @@
-import {setupNoteParts} from "./lifecycle.mjs";
+import {setupNoteParts,setupCheckpointParts} from "./lifecycle.mjs";
 
 const markerKey="portable-migration-v1";
 const authorityKey="portable-authority-v1";
@@ -147,6 +147,8 @@ export async function migrationRestore(object,id,snapshot,local){
         sql.exec("CREATE TABLE experience_bootstrap (name TEXT PRIMARY KEY)");
       if(snapshot.sql.some(table=>table.name==="execution_note_parts")&&tables(sql).includes("execution_note"))
         setupNoteParts(sql);
+      if(snapshot.sql.some(table=>table.name==="execution_checkpoint_parts")&&tables(sql).includes("execution_continuations"))
+        setupCheckpointParts(sql);
       const current=tables(sql);
       if(current.length!==snapshot.sql.length||current.some(name=>!snapshot.sql.some(table=>table.name===name)))throw Error("migration_table_mismatch");
       for(const name of current){

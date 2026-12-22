@@ -8,7 +8,7 @@ import {readDecision} from "../src/decision-protocol.mjs";
 import {workReceipt,buildContext} from "../src/context-builder.mjs";
 import {fields} from "../src/tool-catalog.mjs";
 import {metrics} from "../src/observatory.mjs";
-import {workspaceTool} from "../src/inference-policy.mjs";
+import {protectedReceipt,workspaceTool} from "../src/inference-policy.mjs";
 import {subscriptionEvidence} from "../src/astra-route.mjs";
 
 test("SQL pages expose exact continuation and preserve unproven provenance",async t=>{
@@ -85,6 +85,10 @@ test("Mail receipts are separable from protected content and label their recipie
  const result={value:{status:200,data:{id:"msg"}}};
  assert.equal(workspaceTool(action,[],result),false);
  assert.equal(workspaceTool(action,[],{value:{status:200,data:{text:"incoming"}}}),true);
+ const receipt=protectedReceipt({value:{status:201,data:{text:"private"}}},false,true);
+ assert.deepEqual(receipt,{value:{status:201},retained:true,contentWithheld:true});
+ assert.equal(workReceipt({},action,receipt,true).delivered.recipient,action.to);
+ assert.equal(workReceipt({},action,protectedReceipt({value:{status:502}},false,false),false).state,"uncertain");
  assert.equal(workReceipt({},action,result,true).delivered.recipient,action.to);
  assert.equal(workReceipt({},action,{value:{status:503}},false).delivered,undefined);
 });

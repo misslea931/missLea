@@ -3,7 +3,6 @@ const historyLimit=12;
 const successTtl=30_000;
 const notFoundTtl=15_000;
 const cacheBytes=24_000;
-const observationBytes=64_000;
 const evidenceLimit=512;
 const effectLimit=128;
 const counters=["observations","repeatedReads","reusedReads","unavailableReads","repeatedEffects","communicationContinuations","selfObservations"];
@@ -254,9 +253,8 @@ export function createProgress(saved={},options={}){
    }else if(ok||knownFailure){
      const value=canonical(observationValue(action,result));
      const key=await digest(reusableKey??observationKey(action));
-     // Keep the entire fingerprint for bounded results. Large results are never
-     // reused from the cache or declared unchanged from a partial comparison.
-     const signature=value&&value.length<=observationBytes&&await digest(value);
+     // Compare the full result even when caching its body would be expensive.
+     const signature=value&&await digest(value);
      const rows=evidenceRows(action,result,options.wake,ownDialogue);
      let novel=false;
      if(ok&&rows!==null){
@@ -276,7 +274,7 @@ export function createProgress(saved={},options={}){
      if(reusableKey){
        cache.delete(reusableKey);
        const full=canonical(result);
-       if(full&&encoder.encode(full).byteLength<=cacheBytes){
+       if(full&&encoder.encode(full).byteLength<=(options.cacheBytes??cacheBytes)){
          add(cache,reusableKey,{result,at:now(),ttl:knownFailure?notFoundTtl:successTtl});
        }
      }

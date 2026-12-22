@@ -1,4 +1,4 @@
-import {executionWindow,inferenceDeadline} from "./astra-route.mjs";
+import {executionWindow,inferenceDeadline,subscriptionRequestBytes} from "./astra-route.mjs";
 import {readModelRoutes} from "./llm-router.mjs";
 // This whole ES module can be replaced by its own running instance.
 import {WorkerEntrypoint} from "cloudflare:workers";
@@ -9,7 +9,7 @@ import {decisionModes,decisionProfile,decisionRequest,readDecision,decisionInstr
 import {evaluateWakePolicy,probeWakePolicy,routeEvent} from "./wake-policy.mjs";
 import {ambiguousTransport,createProgress,isObservation} from "./progress.mjs";
 import {verifyTools} from "./tool-verification.mjs";
-import {allowedInference,protectInference,workspaceEvent,workspaceTool} from "./inference-policy.mjs";
+import {allowedInference,protectInference,protectedReceipt,workspaceEvent,workspaceTool} from "./inference-policy.mjs";
 export {decode};
 export {routeEvent};
 
@@ -207,7 +207,7 @@ export async function think(env,io,job){
  let resuming=resume.pendingPlan;
  const preferredModes=new Map(Object.entries(resume.preferredModes??{}));
  const progress=createProgress(resume.progress,
-   {wake:job.sequence,scope:JSON.stringify([job.scope??"background",historyRevision]),
+   {wake:job.sequence,cacheBytes:job.subscriptionOnly?subscriptionRequestBytes:undefined,scope:JSON.stringify([job.scope??"background",historyRevision]),
      defaultTarget:events.length===1?events[0].inputId??events[0].id:undefined,
      defaultPeer:events.find(event=>event.role==="owner")?.reply?.chatId});
  let memories;
@@ -585,12 +585,12 @@ export async function think(env,io,job){
            // it into a checkpoint, trace, cache or the next model request.
            if(job.subscriptionOnly){
              withheld=result;
-             result={error:"source_policy",retained:true};
+             result=protectedReceipt(withheld,isObservation(d),success(d,withheld));
            }else privateResults=true;
          }
        }
        original=result;
-       ok=control||success(d,result);
+       ok=control||(withheld!==undefined?result.contentWithheld===true:success(d,result));
        const status=result?.status??result?.value?.status;
        if(!ok&&isObservation(d)&&(status===429||ambiguousTransport(result?.error,status)||result?.uncertain||result?.value?.uncertain))result={...result,error:"read_unavailable",uncertain:false};
        if(ok&&d.action==="event"&&!isObservation(d)){

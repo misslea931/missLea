@@ -1,3 +1,4 @@
+import {subscriptionRequestBytes} from "./astra-route.mjs";
 import {scrub} from "./trace.mjs";
 import {dispatchState} from "./progress.mjs";
 import {journalEvent} from "./experience.mjs";
@@ -7,7 +8,6 @@ const day=86400000;
 const intentPart=256*1024;
 const intentPage=1200;
 const intentIv=12;
-const checkpointLimit=96*1024;
 const completedDetailLifetime=3*day;
 // Inactivity is measured from the last claim, never from a read, a timer
 // or a maintenance pass. An explicit deferral is a different state.
@@ -354,6 +354,7 @@ export function supersedeScope(sql,sequence,scope,now,active=false){
    first(sql,"SELECT plan_iteration FROM execution_scopes WHERE wake=? AND scope=?",sequence,scope);
  if(Number.isSafeInteger(row?.plan_iteration))sql.exec(`UPDATE execution_actions SET state='superseded',updated_at=?
    WHERE wake=? AND iteration=? AND state IN ('planned','staged')`,now,sequence,row.plan_iteration);
+ if(hasCheckpointParts(sql))sql.exec("DELETE FROM execution_checkpoint_parts WHERE wake=? AND scope=?",sequence,active?"":scope);
  if(active)sql.exec("UPDATE execution_continuations SET checkpoint=NULL,plan_iteration=NULL,controls=NULL,updated_at=? WHERE wake=?",
    now,sequence);
  else sql.exec("UPDATE execution_scopes SET checkpoint=NULL,plan_iteration=NULL,controls=NULL,updated_at=? WHERE wake=? AND scope=?",
@@ -386,7 +387,14 @@ export function finishLifecycle(sql,sequence,code,result,now,scopeIds=null,parke
  releaseCheckpoints(sql,null);
 }
 
+export function setupCheckpointParts(sql){
+ sql.exec(`CREATE TABLE IF NOT EXISTS execution_checkpoint_parts(
+   wake INTEGER, scope TEXT, part INTEGER, sealed BLOB NOT NULL, PRIMARY KEY(wake,scope,part))`);
+}
+const hasCheckpointParts=sql=>!!first(sql,"SELECT 1 FROM sqlite_master WHERE type='table' AND name='execution_checkpoint_parts'");
+
 function releaseCheckpoints(sql,liveWake){
+ if(hasCheckpointParts(sql))sql.exec("DELETE FROM execution_checkpoint_parts WHERE wake IS NOT ?",liveWake);
  for(const table of ["execution_continuations","execution_scopes","execution_scope_notes"])
    sql.exec(`DELETE FROM ${table} WHERE wake IS NOT ?`,liveWake);
  // The instance note is independent of every wake and execution lease.
@@ -396,6 +404,11 @@ function releaseCheckpoints(sql,liveWake){
 // the whole wake and retain a single iteration sequence across all scopes.
 export function switchExecutionScope(sql,sequence,from,to){
  if(from===to)return;
+ if(hasCheckpointParts(sql)){
+   sql.exec("DELETE FROM execution_checkpoint_parts WHERE wake=? AND scope=?",sequence,from||"");
+   if(from)sql.exec("UPDATE execution_checkpoint_parts SET scope=? WHERE wake=? AND scope=''",from,sequence);
+   sql.exec("UPDATE execution_checkpoint_parts SET scope='' WHERE wake=? AND scope=?",sequence,to);
+ }
  if(from)sql.exec(`INSERT OR REPLACE INTO execution_scopes
    SELECT wake,?,checkpoint,plan_iteration,controls,updated_at FROM execution_continuations WHERE wake=?`,from,sequence);
  sql.exec("DELETE FROM execution_continuations WHERE wake=?",sequence);
@@ -474,14 +487,17 @@ export async function openIntent(key,id,blob,offset=0){
 }
 export const openIntentJson=(key,id,blob)=>openJson(key,id,blob);
 
-export async function expandWork(sql,key,sequence,rows){
- const included=rows.slice(-3);
- for(const row of included){
-   const intent=readSealedIntent(sql,sequence,row.id,4096);
-   const result=readSealedResult(sql,sequence,row.id,10_000);
+export async function expandWork(sql,key,sequence,rows,budget=subscriptionRequestBytes){
+ // This projection is optional. Exact arguments and receipts remain pageable.
+ for(const row of [...rows].reverse()){
+   if(budget<=0)break;
+   const result=readSealedResult(sql,sequence,row.id,budget);
    const content=result?JSON.parse(await openResult(key,row.id,result)):null;
    if(content?.private)continue;
+   budget-=result?.byteLength??0;
+   const intent=readSealedIntent(sql,sequence,row.id,budget);
    if(intent){
+     budget-=intent.byteLength;
      row.arguments=JSON.parse(await openIntentJson(key,row.id,intent));
      row.privateArguments=!content&&row.providerRestricted!==false;
    }
@@ -566,7 +582,7 @@ function actionView(row){
 }
 
 export async function sealCheckpoint(key,sequence,encoded){
- if(typeof encoded!=="string"||encoder.encode(encoded).byteLength>checkpointLimit)return null;
+ if(typeof encoded!=="string")return null;
  const value=JSON.parse(encoded);
  if(!value||typeof value!=="object"||Array.isArray(value))return null;
  return sealJson(key,"checkpoint:"+sequence,encoded);
@@ -625,13 +641,26 @@ export function persistCheckpoint(sql,sequence,blob,now){
  if(!(blob instanceof Uint8Array))return false;
  sql.exec(`INSERT INTO execution_continuations(wake,checkpoint,updated_at) VALUES(?,?,?)
    ON CONFLICT(wake) DO UPDATE SET checkpoint=excluded.checkpoint,updated_at=excluded.updated_at`,
-   sequence,blob,now);
+   sequence,blob.slice(0,intentPart),now);
+ if(hasCheckpointParts(sql))sql.exec("DELETE FROM execution_checkpoint_parts WHERE wake=? AND scope=''",sequence);
+ if(blob.byteLength>intentPart){
+   setupCheckpointParts(sql);
+   for(let part=intentPart;part<blob.byteLength;part+=intentPart)
+     sql.exec("INSERT INTO execution_checkpoint_parts VALUES(?,'',?,?)",sequence,part,blob.slice(part,part+intentPart));
+ }
  return true;
 }
 
 export async function resumeExecution(sql,key,sequence){
  const record=first(sql,"SELECT checkpoint,plan_iteration,controls FROM execution_continuations WHERE wake=?",sequence);
  const {iteration}=first(sql,"SELECT coalesce(max(iteration),0) iteration FROM execution_decisions WHERE wake=?",sequence);
+ if(record?.checkpoint&&hasCheckpointParts(sql)){
+   const tail=sqlRows(sql,"SELECT part,sealed FROM execution_checkpoint_parts WHERE wake=? AND scope='' ORDER BY part",sequence);
+   const data=new Uint8Array(tail.reduce((n,row)=>n+row.sealed.byteLength,record.checkpoint.byteLength));
+   data.set(new Uint8Array(record.checkpoint));
+   for(const {part,sealed} of tail)data.set(new Uint8Array(sealed),part);
+   record.checkpoint=data;
+ }
  const checkpoint=record?.checkpoint?JSON.parse(await openJson(key,"checkpoint:"+sequence,record.checkpoint)):{};
  const cursor=record?.plan_iteration;
  if(!Number.isSafeInteger(cursor)||cursor<=(checkpoint.completedIteration??0))

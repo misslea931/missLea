@@ -67,6 +67,15 @@ export function workspaceTool(action,events,result){
  });
 }
 
+// Preserve the outcome of an effect without forwarding provider data.
+export function protectedReceipt(result,read,confirmed){
+ const status=result?.status??result?.value?.status;
+ const code=Number.isInteger(status)&&status>=100&&status<=599?status:undefined;
+ if(!read&&confirmed)return {value:{status:code},retained:true,contentWithheld:true};
+ return {error:"source_policy",retained:true,status:code,
+   ...(!read&&(!code||code>=500||result?.uncertain||result?.value?.uncertain)?{uncertain:true}:{})};
+}
+
 export function allowedInference(route,personal,restricted,personalRoutes){
  if(restricted)return route==="cloudflare";
  return !personal||personalRoutes.has(route);
