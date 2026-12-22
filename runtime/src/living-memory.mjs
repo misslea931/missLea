@@ -1,13 +1,14 @@
-const day=86400000;
+import {day,horizons,lifetime} from "./memory-view.mjs";
+import {maintainExperience} from "./experience.mjs";
 const kinds=["experience","fact","skill","belief","goal","value","interpretation"];
 const scopes={minimal:{cap:4,preview:420},ordinary:{cap:8,preview:640},deep:{cap:20,preview:1000}};
 const edgeTypes=["related","supports","contradicts","derived_from"];
 const dimensions=["strength","confidence","significance","accessibility","stability"];
-const revisionFields="text kind strength confidence significance accessibility stability halfDays halfEvents sensitivity observedAt validFrom validUntil sourceIds";
+const revisionFields="text gist kind strength confidence significance accessibility stability halfDays halfEvents sensitivity observedAt validFrom validUntil sourceIds";
 const operations={
  search:"query scope limit before",read:"id",inspect:"id offset limit",remember:revisionFields+" parent",
- revise:"id revision "+revisionFields,redact:"id revision text",pin:"id revision",unpin:"id revision",
- link:"id revision target type weight confidence",unlink:"id revision target type",
+ revise:"id revision "+revisionFields,associate:"id limit",spontaneous:"limit",
+ link:"id revision target type weight confidence halfDays halfEvents",
  policy:"scope dreaming",quota:"",export:"before afterTombstone afterEventTombstone limit"
 };
 export const memoryFields={
@@ -32,11 +33,12 @@ export function validMemoryAction(d){
  const op=d.action==="memory"?d.op:d.action;
  if(!own(operations,op)||!["memory","remember","revise"].includes(d.action))return false;
  if(!Object.keys(d).every(k=>k==="action"||k==="op"&&d.action==="memory"||operations[op].split(" ").includes(k)))return false;
- if(["read","inspect","revise","redact","pin","unpin","link","unlink"].includes(op)&&!key(d.id))return false;
- if(["revise","redact","pin","unpin","link","unlink"].includes(op)&&!(integer(d.revision)&&d.revision>0))return false;
- if(["remember","redact"].includes(op)&&!nonempty(d.text))return false;
+ if(["read","inspect","associate","revise","link"].includes(op)&&!key(d.id))return false;
+ if(["revise","link"].includes(op)&&!(integer(d.revision)&&d.revision>0))return false;
+ if(op==="remember"&&!nonempty(d.text))return false;
  if(op==="revise"&&!revisionFields.split(" ").some(k=>own(d,k)))return false;
  if(own(d,"text")&&!(nonempty(d.text)))return false;
+ if(own(d,"gist")&&(!nonempty(d.gist)||d.text&&d.gist.length>=d.text.length))return false;
  if(own(d,"query")&&!(typeof d.query==="string"))return false;
  if(own(d,"kind")&&!kinds.includes(d.kind)||own(d,"scope")&&!own(scopes,d.scope))return false;
  if(own(d,"sensitivity")&&!["private","restricted"].includes(d.sensitivity))return false;
@@ -48,7 +50,7 @@ export function validMemoryAction(d){
  if(["observedAt","validFrom","validUntil"].some(k=>own(d,k)&&!epoch(d[k])))return false;
  if(d.validFrom!=null&&d.validUntil!=null&&d.validFrom>d.validUntil)return false;
  if(["before","afterTombstone","afterEventTombstone","limit","offset"].some(k=>own(d,k)&&!(integer(d[k])&&d[k]>=(k.startsWith("after")||k==="offset"?0:1))))return false;
- return !["link","unlink"].includes(op)||key(d.target)&&d.target!==d.id&&edgeTypes.includes(d.type);
+ return op!=="link"||key(d.target)&&d.target!==d.id&&edgeTypes.includes(d.type);
 }
 
 function halfLives(stability){
@@ -63,7 +65,8 @@ export function memoryStrength(row,{now,experience}){
  const a=anchor(row);
  const elapsed=Math.max(0,now-a.at)/day;
  const events=Math.max(0,experience-a.experience);
- return row.strength*2**-(elapsed/a.halfDays+events/a.halfEvents);
+ const age=elapsed/a.halfDays+events/a.halfEvents;
+ return age>=horizons?0:row.strength*2**-age;
 }
 
 const policyView=p=>({scope:p.scope,dreaming:!!p.dreaming,pressure:!!p.pressure,
@@ -76,103 +79,88 @@ async function clock(db,options){
  const experience=options.experience??await db.prepare("SELECT material_count FROM experience_meta WHERE id=1").first("material_count");
  return {experience,now:options.now??Date.now()};
 }
-const columns="m.seq,m.id,m.revision,m.kind,m.origin,m.strength,m.confidence,m.significance,m.accessibility,m.stability,"+
- "m.strength_at,m.experience_anchor,m.half_days,m.half_events,m.created_at,m.updated_at,m.observed_at,m.valid_from,m.valid_until,"+
- "m.sensitivity,m.pinned,m.derived_from";
 const provenance=`COALESCE((SELECT json_group_array(json_object('id',event_id,'revision',revision,'role',role))
  FROM (SELECT event_id,revision,role FROM living_memory_sources WHERE memory_id=m.id
  ORDER BY revision DESC,event_id)),'[]') AS sources,
  (m.sensitivity='restricted' OR EXISTS(SELECT 1 FROM living_memory_sources s JOIN experience_stream x ON x.id=s.event_id
   WHERE s.memory_id=m.id AND x.origin='external' AND json_extract(x.compact,'$.provenance') IS NOT 'independent')) AS provider_restricted`;
-const states=`m.sensitivity='private' AND (m.valid_from IS NULL OR m.valid_from<=?) AND (m.valid_until IS NULL OR m.valid_until>=?)`;
 function record(row,stamp,full=false){
- const {id,revision,kind,content,origin,sensitivity,confidence,significance,accessibility,stability,pinned}=row;
+ const {id,revision,kind,content,origin,sensitivity,confidence,significance,accessibility,stability,fidelity}=row;
  const view={id,revision,kind,text:content,origin,confidence,significance,accessibility,
    strength:memoryStrength(row,stamp),observedAt:row.observed_at??(Date.parse(row.created_at)||null),
    validFrom:row.valid_from,validUntil:row.valid_until,sources:JSON.parse(row.sources??"[]")};
- if(row.partial)view.partial=true;
+ if(fidelity!=="full")view.fidelity=fidelity;
+ if(row.partial||fidelity==="fragment")view.partial=true;
  if(row.provider_restricted)view.providerRestricted=true;
- if(full)Object.assign(view,{stability,pinned:!!pinned,sensitivity,createdAt:row.created_at,updatedAt:row.updated_at,
+ if(full)Object.assign(view,{stability,sensitivity,createdAt:row.created_at,updatedAt:row.updated_at,
    strengthAnchor:{...anchor(row),value:row.strength},parent:row.derived_from,sequence:row.seq});
  return view;
 }
 
-// Quote every term before passing it to FTS5.
+// Rank only visible words. The external FTS index also contains faded details.
 function terms(query){
  const words=query.toLowerCase().match(/[\p{L}\p{N}]+/gu)??[];
- return [...new Set(words)].map(w=>'"'+w+'"').join(" OR ");
+ // SQLite lower() is ASCII-only. Include common non-ASCII case variants.
+ return JSON.stringify([...new Set(words.flatMap(w=>[w,w.toUpperCase(),w[0].toUpperCase()+w.slice(1)]))]);
+}
+const lexical=`EXISTS(SELECT 1 FROM json_each(?) WHERE instr(lower(m.content),value)>0)`;
+const excluded=`NOT EXISTS(SELECT 1 FROM living_memory_sources s JOIN json_each(?) x ON x.value=s.event_id
+ WHERE s.memory_id=m.id)`;
+function preview(row,stamp,options){
+ const view=record(row,stamp);
+ const n=scopes[options.scope??"ordinary"].preview;
+ if(!options.wholeRecords&&view.text.length>n){
+   view.text=view.text.slice(0,n);
+   view.partial=true;
+ }
+ return view;
+}
+async function adjacent(db,stamp,seeds,limit,options={}){
+ const edges=await rows(db,`${lifetime(stamp)}, cues AS (
+   SELECT value AS id FROM json_each(?)
+ ), neighbors AS (
+   SELECT p.*,c.id AS cue,CASE WHEN p.source=c.id THEN p.target ELSE p.source END AS other
+   FROM paths p JOIN cues c ON c.id=p.source OR c.id=p.target
+ ), ranked AS (
+   SELECT *,row_number() OVER (PARTITION BY other ORDER BY weight DESC,confidence DESC,cue,type) AS n
+   FROM neighbors WHERE other NOT IN (SELECT id FROM cues)
+ )
+ SELECT m.*,${provenance},e.cue,e.type,e.weight,e.source,e.target
+ FROM ranked e JOIN available m ON m.id=e.other WHERE e.n=1 AND m.sensitivity='private' AND ${excluded}
+ ORDER BY e.weight DESC,e.confidence DESC,m.seq DESC LIMIT ?`,
+ JSON.stringify(seeds),JSON.stringify(options.excludeSourceIds??[]),limit);
+ return edges.map(r=>({...preview(r,stamp,options),association:{cue:r.cue,source:r.source,target:r.target,type:r.type,weight:r.weight}}));
 }
 export async function searchMemory(db,options={}){
- const explicitScope=own(scopes,options.scope);
- const control=options.experience!=null&&explicitScope?null:await db.prepare(`SELECT material_count,scope
-  FROM experience_meta CROSS JOIN living_memory_policy WHERE experience_meta.id=1 AND living_memory_policy.id=1`).first();
- const stamp={experience:options.experience??control.material_count,now:options.now??Date.now()};
- const scope=explicitScope?options.scope:control.scope;
- const {cap,preview}=scopes[scope];
- const content=options.wholeRecords?"m.content AS content,0 AS partial":"substr(m.content,1,?) AS content,length(m.content)>? AS partial";
- const previewArgs=options.wholeRecords?[]:[preview,preview];
- const limit=options.limit??cap;
- const match=[...new Set([options.query,options.continuityQuery].filter(value=>typeof value==="string")
-   .flatMap(value=>terms(value).split(" OR ")).filter(Boolean))].join(" OR ");
- const excluded=JSON.stringify((options.excludeSourceIds??[]));
- const q=`WITH lexical AS (
-   ${match?`SELECT seq,1+min(1,-score) AS relevance FROM (
-    SELECT m.seq,rank AS score FROM living_memory_fts f JOIN living_memory m ON m.seq=f.rowid
-    WHERE living_memory_fts MATCH ? AND ${states}
-    ORDER BY rank LIMIT ?)`:"SELECT seq,0 AS relevance FROM living_memory WHERE 0"}
- ), salient AS (
-   SELECT m.seq FROM living_memory m INDEXED BY living_memory_access_idx
-   WHERE ${states} ORDER BY accessibility DESC,significance DESC,seq DESC LIMIT ?
- ), recent AS (
-   SELECT m.seq FROM living_memory m WHERE ${states} ORDER BY seq DESC LIMIT ?
- ), candidates AS (
-   SELECT seq,max(relevance) AS relevance FROM (
-    SELECT * FROM lexical UNION ALL SELECT seq,0 FROM salient UNION ALL SELECT seq,0 FROM recent
-   ) GROUP BY seq
- )
- SELECT ${columns},${content},${provenance},c.relevance
- FROM candidates c JOIN living_memory m USING(seq)
- WHERE NOT EXISTS (SELECT 1 FROM living_memory_sources s JOIN json_each(?) j ON j.value=s.event_id
-   WHERE s.memory_id=m.id)`;
- const params=match?[match,stamp.now,stamp.now,limit*2]:[];
- params.push(stamp.now,stamp.now,limit,stamp.now,stamp.now,Math.min(4,limit),...previewArgs,excluded);
- const available=await rows(db,q,...params);
- const score=r=>r.relevance*3+r.accessibility+r.significance*.7+memoryStrength(r,stamp)*.35;
- available.sort((a,b)=>score(b)-score(a)||b.seq-a.seq);
- const associationSlots=scope!=="minimal"&&options.associations?Math.min(scope==="deep"?6:3,Math.floor(limit/3)):0;
- const direct=available.slice(0,limit-associationSlots).map(r=>record(r,stamp));
- if(!associationSlots||!direct.length)return direct;
-
- const edges=await rows(db,`SELECT ${columns},${content},${provenance},e.type,e.source
- FROM living_memory_edges e JOIN json_each(?) j ON j.value=e.source JOIN living_memory m ON m.id=e.target
- WHERE ${states} AND NOT EXISTS (SELECT 1 FROM living_memory_sources s JOIN json_each(?) x ON x.value=s.event_id
- WHERE s.memory_id=m.id)
- ORDER BY e.weight DESC,e.confidence DESC,m.seq DESC LIMIT ?`,
- ...previewArgs,JSON.stringify(direct.slice(0,3).map(r=>r.id)),stamp.now,stamp.now,excluded,associationSlots*2);
- const seen=new Set(direct.map(r=>r.id));
- for(const row of edges){
-   if(seen.has(row.id))continue;
-   seen.add(row.id);
-   direct.push({...record(row,stamp),association:{source:row.source,type:row.type}});
-   if(direct.length===limit)break;
- }
- for(const row of available){
-   if(direct.length===limit)break;
-   if(!seen.has(row.id))direct.push(record(row,stamp));
- }
- return direct;
+ const stamp=await clock(db,options);
+ const scope=options.scope??(await memoryPolicy(db)).scope;
+ const limit=options.limit??scopes[scope].cap;
+ const match=terms([options.query,options.continuityQuery].filter(Boolean).join(" "));
+ const order=options.spontaneous?
+   "(-ln((abs(random()/9223372036854775808.0)+1e-12))/(.05+m.current_strength*(1+m.significance))) ASC":
+   "(relevance*3+m.accessibility+m.significance*.7+m.current_strength*.35) DESC,m.seq DESC";
+ const candidates=await rows(db,`${lifetime(stamp)}
+   SELECT m.*,${provenance},${lexical} AS relevance FROM available m
+   WHERE m.sensitivity='private' AND m.current_strength>0 AND ${excluded}
+   ORDER BY ${order} LIMIT ?`,match,JSON.stringify(options.excludeSourceIds??[]),limit);
+ const direct=candidates.map(r=>preview(r,stamp,{...options,scope}));
+ if(!options.associations||!direct.length||scope==="minimal"||limit===1)return direct;
+ const slots=Math.min(scope==="deep"?6:3,Math.max(1,Math.floor(limit/3)));
+ const head=direct.slice(0,limit-slots);
+ const linked=await adjacent(db,stamp,head.map(r=>r.id),limit-head.length,{...options,scope});
+ const ids=new Set(linked.map(r=>r.id));
+ return [...head,...linked,...direct.slice(head.length).filter(r=>!ids.has(r.id))].slice(0,limit);
 }
 
-const evictionDate=(now,halfDays)=>Math.trunc(now+Math.min(30,halfDays/4)*day);
 const preparedInsert=(db,r,guard="1",args=[])=>stmt(db,`INSERT INTO living_memory
  (id,kind,content,strength,confidence,significance,accessibility,stability,derived_from,created_at,updated_at,origin,
- sensitivity,observed_at,valid_from,valid_until,strength_at,experience_anchor,half_days,half_events,pinned,evict_after)
- SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE (${guard})
+ sensitivity,observed_at,valid_from,valid_until,strength_at,experience_anchor,half_days,half_events,gist)
+ SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE (${guard})
  AND NOT EXISTS(SELECT 1 FROM living_memory WHERE id=?)
  AND NOT EXISTS(SELECT 1 FROM living_memory_tombstones WHERE id=?)`,
  r.id,r.kind,r.content,r.strength,r.confidence,r.significance,r.accessibility,r.stability,r.parent,
  r.iso,r.iso,r.origin,r.sensitivity,r.observedAt,r.validFrom,r.validUntil,r.now,r.experience,r.halfDays,r.halfEvents,
- r.pinned,evictionDate(r.now,r.halfDays),...args,r.id,r.id);
+ r.gist,...args,r.id,r.id);
 const preparedSources=(db,id,revision,sourceIds,role,insertOnly=true)=>stmt(db,`INSERT OR IGNORE INTO living_memory_sources
  (memory_id,event_id,revision,role) SELECT ?,e.id,?,? FROM json_each(?) j JOIN experience_stream e ON e.id=j.value
  WHERE ${insertOnly?"changes()=1":"1"}`,id,revision,role,JSON.stringify(sourceIds));
@@ -185,67 +173,77 @@ function initial(d,stamp,origin){
    stability,origin,parent:d.parent??null,sensitivity:d.sensitivity??"private",
    observedAt:d.observedAt??stamp.now,validFrom:d.validFrom??null,validUntil:d.validUntil??null,
    halfDays:d.halfDays??halves.halfDays,halfEvents:d.halfEvents??halves.halfEvents,
-   pinned:0};
+   gist:d.gist??null};
 }
 
-export function dreamMemoryStatements(db,{id,content,sourceIds,experience,now,observedAt,guard,purgeEpoch}){
- if(!key(id)||!nonempty(content)||!Array.isArray(sourceIds)||!sourceIds.length||
-   !sourceIds.every(key)||!integer(purgeEpoch)||purgeEpoch<0)throw Error("invalid dream memory basis");
+export function dreamMemoryStatements(db,{id,content,gist,sourceIds,parents=[],links=[],interpretation=false,
+ stability,experience,now,observedAt,guard,purgeEpoch}){
+ if(!key(id)||!nonempty(content)||!Array.isArray(sourceIds)||!(sourceIds.length||parents.length)||
+   !sourceIds.every(key)||!parents.every(key)||!integer(purgeEpoch)||purgeEpoch<0)throw Error("invalid dream memory basis");
  const uniqueSources=[...new Set(sourceIds)];
- const r=initial({id,text:content,observedAt,confidence:.85,significance:.45,accessibility:.4,strength:.6,stability:.4},{experience,now},"dream");
+ const r=initial({id,text:content,gist,parent:parents[0],kind:interpretation?"interpretation":"experience",observedAt,
+   confidence:interpretation ? .5 : .85,significance:.45,accessibility:.4,strength:.6,stability:stability??.4},{experience,now},"dream");
  const fence=`(${guard.sql}) AND (SELECT purge_epoch FROM experience_meta WHERE id=1)=?
  AND (SELECT count(*) FROM experience_stream e JOIN json_each(?) j ON j.value=e.id
  WHERE e.eligible=1 AND e.expires_at>?)=?`;
- return [preparedInsert(db,r,fence,[...guard.args,purgeEpoch,JSON.stringify(uniqueSources),now,uniqueSources.length]),
-   preparedSources(db,id,1,uniqueSources,"evidence")];
+ const params=[...guard.args,purgeEpoch,JSON.stringify(uniqueSources),now,uniqueSources.length];
+ const statements=[preparedInsert(db,r,fence,params),stmt(db,`INSERT OR IGNORE INTO living_memory_sources
+   (memory_id,event_id,revision,role)
+   SELECT ?,value,1,'evidence' FROM json_each(?) WHERE changes()=1
+   UNION ALL SELECT ?,s.event_id,1,'context' FROM living_memory_sources s JOIN json_each(?) j ON j.value=s.memory_id
+   WHERE changes()=1`,id,JSON.stringify(uniqueSources),id,JSON.stringify(parents))];
+ if(links.length)statements.push(stmt(db,`INSERT OR IGNORE INTO living_memory_edges
+   (source,target,type,weight,confidence,born_at,experience_anchor)
+   SELECT ?,json_extract(value,'$.to'),json_extract(value,'$.type'),coalesce(json_extract(value,'$.weight'),.5),.5,?,?
+   FROM json_each(?) WHERE ${fence} AND EXISTS(SELECT 1 FROM living_memory WHERE id=? AND strength_at=?)`,
+   id,now,experience,JSON.stringify(links),...params,id,now));
+ return statements;
 }
 
 const changed=r=>r.success!==false&&r.meta?.changes>0;
-const editable={text:"content",kind:"kind",confidence:"confidence",significance:"significance",
+const editable={text:"content",gist:"gist",kind:"kind",confidence:"confidence",significance:"significance",
  accessibility:"accessibility",stability:"stability",sensitivity:"sensitivity",observedAt:"observed_at",
  validFrom:"valid_from",validUntil:"valid_until"};
 async function revise(db,d,stamp,op,restricted){
- const row=await stmt(db,"SELECT * FROM living_memory WHERE id=? AND revision=?",d.id,d.revision).first();
+ const row=await stmt(db,`${lifetime(stamp)} SELECT * FROM available WHERE id=? AND revision=?`,d.id,d.revision).first();
  if(!row)return {error:"conflict"};
+ if(d.gist&&!d.text&&d.gist.length>=row.content.length)return {error:"invalid_gist"};
  const fields={},extra=[];
  // Legacy rows derive their anchor from updated_at until their first managed revision.
  if(row.strength_at===null)fields.strength_at=anchor(row).at;
- for(const [field,column] of Object.entries(editable))if(own(d,field)&&op!=="link"&&op!=="unlink")fields[column]=d[field];
+ for(const [field,column] of Object.entries(editable))if(own(d,field)&&op!=="link")fields[column]=d[field];
  const validFrom=own(d,"validFrom")?d.validFrom:row.valid_from;
  const validUntil=own(d,"validUntil")?d.validUntil:row.valid_until;
  if(validFrom!=null&&validUntil!=null&&validFrom>validUntil)return {error:"validity_interval"};
- if(["strength","stability","halfDays","halfEvents"].some(k=>own(d,k))){
+ if(op!=="link"&&["strength","stability","halfDays","halfEvents"].some(k=>own(d,k))){
    const halves=own(d,"stability")?halfLives(d.stability):anchor(row);
    fields.strength=d.strength??memoryStrength(row,stamp);
    fields.strength_at=stamp.now;
    fields.experience_anchor=stamp.experience;
    fields.half_days=d.halfDays??halves.halfDays;
    fields.half_events=d.halfEvents??halves.halfEvents;
-   fields.evict_after=evictionDate(stamp.now,fields.half_days);
  }
- if(op==="pin"||op==="unpin"){
-   fields.pinned=Number(op==="pin");
-   // Explicit unpin moves a protected legacy self-model into the normal capacity pool.
-   if(row.origin==="legacy")fields.origin="deliberate";
- }
- if(op==="revise"||op==="redact"){
+ if(op==="revise"){
+   if(own(d,"text")&&!own(d,"gist"))fields.gist=null;
    fields.origin="deliberate";
-   if(restricted)fields.sensitivity="restricted";
+   if(restricted||row.sensitivity==="restricted")fields.sensitivity="restricted";
  }
- const link=op==="link"||op==="unlink";
- if(link&&!(await stmt(db,"SELECT id FROM living_memory WHERE id=?",d.target).first()))return {error:"target_missing"};
+ const link=op==="link";
+ if(link){
+   const target=await stmt(db,`${lifetime(stamp)} SELECT sensitivity FROM available WHERE id=?`,d.target).first();
+   if(!target)return {error:"target_missing"};
+   if(d.type==="derived_from"&&target.sensitivity==="restricted")fields.sensitivity="restricted";
+ }
  const setters=Object.keys(fields).map(k=>k+"=?").join(",");
  const change=stmt(db,`UPDATE living_memory SET revision=revision+1,updated_at=?${setters?","+setters:""}
  WHERE id=? AND revision=?${link?" AND EXISTS (SELECT 1 FROM living_memory WHERE id=?)":""}`,
  new Date(stamp.now).toISOString(),...Object.values(fields),d.id,d.revision,...(link?[d.target]:[]));
  if(op==="link"){
-   extra.push(stmt(db,`INSERT INTO living_memory_edges(source,target,type,weight,confidence)
-    SELECT ?,?,?,?,? WHERE changes()=1 ON CONFLICT(source,target,type)
-    DO UPDATE SET weight=excluded.weight,confidence=excluded.confidence`,
-   d.id,d.target,d.type,d.weight??.5,d.confidence??.5));
- }else if(op==="unlink"){
-   extra.push(stmt(db,"DELETE FROM living_memory_edges WHERE changes()=1 AND source=? AND target=? AND type=?",
-    d.id,d.target,d.type));
+   extra.push(stmt(db,`INSERT INTO living_memory_edges(source,target,type,weight,confidence,born_at,experience_anchor,half_days,half_events)
+    SELECT ?,?,?,?,?,?,?,?,? WHERE changes()=1 ON CONFLICT(source,target,type)
+    DO UPDATE SET weight=excluded.weight,confidence=excluded.confidence,born_at=excluded.born_at,
+     experience_anchor=excluded.experience_anchor,half_days=excluded.half_days,half_events=excluded.half_events`,
+   d.id,d.target,d.type,d.weight??.5,d.confidence??.5,stamp.now,stamp.experience,d.halfDays??90,d.halfEvents??2048));
  }else if(d.sourceIds?.length){
    extra.push(preparedSources(db,d.id,d.revision+1,d.sourceIds,"context"));
  }
@@ -256,10 +254,10 @@ async function revise(db,d,stamp,op,restricted){
 async function exportPage(db,d,stamp){
  const limit=limitOf(d.limit,16);
  const [notes,tombstones,events,epoch]=await db.batch([
-  stmt(db,`SELECT ${columns},m.content,${provenance},(SELECT json_group_array(
+  stmt(db,`${lifetime(stamp)} SELECT m.*,${provenance},(SELECT json_group_array(
     json_object('target',target,'type',type,'weight',weight,'confidence',confidence))
-    FROM living_memory_edges WHERE source=m.id) AS edges
-    FROM living_memory m WHERE m.seq<? ORDER BY m.seq DESC LIMIT ?`,d.before??Number.MAX_SAFE_INTEGER,limit),
+    FROM paths WHERE source=m.id) AS edges
+    FROM available m WHERE m.seq<? ORDER BY m.seq DESC LIMIT ?`,d.before??Number.MAX_SAFE_INTEGER,limit),
   stmt(db,`SELECT seq,id,revision,forgotten_at AS at,reason FROM living_memory_tombstones
     WHERE seq>? ORDER BY seq LIMIT ?`,d.afterTombstone??0,limit),
   stmt(db,`SELECT seq,id,purged_at AS at FROM experience_tombstones
@@ -289,9 +287,9 @@ export async function memoryAction(db,d,options={}){
  if(op==="search"&&d.before!==undefined){
    // Exhaustive cursor traversal is independent of the spontaneous recall ranking.
    const stamp=await clock(db,options),limit=d.limit??scopes.ordinary.cap,match=terms(d.query??"");
-   const found=await rows(db,`SELECT ${columns},m.content,${provenance} FROM living_memory m
-     WHERE ${states} AND m.seq<? ${match?"AND m.seq IN (SELECT rowid FROM living_memory_fts WHERE living_memory_fts MATCH ?)":""}
-     ORDER BY m.seq DESC LIMIT ?`,stamp.now,stamp.now,d.before,...(match?[match]:[]),limit+1);
+   const found=await rows(db,`${lifetime(stamp)} SELECT m.*,${provenance} FROM available m
+     WHERE m.sensitivity='private' AND m.current_strength>0 AND m.seq<? ${match!=="[]"?"AND "+lexical:""}
+     ORDER BY m.seq DESC LIMIT ?`,d.before,...(match!=="[]"?[match]:[]),limit+1);
    return {matches:found.slice(0,limit).map(r=>record(r,stamp,true)),before:found.length>limit?found[limit-1].seq:null};
  }
  if(op==="search"){
@@ -300,14 +298,16 @@ export async function memoryAction(db,d,options={}){
    return {matches,scanBefore:last};
  }
  const stamp=await clock(db,options);
+ if(op==="associate")return {matches:await adjacent(db,stamp,[d.id],d.limit??8,{wholeRecords:true})};
+ if(op==="spontaneous")return {matches:await searchMemory(db,{...stamp,limit:d.limit??1,spontaneous:true})};
  if(op==="export")return exportPage(db,d,stamp);
  if(op==="read"||op==="inspect"){
-   const row=await stmt(db,`SELECT ${columns},m.content,${provenance} FROM living_memory m WHERE id=?`,d.id).first();
+   const row=await stmt(db,`${lifetime(stamp)} SELECT m.*,${provenance} FROM available m WHERE id=?`,d.id).first();
    if(!row)return {error:"memory_missing"};
    const memory=record(row,stamp,true);
    if(op==="read")return {memory};
    const limit=d.limit??20,offset=d.offset??0;
-   const edges=await rows(db,`SELECT source,target,type,weight,confidence FROM living_memory_edges
+   const edges=await rows(db,`${lifetime(stamp)} SELECT source,target,type,weight,confidence FROM paths
     WHERE source=? OR target=? ORDER BY weight DESC,source,target,type LIMIT ? OFFSET ?`,d.id,d.id,limit+1,offset);
    return {memory,edges:edges.slice(0,limit),nextOffset:edges.length>limit?offset+limit:null,policy:await memoryPolicy(db)};
  }
@@ -318,7 +318,7 @@ export async function memoryAction(db,d,options={}){
  if(op!=="remember")return revise(db,d,stamp,op,restricted);
 
  const r=initial(restricted?{...d,sensitivity:"restricted"}:d,stamp,"deliberate");
- const guarded=r.parent?"EXISTS(SELECT 1 FROM living_memory WHERE id=?)":"1";
+ const guarded=r.parent?`EXISTS(${lifetime(stamp)} SELECT 1 FROM available WHERE id=?)`:"1";
  const [insert]=await db.batch([preparedInsert(db,r,guarded,r.parent?[r.parent]:[]),
   preparedSources(db,r.id,1,sourceIds,"context")]);
  return changed(insert)?{id:r.id,revision:1}:{error:r.parent?"parent_missing":"insert_unconfirmed"};
@@ -370,19 +370,22 @@ export async function memoryMaintenance(db,options={}){
  const pressure=size>=capacity-reserve||!!previous.pressure&&size>capacity-2*reserve;
  let removed=0,currentSize=size;
  if(pressure){
-   const eligible=`m.pinned=0 AND m.evict_after<=?
-    AND NOT (m.origin='legacy' AND m.kind IN ('belief','goal','value'))
-    AND NOT EXISTS(SELECT 1 FROM living_memory child WHERE child.derived_from=m.id)`;
-   const candidates=await rows(db,`SELECT m.id,m.revision,m.strength,m.strength_at,m.updated_at,m.experience_anchor,
-    m.half_days,m.half_events,m.stability,m.significance FROM living_memory m INDEXED BY living_memory_eviction
-    WHERE ${eligible} ORDER BY m.evict_after,m.seq LIMIT 96`,stamp.now);
-   const priority=r=>memoryStrength(r,stamp)*.6+r.significance*.4;
-   candidates.sort((a,b)=>priority(a)-priority(b));
+   await maintainExperience(db,stamp.now,true);
+   const projection=lifetime(stamp);
+   await db.prepare(`${projection} DELETE FROM living_memory_edges WHERE (source,target,type) IN
+     (SELECT source,target,type FROM living_memory_edges
+      EXCEPT SELECT source,target,type FROM live_edges LIMIT 128)`).run();
+   // An association can outlive both endpoints' own strength. Only reclaim
+   // unreachable memories, preserving any not-yet-valid future observations.
+   const eligible=`(m.valid_from IS NULL OR m.valid_from<=?) AND m.id NOT IN (SELECT id FROM reachable)`;
+   const candidates=await rows(db,`${projection}
+     SELECT m.id,m.revision FROM living_memory m WHERE ${eligible}
+     ORDER BY m.significance,m.seq LIMIT ?`,stamp.now,limitOf(options.maxEvictions??4,12));
    const stop=capacity-2*reserve;
-   for(const r of candidates.slice(0,limitOf(options.maxEvictions??4,12))){
-     if(currentSize<=stop)break;
+   for(const r of candidates){
+     if(currentSize<stop)break;
      const [deleted]=await db.batch([
-      stmt(db,`DELETE FROM living_memory AS m WHERE id=? AND revision=? AND ${eligible}`,r.id,r.revision,stamp.now),
+      stmt(db,`${projection} DELETE FROM living_memory AS m WHERE id=? AND revision=? AND ${eligible}`,r.id,r.revision,stamp.now),
       stmt(db,`UPDATE living_memory_tombstones SET reason='capacity' WHERE id=? AND revision=? AND changes()=1`,
        r.id,r.revision+1)
      ]);
@@ -392,6 +395,6 @@ export async function memoryMaintenance(db,options={}){
  }
  const updated=await stmt(db,`UPDATE living_memory_policy SET pressure=?,size_bytes=?,headroom_bytes=?,measured_at=?,
   growth_per_day=?,evicted=evicted+? WHERE id=1 RETURNING *`,
- Number(pressure&&currentSize>capacity-2*reserve),currentSize,Math.max(0,capacity-currentSize),stamp.now,expected,removed).first();
+ Number(pressure&&currentSize>=capacity-2*reserve),currentSize,Math.max(0,capacity-currentSize),stamp.now,expected,removed).first();
  return {...policyView(updated),removed};
 }

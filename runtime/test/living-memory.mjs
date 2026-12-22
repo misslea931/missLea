@@ -19,7 +19,7 @@ test("existing memories survive and revisions, retrieval, provenance and forgett
  await migrate(db,["0001_living_memory.sql"]);
  await db.prepare(`INSERT INTO living_memory(id,kind,content,strength,confidence,significance,accessibility,stability,created_at,updated_at)
  VALUES('legacy','goal','Original self-chosen goal',.5,.9,.95,.8,.9,'2026-01-01','2026-01-01')`).run();
- await migrate(db,["0002_experience.sql","0003_living_memory_v2.sql"]);
+ await migrate(db,["0002_experience.sql","0003_living_memory_v2.sql","0004_dreaming.sql","0005_living_memory_cycles.sql"]);
  const act=(d,at=now)=>memoryAction(db,{action:"memory",...d},{now:at});
  const legacy=(await act({op:"read",id:"legacy"})).memory;
  assert.equal(legacy.text,"Original self-chosen goal");
@@ -42,7 +42,7 @@ test("existing memories survive and revisions, retrieval, provenance and forgett
  assert.equal(later.memory.significance,.1);
  assert.equal(memoryStrength({strength:.5,strength_at:now,experience_anchor:1,half_days:2,half_events:4,stability:.5},
   {now,experience:5}),.25);
- const edited=await act({op:"redact",id:note.id,revision:1,text:"\u0412\u0441\u0442\u0440\u0435\u0447\u0430 \u043f\u0435\u0440\u0435\u043d\u0435\u0441\u0435\u043d\u0430. [redacted]"});
+ const edited=await act({op:"revise",id:note.id,revision:1,text:"\u0412\u0441\u0442\u0440\u0435\u0447\u0430 \u043f\u0435\u0440\u0435\u043d\u0435\u0441\u0435\u043d\u0430. [redacted]"});
  assert.equal(edited.revision,2);
  assert.equal(await one("SELECT rowid FROM living_memory_fts WHERE living_memory_fts MATCH 'SensitiveOldText'"),null);
  assert.equal((await act({op:"revise",id:note.id,revision:1,significance:.8})).error,"conflict");
@@ -64,17 +64,17 @@ test("existing memories survive and revisions, retrieval, provenance and forgett
 
  const quiet=await memoryMaintenance(db,{now:now+60*day});
  assert.equal(quiet.removed,0);
- const pinned=await act({op:"pin",id:note.id,revision:3});
- assert.equal(pinned.revision,4);
+ assert.equal((await act({op:"pin",id:note.id,revision:3})).error,"invalid_memory_action");
+ const obsolete=await act({op:"remember",text:"Short memory",halfDays:1,significance:0});
  const pressure=await memoryMaintenance(db,{now:now+61*day,capacityBytes:4096,maxEvictions:1});
  assert.equal(pressure.removed,1);
- assert.equal((await act({op:"read",id:dream.id})).error,"memory_missing");
- assert.equal((await act({op:"read",id:note.id})).memory.pinned,true);
+ assert.equal((await act({op:"read",id:obsolete.id})).error,"memory_missing");
+ assert.equal((await act({op:"read",id:note.id})).memory.revision,3);
  assert.equal((await act({op:"read",id:"legacy"})).memory.kind,"goal");
  const readable=await act({op:"export"});
- assert.deepEqual(readable.tombstones.map(x=>[x.id,x.reason]),[[dream.id,"capacity"]]);
+ assert.deepEqual(readable.tombstones.map(x=>[x.id,x.reason]),[[obsolete.id,"capacity"]]);
  await assert.rejects(db.prepare(`INSERT INTO living_memory(id,kind,content,strength,confidence,significance,accessibility,stability,created_at,updated_at)
-  VALUES('dream-1','experience','old backup',.5,.5,.5,.5,.5,'2026-01-01','2026-01-01')`).run(),/forgotten memory/);
+  VALUES(?,'experience','old backup',.5,.5,.5,.5,.5,'2026-01-01','2026-01-01')`).bind(obsolete.id).run(),/forgotten memory/);
  assert.equal(validMemoryAction({action:"memory",op:"delete",id:note.id}),false);
 
  // A privacy request reaches derivatives even after ordinary expiry removed the source event.
@@ -82,7 +82,7 @@ test("existing memories survive and revisions, retrieval, provenance and forgett
  const linkedNote=await act({op:"remember",text:"Further private derivative"});
  await act({op:"link",id:linkedNote.id,revision:1,target:parented.id,type:"derived_from"});
  const purge=await purgeLivingExperience(db,"input-1",now+62*day);
- assert.deepEqual(purge,{purged:true,newlyMarked:true,forgotten:3,events:0,epoch:1});
+ assert.deepEqual(purge,{purged:true,newlyMarked:true,forgotten:4,events:0,epoch:1});
  assert.equal((await purgeLivingExperience(db,"input-1",now+62*day)).epoch,1);
  assert.equal((await act({op:"read",id:"legacy"})).memory.kind,"goal");
  assert.deepEqual(await one("SELECT count(*) n FROM living_memory_fts WHERE living_memory_fts MATCH 'derivative'"),{n:0});

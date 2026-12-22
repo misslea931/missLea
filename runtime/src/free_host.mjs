@@ -13,7 +13,7 @@ import {feedKeys,profileKey,refreshFeeds} from "./world-feeds.mjs";
 import {selectPage} from "./read-interface.mjs";
 import {inferenceScopes,inferenceSecrets,protectInference,workspaceEvent} from "./inference-policy.mjs";
 import {decisionProbe} from "./decision-protocol.mjs";
-import {cognition,setupExperience,journalEvent,flushExperience,readExperience,maintainExperience,initialRetention} from "./experience.mjs";
+import {cognition,setupExperience,journalEvent,flushExperience,readExperience,initialRetention} from "./experience.mjs";
 import {searchMemory,memoryAction} from "./living-memory.mjs";
 import {Dreaming,commitDream} from "./dreaming.mjs";
 import {setupLifecycle,claimInputs,classifyPriorInputs,recoverInterrupted,recoverSegment,finishInputScope,finishLifecycle,recoveryDelay,lifecycleCounts,
@@ -418,6 +418,13 @@ class Channel extends RpcTarget{
    this.#record("primary",request,result,{iteration,requestBytes});
    if(typeof result.raw==="string"&&result.model===model){
      try{
+       const delivered=JSON.parse(request.context);
+       const seen=new Set();
+       for(const row of [...(delivered.memory?.recollections??[]),delivered.world?.self?.recollection]){
+         if(!row?.text||seen.has(row.id))continue;
+         seen.add(row.id);
+         this.#host.journal("recall",{wake:this.#sequence,iteration,origin:"host",memoryId:row.id,revision:row.revision,mode:"context"});
+       }
        const cards=deliveredWorld(request.context);
        if(cards.length)await this.#host.presented(this.#sequence,this.#token,this.#subscriptionMode,iteration,cards);
      }catch{this.#note("world_receipt_unavailable",{iteration},true);}
@@ -849,11 +856,13 @@ export class FirstDemo extends DurableObject {
      if(newCards.length)await tx.put(profileKey,profile);
      return newCards;
    });
-   for(const card of added)this.journal("perception",{wake:sequence,iteration,origin:"host",card,actionId:card.actionId},now);
+   for(const card of added)this.journal("perception",{wake:sequence,iteration,origin:"host",card,eligible:card.lane==="read",actionId:card.actionId},now);
  }
  async channelEvent(sequence,kind,data,token){
-   if(!["decision_rejected","decision_accepted","action_attempt","action_result","memory_revision"].includes(kind)||
+   if(!["decision_rejected","decision_accepted","action_attempt","action_result","memory_revision","recall"].includes(kind)||
       !await this.channelActive(sequence,token))return false;
+   if(kind==="recall")return !!this.journal("recall",{wake:sequence,iteration:data.iteration,origin:"host",
+     memoryId:data.memoryId,revision:data.revision,mode:"context"});
    if(kind==="action_result"&&data?.selection?.stored===true&&data.status==="confirmed"){
      const routes=data.selection.configured;
      for(const [index,entry] of (Array.isArray(routes)?routes:[null]).entries())
@@ -870,11 +879,20 @@ export class FirstDemo extends DurableObject {
      await flushExperience(this);
      if(!await this.channelActive(sequence,token))return {error:"expired"};
    }
-   return memoryAction(this.env.MEMORY_DB,d,{sourceIds:explicit,restricted:options?.restricted===true});
+   const result=await memoryAction(this.env.MEMORY_DB,d,{sourceIds:explicit,restricted:options?.restricted===true});
+   for(const row of result.matches??result.memories??(result.memory?[result.memory]:[])){
+     this.journal("recall",{wake:sequence,origin:"agent_action",memoryId:row.id,revision:row.revision,
+       mode:d.op,eligible:d.op!=="export"&&!row.providerRestricted});
+   }
+   return result;
  }
  async channelSql(sequence,statement,args,token,offset,limit){
    if(!await this.channelActive(sequence,token))return {error:"expired"};
-   return selectPage(this.env.MEMORY_DB,statement,args,offset,limit);
+   const result=await selectPage(this.env.MEMORY_DB,statement,args,offset,limit,true);
+   if(/\bliving_memory\b/i.test(statement))for(const row of result.rows??[]){
+     if(row.content)this.journal("recall",{wake:sequence,origin:"agent_action",memoryId:row.id,revision:row.revision,mode:"sql"});
+   }
+   return result;
  }
  experienceDialog(ref){
    if(typeof ref!=="string"||!/^dialog:[1-9]\d{0,14}$/.test(ref))return null;
@@ -1080,7 +1098,6 @@ export class FirstDemo extends DurableObject {
      this.sql.exec(`DELETE FROM wake_replies WHERE sequence<?
        AND NOT EXISTS(SELECT 1 FROM execution_inputs WHERE id='telegram:'||wake_replies.update_id)`,cutoff);
    });
-   await maintainExperience(this.env.MEMORY_DB,now);
    return {ok:drained};
  }
  async kickMemory(signal={}){return migrationWork(this,()=>this.#kickMemory(signal),()=>false);}

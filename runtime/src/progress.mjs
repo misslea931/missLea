@@ -32,7 +32,7 @@ export function isObservation(action){
  switch(action?.action){
  case "world":return ["sources","list","read","history"].includes(action.op);
  case "github":return githubGet(action);
- case "memory":return ["search","read","inspect","export","quota"].includes(action.op)||
+ case "memory":return ["search","read","inspect","export","quota","associate","spontaneous"].includes(action.op)||
    action.op==="policy"&&!["scope","dreaming"].some(key=>Object.hasOwn(action,key));
  case "work":return ["list","read","note"].includes(action.op);
  case "journal":return ["list","read"].includes(action.op);

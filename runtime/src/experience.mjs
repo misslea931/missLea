@@ -1,7 +1,7 @@
 import {wakeCauses,wakeRouteReasons} from "./wake-policy.mjs";
 
 const day=86400000;
-const priority={perception:2,cognition:2,input_accepted:3,telegram_delivery:3,wake_finished:2,memory_revision:2,
+const priority={recall:2,perception:2,cognition:2,input_accepted:3,telegram_delivery:3,wake_finished:2,memory_revision:2,
  action_attempt:1,action_result:2,decision_accepted:1,decision_rejected:1,wake_started:1,external_action:2,
  segment_finished:1};
 const cognitionErrors=new Set(["subscription_model_effort_unavailable","unexpected_completed_model_or_status",
@@ -67,6 +67,10 @@ export function experienceEvent(sql,kind,data={},now=Date.now(),pressure=false,l
    for(const key of ["modelConfirmed","effortConfirmed","stored","dreaming"])
      if(typeof data[key]==="boolean")compact[key]=data[key];
  }
+ if(kind==="recall"){
+   if(typeof data.memoryId!=="string"||!data.memoryId||!number(data.revision))return null;
+   Object.assign(compact,{memoryId:data.memoryId,revision:data.revision,mode:data.mode});
+ }
  const detail={...compact};
  if(kind==="perception"){
    const {title,at,seen,value,change,stale,archived}=data.card;
@@ -90,7 +94,7 @@ export function experienceEvent(sql,kind,data={},now=Date.now(),pressure=false,l
  const reduced=pressure;
  const detailDays=rank===3?(reduced?7:21):rank===2?(reduced?1:7):(reduced?0:3);
  const days=rank===3?(reduced?30:90):rank===2?(reduced?7:30):(reduced?2:10);
- const until=days=>local&&!pressure?Number.MAX_SAFE_INTEGER:now+days*day;
+ const until=days=>now+days*day;
  const envelope={id,kind,origin,at:number(data.at)??now,wake:number(data.wake),iteration:number(data.iteration),
    causal_id:opaque(data.causalId??data.actionId??data.eventId),compact:JSON.stringify(compact),
    detail:detailDays?JSON.stringify(detail):null,source_ref:detailDays&&dialogRef(data.sourceRef)?data.sourceRef:null,
@@ -110,8 +114,8 @@ export function flushExperience(host){
        "eligible","material","detail_until","expires_at"];
      const r=await host.env.MEMORY_DB.prepare(`INSERT OR IGNORE INTO experience_stream(${fields.join(",")})
        SELECT ${fields.map(f=>"json_extract(value,'$."+f+"')").join(",")}
-       FROM json_each(?) WHERE json_extract(value,'$.expires_at')>? AND NOT EXISTS
-         (SELECT 1 FROM experience_tombstones WHERE id=json_extract(value,'$.id'))`).bind(batch,Date.now()).run();
+       FROM json_each(?) WHERE NOT EXISTS
+         (SELECT 1 FROM experience_tombstones WHERE id=json_extract(value,'$.id'))`).bind(batch).run();
      if(r.success===false)throw Error("experience_unconfirmed");
      host.experiencePressure=host.env.MIGRATION_LOCAL_IMPORT!=="yes"&&(r.meta?.size_after??0)>350_000_000;
      host.sql.exec("DELETE FROM experience_outbox WHERE serial<=?",rows.at(-1).serial);
@@ -142,7 +146,8 @@ export async function readExperience(host,{before,id,wake,kind,limit,material}={
  return {items,before:results.length>max?items.at(-1).sequence:null};
 }
 
-export async function maintainExperience(db,now=Date.now()){
+export async function maintainExperience(db,now=Date.now(),pressure=false){
+ if(!pressure)return;
  const compacted=db.prepare(`UPDATE experience_stream SET detail=NULL,source_ref=NULL
     WHERE sequence IN (SELECT sequence FROM experience_stream WHERE detail_until<=? AND
       (detail IS NOT NULL OR source_ref IS NOT NULL) ORDER BY detail_until LIMIT 200)`).bind(now);

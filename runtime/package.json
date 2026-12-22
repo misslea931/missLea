@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test test/restrictions.mjs test/free.workerd.mjs test/trace.mjs test/living-memory.mjs test/dreaming.mjs test/wake-policy.mjs test/lifecycle.mjs test/progress.mjs test/decision-protocol.mjs test/context-equivalence.mjs test/cognitive-view.mjs test/cognitive-sources.mjs test/drive-contract.mjs test/resource-budget.mjs test/tool-verification.mjs test/world.mjs test/local-astra.mjs test/local-runtime.mjs test/owner-upgrade.mjs test/migration.workerd.mjs benchmark/stand.test.mjs"
+    "test": "node --test test/restrictions.mjs test/free.workerd.mjs test/trace.mjs test/living-memory.mjs test/memory-cycles.mjs test/dreaming.mjs test/wake-policy.mjs test/lifecycle.mjs test/progress.mjs test/decision-protocol.mjs test/context-equivalence.mjs test/cognitive-view.mjs test/cognitive-sources.mjs test/drive-contract.mjs test/resource-budget.mjs test/tool-verification.mjs test/world.mjs test/local-astra.mjs test/local-runtime.mjs test/owner-upgrade.mjs test/migration.workerd.mjs benchmark/stand.test.mjs"
   },
   "devDependencies": {
     "esbuild": "0.28.2",

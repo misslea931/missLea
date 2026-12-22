@@ -17,7 +17,7 @@ const semantics={
  send:"Specify chat_id or the enrolled alias owner. preview enables link previews.",
  remember:"Store text. kind=experience,fact,skill,belief,goal,value,interpretation; sensitivity private/restricted; dimensions 0..1; sourceIds=Experience IDs, times epoch ms.",
  revise:"Change at least one memory field.",
- memory:"search(query?,scope?,limit?) returns scanBefore; use before for exhaustive pages, read/inspect(id, offset for edges), remember(text), revise/redact/pin/unpin/link/unlink(id,revision). redact needs text, link/unlink target and type (related/supports/contradicts/derived_from). policy scope minimal/ordinary/deep, dreaming boolean.",
+ memory:"search(query?,scope?,limit?) returns scanBefore; use before for exhaustive pages, read/inspect(id, offset for edges), associate(id) follows surviving links, spontaneous samples available memories, remember(text,gist?), revise(id,revision), link(id,revision,target,type,weight?,halfDays?,halfEvents?) (related/supports/contradicts/derived_from). policy scope minimal/ordinary/deep, dreaming boolean.",
  sql:"Single SELECT with positional args. Returns rows, nextOffset. Use stable ORDER BY and offset for further pages.",
  experience:"Structured experience. kind:perception for delivered world observations. material:true filters out telemetry. before pages by sequence.",
  telegram:"Bot API; files:[{field,type,name,base64}], download body.file_path.",

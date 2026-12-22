@@ -28,7 +28,7 @@ const byOperation={
  event:{read:{id:"telegram:123"},resolve:{id:"telegram:123"},defer:{id:"telegram:123",afterMs:1},cancel:{id:"telegram:123",relatedIds:["telegram:124"]},resume:{id:"telegram:123"},list:{},archive:{}},
  work:{list:{},read:{id:"1:2:0"},close:{id:"1:2:0"},note:{offset:0}},
  journal:{list:{},read:{id},create:{id:"fixture-new",title:text,text},edit:{id,revision:1,text},delete:{id,revision:1}},
- memory:{search:{query:text},read:{id},inspect:{id},remember:{text},revise:{id,revision:1,text},redact:{id,revision:1,text},pin:{id,revision:1},unpin:{id,revision:1},link:{id,revision:1,target:"fixture-other",type:"related"},unlink:{id,revision:1,target:"fixture-other",type:"related"},policy:{scope:"ordinary"},quota:{},export:{limit:2}},
+ memory:{search:{query:text},read:{id},inspect:{id},remember:{text},revise:{id,revision:1,text},associate:{id},spontaneous:{},link:{id,revision:1,target:"fixture-other",type:"related"},policy:{scope:"ordinary"},quota:{},export:{limit:2}},
  runtime:{status:{},set:{fallbackMs:60000}},help:{request:{text},list:{},status:{id},cancel:{id}},
  config:{list:{},get:{id},set:{id,value:{text}},delete:{id}},session:{open:{},verify:{},rotate:{},revoke:{}},
  worker:{account:{path:"/queues"},list:{},source:{},active:{},versions:{},compatible:{version:id},stage:{name:"test-service",source:"export default {}"},deploy:{source:"export default {}"},restore:{version:id},remove:{name:id},visibility:{name:id,public:false},api:{path:"/settings"}},
@@ -105,14 +105,10 @@ test("complete Living Memory operation sequence through Decision Protocol and re
  assert.equal((await call("read",{id:first.id})).memory.text,"A synthetic observation");
  assert.ok((await call("search",{query:"synthetic"})).matches.some(row=>row.id===first.id));
  let r=await call("revise",{id:first.id,revision:1,text:"Revised synthetic observation"});assert.equal(r.revision,2);
- r=await call("pin",{id:first.id,revision:r.revision});assert.equal(r.revision,3);
- assert.equal((await call("read",{id:first.id})).memory.pinned,true);
- r=await call("unpin",{id:first.id,revision:r.revision});assert.equal(r.revision,4);
- r=await call("link",{id:first.id,revision:r.revision,target:second.id,type:"related"});assert.equal(r.revision,5);
+ r=await call("link",{id:first.id,revision:r.revision,target:second.id,type:"related"});assert.equal(r.revision,3);
  assert.equal((await call("inspect",{id:first.id})).edges.length,1);
- r=await call("unlink",{id:first.id,revision:r.revision,target:second.id,type:"related"});assert.equal(r.revision,6);
- assert.equal((await call("inspect",{id:first.id})).edges.length,0);
- r=await call("redact",{id:first.id,revision:r.revision,text:"Redacted synthetic observation"});assert.equal(r.revision,7);
+ assert.equal((await call("associate",{id:first.id})).matches[0].id,second.id);
+ assert.equal((await call("spontaneous")).matches.length,1);
  assert.ok(!(await call("policy")).error);assert.ok(!(await call("policy",{scope:"deep",dreaming:false})).error);
  assert.ok(!(await call("quota")).error);const exported=await call("export",{limit:20});assert.ok(!exported.error);
  assert.ok(Array.isArray(exported.memories)&&exported.memories.some(row=>row.id===first.id));

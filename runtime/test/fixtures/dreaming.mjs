@@ -11,6 +11,7 @@ export class HostFixture extends DurableObject{
    const state={...await this.ctx.storage.get("state"),...change};
    await this.ctx.storage.put("state",state);
  }
+ async scenario(){return (await this.ctx.storage.get("state"))?.scenario;}
  async testGate(){return (await this.ctx.storage.get("state"))?.wrongGate===true;}
  async privateFailure(){
    const state=await this.ctx.storage.get("state");
@@ -53,6 +54,23 @@ export class ModelFixture extends WorkerEntrypoint{
    const host=this.env.FirstDemo.getByName("first-goal-free-v1");
    if(rows.length===gateFixture.rows.length)return {response:JSON.stringify({keep:await host.testGate()?[]:gateFixture.keep}),usage:{total_tokens:500}};
    if(await host.privateFailure())throw Error("fixture provider unavailable");
+   const scenario=await host.scenario();
+   if(scenario==="evolve"){
+     const {memories}=JSON.parse(body.messages[1].content);
+     if(!rows[0].recalled||!memories.find(m=>m.id===rows[0].recalled))throw Error("broken_continuity");
+     return {response:JSON.stringify({memories:[{text:"I reconsider this at "+rows[0].at,gist:"My changing view",
+       stability:.75,basis:["e0",rows[0].recalled],links:[{to:rows[0].recalled,type:"related"}]}]}),usage:{total_tokens:80}};
+   }
+   if(scenario==="empty")return {response:"{}",usage:{total_tokens:12}};
+   if(scenario==="reconstruct"||scenario==="race"){
+     const {memories}=JSON.parse(body.messages[1].content);
+     if(!body.messages[0].content.includes("Miss Lea in Dreaming")||rows[0].recalled!=="m0"||
+       memories[0].text!=="My earlier impression"||memories.some(m=>m.text.includes("Restricted")))throw Error("wrong_context");
+     if(scenario==="race")await this.env.MEMORY_DB.prepare("UPDATE living_memory SET revision=revision+1 WHERE id='earlier'").run();
+     return {response:JSON.stringify({memories:[{text:"I now see an exception to that pattern.",gist:"An exception",
+       basis:["e0","m0"],links:[{to:"m0",type:"contradicts",weight:.7}]},
+       {text:"I am reconsidering that earlier impression.",basis:["m0"]}]}),usage:{total_tokens:100}};
+   }
    if(rows.some(row=>row.type==="owner_report")){
      const toggle=await host.dreamAdmission(this.env.DEMO_ADMIN_TOKEN);
      if(toggle.generation===2)await host.update({generation:3,busy:true});

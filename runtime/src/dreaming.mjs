@@ -4,9 +4,10 @@ import {localSubscriptionCall,executionWindow,dreamDeadline} from "./astra-route
 import {protectInference,inferenceSecrets} from "./inference-policy.mjs";
 import {DurableObject} from "cloudflare:workers";
 import {migrationFreeze,migrationRestore,migrationSnapshot,migrationStatus,migrationThaw,migrationWork} from "./state-migration.mjs";
-import {dreamMemoryStatements,memoryMaintenance,memoryPolicy} from "./living-memory.mjs";
+import {lifetime} from "./memory-view.mjs";
+import {dreamMemoryStatements,memoryMaintenance,memoryPolicy,memoryAction,searchMemory} from "./living-memory.mjs";
 import {gemmaNeurons} from "./inference-budget.mjs";
-import {adaptiveBatch,addWakeStats,collectEvidence,gateFixture,groundedContent,groqDreamRequest,holdAge,maxBatch,maxSelections,nextUtcDay,parseSelection,policyVersion,proposalPrompt,scoreSelection,wakeWindow} from "./dream-policy.mjs";
+import {adaptiveBatch,addWakeStats,collectEvidence,gateFixture,groundedContent,groqDreamRequest,holdAge,maxBatch,maxSelections,nextUtcDay,boundedEvidence,parseDream,policyVersion,proposalPrompt,scoreSelection,wakeWindow} from "./dream-policy.mjs";
 
 export const dreamName="memory-v1";
 export const dreamModel=defaultGemma;
@@ -34,8 +35,8 @@ function dreamRouteModel(env,route){
  if(route==="groq")return groqModels(env)[0];
  return env.GEMINI_FREE_MODEL;
 }
-async function ask(env,route,evidence,generation,choice=defaultSubscription){
- const prompt=proposalPrompt(evidence);
+async function ask(env,route,evidence,generation,choice=defaultSubscription,memories){
+ const prompt=proposalPrompt(evidence,memories);
  if(!prompt)return {code:"input_budget"};
  if(subscriptionOnly(env)){
    if(route!=="subscription")return {code:"provider",providerStatus:403,attempted:false};
@@ -77,28 +78,77 @@ async function ask(env,route,evidence,generation,choice=defaultSubscription){
  }
 }
 
+// Provider-facing references are local to one pass. Keep exact identities and
+// revision fences on the host. A derived note does not require a durable edge.
+async function reflect(db,evidence,sources,stamp){
+ const memories=[],references=new Map(),byId=new Map();
+ function add(row){
+   if(!row||row.providerRestricted||!boundedEvidence(row.text))return;
+   if(byId.has(row.id))return byId.get(row.id);
+   const id="m"+memories.length;
+   byId.set(row.id,id);
+   references.set(id,{id:row.id,revision:row.revision});
+   memories.push({id,text:row.text.slice(0,1000),kind:row.kind,at:row.observedAt,confidence:row.confidence,
+     fidelity:row.fidelity??(row.partial||row.text.length>1000?"fragment":"full"),
+     ...(row.association?{via:byId.get(row.association.cue),relation:row.association.type}:{})});
+   return id;
+ }
+ for(const row of evidence){
+   if(row.type!=="recall")continue;
+   const {memoryId,revision}=JSON.parse(sources.get(row.id).compact);
+   const {memory}=await memoryAction(db,{action:"memory",op:"read",id:memoryId},stamp);
+   if(memory?.revision===revision)row.recalled=add(memory);
+ }
+ const query=evidence.map(e=>e.text).join(" ");
+ for(const row of await searchMemory(db,{...stamp,query,scope:"ordinary",associations:true}))add(row);
+ for(const row of await searchMemory(db,{...stamp,scope:"minimal",limit:1,spontaneous:true}))add(row);
+ return {memories,references};
+}
+function assemble(result,eligible,sources,references){
+ const events=new Map(eligible.map(row=>[row.id,row]));
+ const resolve=(basis,links=[])=>{
+   const ids=new Set(),parents=new Set();
+   for(const id of basis){
+     if(references.has(id))parents.add(references.get(id).id);
+     else{
+       ids.add(sources.get(id).id);
+       const m=events.get(id).recalled;
+       if(m)parents.add(references.get(m).id);
+     }
+   }
+   for(const link of links)parents.add(references.get(link.to).id);
+   return {sourceIds:[...ids],parents:[...parents],links:links.map(l=>({...l,to:references.get(l.to).id}))};
+ };
+ return [...result.keep.map(id=>({...resolve([id]),content:groundedContent(events.get(id)),observedAt:sources.get(id).at})),
+   ...result.notes.map(n=>({...resolve(n.basis,n.links),content:n.text,gist:n.gist,stability:n.stability,interpretation:true}))];
+}
+
 // The foreground actor calls this only under its admission fence. D1 still checks
 // the independent lease, the current checkpoint and the selected source epochs.
 export async function commitDream(db,basis,selections,now=Date.now()){
  if(!basis||!["generation","after","through","purgeEpoch","processed","experience"].every(k=>Number.isSafeInteger(basis[k])&&basis[k]>=0)||
     basis.through<=basis.after||basis.processed>maxBatch||!Array.isArray(selections)||selections.length>maxSelections||
-    selections.length>basis.processed)return {committed:false};
- const ids=new Set();
- for(const {sourceId,content} of selections){
-   if(typeof sourceId!=="string"||!sourceId||ids.has(sourceId)||typeof content!=="string"||!content)return {committed:false};
-   ids.add(sourceId);
- }
- const entries=[...ids];
- const sourceGuard=entries.length?` AND (SELECT count(*) FROM experience_stream WHERE id IN (${entries.map(()=>"?").join(",")})
-   AND sequence>? AND sequence<=? AND eligible=1 AND expires_at>?)=?`:"";
+    !Array.isArray(basis.events)||!Array.isArray(basis.memories))return {committed:false};
+ const ids=new Set(basis.events.map(x=>x.id)),parents=new Set(basis.memories.map(x=>x.id));
+ if(selections.some(s=>!s.content||s.sourceIds.some(id=>!ids.has(id))||s.parents.some(id=>!parents.has(id))||
+    s.links.some(l=>!s.parents.includes(l.to))))return {committed:false};
  const guard={sql:`EXISTS(SELECT 1 FROM dreaming_checkpoint WHERE id=1 AND generation=? AND cursor=?)
-   AND EXISTS(SELECT 1 FROM experience_meta WHERE id=1 AND purge_epoch=?)`+sourceGuard,
-   args:[basis.generation,basis.after,basis.purgeEpoch,...(entries.length?[...entries,basis.after,basis.through,now,entries.length]:[])]};
- const prepared=selections.flatMap(({sourceId,content})=>dreamMemoryStatements(db,{id:"dream:"+sourceId,content,sourceIds:[sourceId],
+   AND EXISTS(SELECT 1 FROM experience_meta WHERE id=1 AND purge_epoch=?)
+   AND (SELECT count(*) FROM experience_stream e JOIN json_each(?) j ON e.id=json_extract(j.value,'$.id')
+    WHERE sequence>? AND sequence<=? AND eligible=1 AND expires_at>?
+    AND (json_extract(j.value,'$.fine')=0 OR detail_until>?))=?
+   AND (${lifetime({experience:basis.experience,now})}
+     SELECT count(*) FROM available m JOIN json_each(?) j ON m.id=json_extract(j.value,'$.id')
+     WHERE m.revision=json_extract(j.value,'$.revision') AND m.sensitivity='private')=?`,
+   args:[basis.generation,basis.after,basis.purgeEpoch,JSON.stringify(basis.events),basis.after,basis.through,now,now,ids.size,
+     JSON.stringify(basis.memories),parents.size]};
+ const prepared=selections.flatMap((note,index)=>dreamMemoryStatements(db,{...note,
+   id:note.interpretation?`reflection:${basis.through}:${index}`:"dream:"+note.sourceIds[0],
    experience:basis.experience,now,guard,purgeEpoch:basis.purgeEpoch}));
+ const used=new Set(selections.flatMap(s=>s.sourceIds));
  prepared.push(db.prepare(`UPDATE dreaming_checkpoint SET cursor=?,batches=batches+1,retained=retained+?,
    unstored=unstored+?,last_commit_at=? WHERE id=1 AND (${guard.sql})`)
-   .bind(basis.through,selections.length,basis.processed-selections.length,now,...guard.args));
+   .bind(basis.through,selections.length,basis.processed-used.size,now,...guard.args));
  const result=await db.batch(prepared);
  return changed(result.at(-1))?{committed:true,retained:selections.length,cursor:basis.through}:{committed:false};
 }
@@ -179,7 +229,7 @@ export class Dreaming extends DurableObject {
    await store.put("cycle-log-v1",{total:prior.total+1,interruptions:prior.interruptions+(result.code==="interrupted"?1:0),
      calls:prior.calls+calls,tokens:prior.tokens+tokens,recent:[cycle,...prior.recent].slice(0,40)});
  }
- async call(route,evidence,generation,choice){
+ async call(route,evidence,generation,choice,memories){
    const now=Date.now();
    const day=nextUtcDay(now);
    const storage=this.ctx.storage;
@@ -187,7 +237,7 @@ export class Dreaming extends DurableObject {
    const attempts=budget.until===day?budget.attempts:0;
    const reserved={until:day,attempts:attempts+1,tokens:budget.until===day?budget.tokens:0};
    await storage.put("budget",reserved);
-   const result=await ask(this.env,route,evidence,generation,choice);
+   const result=await ask(this.env,route,evidence,generation,choice,memories);
    if(result.attempted===false)await storage.put("budget",{...reserved,attempts});
    else if(result.usage)await storage.put("budget",{...reserved,tokens:reserved.tokens+result.usage});
    return result;
@@ -231,7 +281,7 @@ export class Dreaming extends DurableObject {
      return {cloudflare,gemini,...(groq?{groq}:{})};
    }finally{await this.finish(lease,null);}
  }
- async select(start,eligible,admission,stats,routes,routing){
+ async select(start,eligible,admission,stats,routes,routing,memories){
    const cooling=await this.ctx.storage.get("provider-cooldowns")??{};
    const deferred=[];
    const wait=(route,code,next,providerStatus)=>{
@@ -255,10 +305,10 @@ export class Dreaming extends DurableObject {
      const ready=await stillIdle();
      if(!ready)return {next:Date.now()+3*minute,code:"foreground"};
      if(Date.now()+(subscriptionOnly(this.env)?dreamTransport:providerTime)+1000>=start+leaseTime){wait(id,"cycle_budget",Date.now()+20_000);break;}
-     const response=await this.call(id,eligible,ready.generation,choice);
+     const response=await this.call(id,eligible,ready.generation,choice,memories);
      if(response.code==="foreground")return {next:Date.now()+3*minute,code:"foreground"};
-     const keep=response.code==="ok"?parseSelection(response.raw,eligible):null;
-     if(keep){routing.push({route:id,code:"selected"});return {route:id,keep};}
+     const proposal=response.code==="ok"?parseDream(response.raw,eligible,memories):null;
+     if(proposal){routing.push({route:id,code:"selected"});return {route:id,...proposal};}
      const code=response.code==="ok"?"proposal_rejected":response.code;
      const next=response.retryAt>Date.now()?response.retryAt:
        code==="quota"?nextUtcDay(Date.now()):Date.now()+(code==="proposal_rejected"?hour:30*minute);
@@ -304,20 +354,23 @@ export class Dreaming extends DurableObject {
    const cp=await checkpoint(db);
    if(!cp)return {next:start+hour,code:"schema_wait"};
    if(!policy.dreaming)return {next:start+12*hour,code:"disabled"};
-   const batch=await rows(db.prepare(`SELECT sequence,id,at,kind,origin,detail,compact,source_ref FROM experience_stream
-     WHERE eligible=1 AND sequence>? AND expires_at>? ORDER BY sequence LIMIT ?`).bind(cp.cursor,start,maxBatch));
-   if(!batch.length)return {next:start+12*hour,code:"idle",pending:0};
-   const threshold=adaptiveBatch(stats,window,prior?.lastYield),age=Math.max(0,start-batch[0].at);
+   const batch=await rows(db.prepare(`SELECT sequence,id,at,kind,origin,compact,detail_until>? AS fine,
+     CASE WHEN detail_until>? THEN detail END detail,CASE WHEN detail_until>? THEN source_ref END source_ref FROM experience_stream
+     WHERE eligible=1 AND sequence>? AND expires_at>? ORDER BY sequence LIMIT ?`).bind(start,start,start,cp.cursor,start,maxBatch));
+   const local=subscriptionOnly(this.env);
+   if(!batch.length)return {next:start+(local?2:12)*hour,code:"idle",pending:0};
+   const wait=local?3*hour:holdAge;
+   const threshold=Math.min(maxBatch,(local?5:0)+adaptiveBatch(stats,window,prior?.lastYield)),age=Math.max(0,start-batch[0].at);
    const stat={threshold,pending:batch.length,oldestAge:age,margin:window.margin};
-   if(batch.length<threshold&&age<holdAge){
-     return {next:Math.max(start+20_000,batch[0].at+holdAge),code:"accumulating",...stat};
+   if(batch.length<threshold&&age<wait){
+     return {next:Math.max(start+20_000,Math.min(start+2*hour,batch[0].at+wait)),code:"accumulating",...stat};
    }
+   const lease=await begin(db,cp.cursor);
+   if(!lease)return {next:start+3*minute,code:"conflict",...stat};
    const refs=batch.filter(x=>x.source_ref).map(x=>x.source_ref);
    const owners=refs.length?await host(this.env).dreamSources(refs,this.env.DEMO_ADMIN_TOKEN):{};
    const {rows:eligible,sources,through}=collectEvidence(batch,owners??{});
-   const lease=await begin(db,cp.cursor);
-   if(!lease)return {next:start+3*minute,code:"conflict",...stat};
-   const basis={...lease,hostGeneration:admission.generation,after:cp.cursor,through,processed:batch.filter(row=>row.sequence<=through).length};
+   const basis={...lease,memories:[],events:[...sources.values()].map(({id,fine})=>({id,fine})),hostGeneration:admission.generation,after:cp.cursor,through,processed:batch.filter(row=>row.sequence<=through).length};
    let selections=[],route;
    const routing=[];
    if(eligible.length){
@@ -327,10 +380,12 @@ export class Dreaming extends DurableObject {
        if(!response.ok)throw Error("router_unavailable");
        return response.json();
      },undefined,groqModels(this.env),subscriptionOnly(this.env));
-     const result=await this.select(start,eligible,admission,stats,dreamRoutes(this.env,configured),routing);
+     const context=await reflect(db,eligible,sources,{now:start,experience:lease.experience});
+     basis.memories=[...context.references.values()];
+     const result=await this.select(start,eligible,admission,stats,dreamRoutes(this.env,configured),routing,context.memories);
      if(!result.keep)return {...result,...stat,routing,route:null};
      route=result.route;
-     selections=result.keep.map(id=>({sourceId:sources.get(id).id,content:groundedContent(eligible.find(row=>row.id===id))}));
+     selections=assemble(result,eligible,sources,context.references);
    }
    const committed=await host(this.env).dreamCommit(basis,selections,this.env.DEMO_ADMIN_TOKEN);
    if(!committed?.committed)return {next:Date.now()+3*minute,code:"commit_deferred",...stat,route:route??null,routing};

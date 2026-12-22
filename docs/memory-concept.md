@@ -2,7 +2,7 @@
 
 **Status:** Adopted primary memory concept (17 November 2026). This is a design decision, not a claim of implementation or experimental superiority.
 
-Current implementation details are in the [runtime reference](free-runtime.md). The following design defines no required behavior.
+The [Living Memory runtime](memory-runtime.md) describes the deployed lifecycle. The original design below is historical. Current behavior includes finite detail and association clocks, no protected memories, and selective reconstruction during Dreaming.
 
 ## Purpose and boundaries
 

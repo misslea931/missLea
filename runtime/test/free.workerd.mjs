@@ -4,6 +4,7 @@ import test from "node:test";
 import {createRequire} from "node:module";
 import {fileURLToPath} from "node:url";
 import {build} from "esbuild";
+import {maintainExperience} from "../src/experience.mjs";
 import {migrate} from "./fixtures/migrations.mjs";
 const require=createRequire(import.meta.url);
 const {Miniflare,convertV4MiniflareOptions}=createRequire(require.resolve("wrangler"))("miniflare");
@@ -265,6 +266,8 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
  assert.equal((await object.dreamMaintain("invalid")).ok,false);
  assert.ok(await db.prepare("SELECT id FROM experience_stream WHERE id=?").bind(expired.id).first());
  assert.equal((await object.dreamMaintain(token)).ok,true);
+ assert.ok(await db.prepare("SELECT id FROM experience_stream WHERE id=?").bind(expired.id).first());
+ await maintainExperience(db,now,true);
  assert.equal(await db.prepare("SELECT id FROM experience_stream WHERE id=?").bind(expired.id).first(),null);
  const afterCompaction=await db.prepare("SELECT detail,source_ref,compact FROM experience_stream WHERE id=?").bind(compacted.id).first();
  assert.equal(afterCompaction.detail,null);

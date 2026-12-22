@@ -42,7 +42,7 @@ const publicArchitecturePaths=[
  "docs/architecture-principles.md","docs/agent-core.md","docs/free-runtime.md","docs/memory-runtime.md","docs/delegated-access.md",
  "docs/decision-integrity.md","docs/digital-independence.md","docs/subscription-cognition.md","docs/cognitive-context.md","docs/world-perception.md",
  ...["agent","astra-route","context-builder","cognitive-resources","cognitive-view","cognitive-sources","decision-protocol","dreaming","dream-policy","experience","free_host",
-   "inference-budget","inference-policy","lifecycle","living-memory","llm-router","progress","tool-catalog","tool-contract","wake-policy","world","world-feeds"]
+   "inference-budget","inference-policy","lifecycle","living-memory","memory-view","llm-router","progress","tool-catalog","tool-contract","wake-policy","world","world-feeds"]
    .map(name=>`runtime/src/${name}.mjs`)
 ];
 const sourceSha=value=>typeof value==="string"&&/^[0-9a-f]{40}$/i.test(value);

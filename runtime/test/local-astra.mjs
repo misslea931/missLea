@@ -700,7 +700,7 @@ test("public maintenance is silent; real scheduled requests see the world and re
    contexts.push(ctx);
    id??=ctx.world?.cards.find(c=>c.lane==="common")?.id;
    const action=(op,args)=>({tool:"world",arguments:{op,...args}});
-   const actions=contexts.length===1?[action("read",{id}),action("set",{common:1})]:
+   const actions=contexts.length===1?[{tool:"memory",arguments:{op:"read",id:"known"}},action("read",{id}),action("set",{common:1})]:
      contexts.length===3?[action("history",{id}),action("read",{id})]:[];
    reply.response.output[0].content[0].text=JSON.stringify(actions.length?{actions,again:true}:{actions:[]});
    return stream([reply]);
@@ -724,6 +724,9 @@ test("public maintenance is silent; real scheduled requests see the world and re
  }
  t.after(async()=>{await mf?.dispose();await storage.remove();});
  await boot();await migrate(db);await host.seed();
+ const when=new Date().toISOString();
+ await db.prepare(`INSERT INTO living_memory(id,kind,content,strength,confidence,significance,accessibility,stability,created_at,updated_at)
+   VALUES ('known','fact','A synthetic prior thought',.8,.8,.8,.8,.8,?,?)`).bind(when,when).run();
  const before=await host.status();
  assert.equal((await host.worldRefresh()).polled,11);
  assert.equal((await host.worldRefresh()).polled,0);
@@ -747,7 +750,7 @@ test("public maintenance is silent; real scheduled requests see the world and re
  assert.equal(contexts[0].world.cards.length,4);
  assert.equal(contexts[0].world.cards.at(-2).title,"Sketches");
  assert.equal(contexts[0].world.cards.at(-1).excerpt,"A new texture");
- assert.equal(contexts[1].work.receipts.find(x=>x.operation==="read")?.result?.item?.id,id);
+ assert.equal(contexts[1].work.receipts.find(x=>x.operation==="read"&&x.action==="world")?.result?.item?.id,id);
  assert.equal(contexts[1].work.receipts.find(x=>x.operation==="set")?.result?.stored,true);
  await mf.dispose();await boot();
  await wake(2);
@@ -756,8 +759,13 @@ test("public maintenance is silent; real scheduled requests see the world and re
  assert.equal(contexts[2].world.self.previous.wake,1);
  assert.equal(contexts[2].world.self.actions[0].action,"world");
  assert.equal(contexts[3].work.receipts.find(x=>x.operation==="history")?.result?.items[0].id,id);
+ const recalls=(await db.prepare("SELECT compact,eligible,material FROM experience_stream WHERE kind='recall'").all()).results;
+ assert.ok(recalls.some(x=>JSON.parse(x.compact).mode==="read"&&x.eligible===1));
+ assert.ok(recalls.some(x=>JSON.parse(x.compact).mode==="context"&&x.eligible===0));
+ assert.ok(recalls.every(x=>!x.material&&!x.compact.includes("synthetic prior thought")));
+ assert.equal((await db.prepare("SELECT revision FROM living_memory WHERE id='known'").first()).revision,1);
  const rows=await perceptions();
- assert.ok(rows.every(x=>!x.eligible&&!x.material));
+ assert.ok(rows.every(x=>!!x.eligible===(JSON.parse(x.detail).lane==="read")&&!x.material));
  assert.deepEqual(rows.map(x=>JSON.parse(x.detail).lane),["common","common","social","journal","read","common","social","journal","self","history","read"]);
  assert.equal(polls.length,11);
 });

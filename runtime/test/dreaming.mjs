@@ -4,7 +4,7 @@ import {createRequire} from "node:module";
 import {fileURLToPath} from "node:url";
 import test from "node:test";
 import {build} from "esbuild";
-import {adaptiveBatch,addWakeStats,collectEvidence,gateFixture,groundedContent,parseSelection,scoreSelection,wakeWindow} from "../src/dream-policy.mjs";
+import {adaptiveBatch,addWakeStats,collectEvidence,gateFixture,groundedContent,parseDream,parseSelection,scoreSelection,wakeWindow} from "../src/dream-policy.mjs";
 const require=createRequire(import.meta.url);
 const {Miniflare,convertV4MiniflareOptions}=createRequire(require.resolve("wrangler"))("miniflare");
 const now=Date.now(),minute=60_000;
@@ -190,4 +190,93 @@ test("Dreaming admits only the pinned Groq model and preserves source attributio
  assert.equal(result.gates.groq.model,model);
  assert.equal(result.gates.groq.passed,true);
  assert.equal((await db.prepare("SELECT event_id FROM living_memory_sources WHERE memory_id='dream:groq-source'").first()).event_id,"groq-source");
+});
+
+test("reconstruction admits empty and memory-only reflection and rejects forged or executable output",()=>{
+ const m=[{id:"m0"}],parse=data=>parseDream(JSON.stringify(data),[],m);
+ assert.deepEqual(parse({}),{keep:[],notes:[]});
+ assert.ok(parse({memories:[{text:"I reconsider",basis:["m0"]}]}));
+ for(const note of [{basis:[]},{basis:["e77"]},{links:[{to:"m1",type:"related"}]},
+   {links:[{to:"m0",type:"related",weight:2}]},{stability:-1},{action:"send"},{text:""}])
+   assert.equal(parse({memories:[{text:"An interpretation",basis:["m0"],...note}]}),null);
+});
+
+test("Dreaming reinterprets recall atomically, fences revisions and leaves the original unchanged",async t=>{
+ const {db,dream,host,add}=await serveDreams(t);
+ await add("source");
+ const iso=new Date(now).toISOString();
+ const entry=(id,text,sensitivity)=>db.prepare(`INSERT INTO living_memory
+   (id,kind,content,strength,confidence,significance,accessibility,stability,created_at,updated_at,sensitivity)
+   VALUES(?,'belief',?,.8,.8,.8,.8,.8,?,?,?)`).bind(id,text,iso,iso,sensitivity);
+ await db.batch([entry("earlier","My earlier impression","private"),entry("private","Restricted context","restricted"),
+   db.prepare("INSERT INTO living_memory_sources VALUES('earlier','source',1,'context')"),
+   db.prepare("UPDATE dreaming_checkpoint SET cursor=1"),
+   db.prepare(`INSERT INTO experience_stream(id,kind,at,origin,compact,eligible,material,detail_until,expires_at)
+     VALUES('recall','recall',?,'agent_action','{"memoryId":"earlier","revision":1,"mode":"read"}',1,0,?,?)`)
+     .bind(now-90*minute,now+minute,now+60*minute)]);
+ await host.update({scenario:"race"});
+ const conflict=await dream.tick();
+ assert.equal(conflict.code,"commit_deferred",JSON.stringify(conflict));
+ assert.equal(conflict.checkpoint.cursor,1);
+ assert.equal((await db.prepare("SELECT count(*) n FROM living_memory").first()).n,2);
+ await db.prepare("UPDATE experience_stream SET compact=json_set(compact,'$.revision',2) WHERE id='recall'").run();
+ const original=()=>db.prepare("SELECT * FROM living_memory WHERE id='earlier'").first();
+ const before=await original();
+ await host.update({scenario:"reconstruct"});
+ const result=await dream.tick();
+ assert.equal(result.code,"consolidated",JSON.stringify(result));
+ assert.equal(result.checkpoint.cursor,2);
+ assert.equal(result.checkpoint.retained,2);
+ assert.equal(result.checkpoint.unstored,0);
+ assert.deepEqual(await original(),before);
+ const notes=await db.prepare("SELECT * FROM living_memory WHERE origin='dream' ORDER BY seq").all();
+ assert.deepEqual(notes.results.map(r=>r.kind),["interpretation","interpretation"]);
+ assert.equal(notes.results[0].gist,"An exception");
+ const edge=await db.prepare("SELECT source,target,type,weight FROM living_memory_edges").first();
+ assert.deepEqual(edge,{source:notes.results[0].id,target:"earlier",type:"contradicts",weight:.7});
+ await db.prepare("DELETE FROM living_memory WHERE id='earlier'").run();
+ assert.equal((await db.prepare("SELECT count(*) n FROM living_memory_sources WHERE event_id='source'").first()).n,2);
+ assert.equal((await dream.tick()).code,"idle");
+ await add("no-result");
+ await host.update({scenario:"empty"});
+ const empty=await dream.tick();
+ assert.equal(empty.checkpoint.cursor,3);
+ assert.equal(empty.checkpoint.retained,2);
+ assert.equal(empty.lastYield,0);
+});
+
+test("twelve simulated years of independent reconstructions outlive originals and stale links",async t=>{
+ const {db,dream,host}=await serveDreams(t);
+ await host.update({scenario:"evolve"});
+ const iso=new Date(now).toISOString(),halfYear=182.625*86400000;
+ await db.prepare(`INSERT INTO living_memory
+   (id,kind,content,strength,confidence,significance,accessibility,stability,created_at,updated_at,strength_at)
+   VALUES('origin','belief','An initial impression',.7,.6,.7,.5,.75,?,?,?)`).bind(iso,iso,now).run();
+ let id="origin";
+ for(let i=1;i<=24;i++){
+   // Move every decay clock back together. The workerd alarm still runs on wall time.
+   await db.batch([
+     db.prepare("UPDATE living_memory SET strength_at=strength_at-?").bind(halfYear),
+     db.prepare("UPDATE living_memory_edges SET born_at=born_at-?").bind(halfYear),
+     db.prepare("UPDATE experience_stream SET expires_at=expires_at-?,detail_until=detail_until-?,at=at-?").bind(halfYear,halfYear,halfYear),
+     db.prepare(`INSERT INTO experience_stream(id,kind,at,origin,compact,eligible,material,detail_until,expires_at)
+       VALUES(?,'recall',?,'agent_action',?,1,0,?,?)`)
+       .bind("recall-"+i,now-90*minute+i,JSON.stringify({memoryId:id,revision:1,mode:"read"}),now+10*minute,now+60*minute)
+   ]);
+   const reply=await dream.tick();
+   assert.equal(reply.code,"consolidated",JSON.stringify(reply));
+   assert.equal(reply.checkpoint.cursor,i);
+   assert.equal(reply.checkpoint.retained,i);
+   id="reflection:"+i+":0";
+ }
+ const {memoryAction}=await import("../src/living-memory.mjs");
+ const read=id=>memoryAction(db,{action:"memory",op:"read",id});
+ assert.equal((await read("origin")).error,"memory_missing");
+ const last=(await read(id)).memory;
+ assert.equal(last.sources.length,24);
+ assert.equal(last.revision,1);
+ assert.equal((await db.prepare("SELECT count(*) n FROM living_memory WHERE revision=1").first()).n,25);
+ assert.equal((await db.prepare("SELECT count(*) n FROM living_memory_edges").first()).n,24);
+ assert.equal((await db.prepare("SELECT material_count FROM experience_meta").first()).material_count,0);
+ assert.equal((await dream.tick()).code,"idle");
 });

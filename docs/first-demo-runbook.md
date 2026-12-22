@@ -15,7 +15,7 @@ Miss Lea can inspect worker active and versions, restore deployed revisions, or 
 | access-review / contract | Check effective deployment identities and binding compatibility without returning secret data. |
 | self-check | Create isolated candidate keys, export and recover one from B2, roll back a temporary Worker and check cleanup. |
 | management | Read a D1 bookmark and verify agent and broker logic version history. |
-| memory-deploy | Apply pinned additive memory migrations and verify host, private agent and alarm continuity. |
+| memory-deploy | Apply versioned memory migrations and verify host, private agent and alarm continuity. |
 | memory-evaluate | Run the synthetic model gate during a free window and read its aggregate results. |
 | memory-start | Index prior dialogue receipts once and start the independent memory alarm. |
 | memory-status | Read the memory counts, current checkpoint and foreground alarm receipt. |

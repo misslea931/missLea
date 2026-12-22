@@ -25,7 +25,7 @@ export const fields={
 export const operations={
  world:"sources list read history follow unfollow set reset",
  event:"read resolve defer cancel resume list archive",work:"list read close note",journal:"list read create edit delete",
- memory:"search read inspect remember revise redact pin unpin link unlink policy quota export",
+ memory:"search read inspect remember revise associate spontaneous link policy quota export",
  runtime:"status set",help:"request list status cancel",config:"list get set delete",session:"open verify rotate revoke",
  worker:"account list source active versions compatible deploy stage restore remove visibility api",
  browser:"list open go read tabs newTab closeTab back forward reload scroll focus hover select click fill press save restore handoff status close forgetProfile githubIdentity",
@@ -225,7 +225,7 @@ export const operationRequirements={
  world:{read:"id",history:"id",follow:"id",unfollow:"id"},
  event:{read:"id",resolve:"id",defer:"id",resume:"id",cancel:"id"},
  work:{read:"id",close:"id"},journal:{read:"id",create:"id title text",edit:"id revision",delete:"id revision"},
- memory:{read:"id",inspect:"id",remember:"text",revise:"id revision",redact:"id revision text",pin:"id revision",unpin:"id revision",link:"id revision target type",unlink:"id revision target type"},
+ memory:{read:"id",inspect:"id",remember:"text",revise:"id revision",associate:"id",link:"id revision target type"},
  worker:{stage:"name source",deploy:"source",restore:"version",compatible:"version",visibility:"public",account:"path",api:"path"},
  help:{request:"text",status:"id",cancel:"id"},config:{get:"id",set:"id value",delete:"id"},
  backup:{create:"id",inspect:"id",restore:"id",delete:"id",export:"id",import:"id archive"},

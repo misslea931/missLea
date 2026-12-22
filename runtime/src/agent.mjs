@@ -417,6 +417,11 @@ export async function think(env,io,job){
          if(candidateRoute==="subscription")lastPrimary={requestedModel:candidate.model,requestedEffort:candidate.effort,
            modelConfirmed:result?.model===candidate.model,effortConfirmed:result?.effortConfirmed===true,
            status:result?.status??(result?.raw?200:502),usage:result?.usage,ms:result?.ms};
+         if(candidateRoute!=="subscription"&&typeof result?.raw==="string"){
+           for(const row of JSON.parse(encoded).memory?.recollections??[]){
+             if(row.text)await journal(io,"recall",{iteration,memoryId:row.id,revision:row.revision,mode:"context"});
+           }
+         }
          custom(candidate,result);
        }catch(e){
          custom(candidate);
@@ -686,6 +691,7 @@ export async function think(env,io,job){
          if(receipt.state!=="uncertain"&&(result?.sent>0||result?.notified===false))partial=true;
        }
        if(d.action==="model")custom(d,result);
+       if(d.action==="memory"&&(result?.memory||result?.matches?.length||result?.memories?.length))stats.recalls++;
        if(d.action==="sql"&&/^\s*select\b[\s\S]*\bliving_memory\b/i.test(d.sql)&&(result?.rows??result)?.length)stats.recalls++;
        if(d.action==="worker"||d.action==="patch"){
          const status=result?.value?.status;
