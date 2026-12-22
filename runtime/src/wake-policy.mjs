@@ -1,3 +1,4 @@
+export const defaultWakeMs=7_200_000;
 export const coalesceMs=1500;
 const policyTimeoutMs=2500;
 export const wakeCauses=["scheduled","telegram_reactive","external_reactive","agent_schedule","retry","operator","backlog","recovery","continuation"];

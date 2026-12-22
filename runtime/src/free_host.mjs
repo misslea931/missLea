@@ -1,4 +1,4 @@
-import {groqModels,infer,privateInferenceRoutes,subscriptionOnly} from "./llm-router.mjs";
+import {defaultGemma as gemmaModel,groqModels,infer,privateInferenceRoutes,subscriptionOnly} from "./llm-router.mjs";
 import {executionWindow,inferenceDeadline,astraOwnerInput,partitionSubscriptionInputs,autonomousDue,hasLocalSubscription,historicalSubscriptionInput,localAstraWake,localSubscriptionCall,subscriptionEvidence,subscriptionProvider,subscriptionSources} from "./astra-route.mjs";
 import {benchmarkAdmission} from "./benchmark-admission.mjs";
 export {infer} from "./llm-router.mjs";
@@ -19,7 +19,7 @@ import {setupLifecycle,claimInputs,classifyPriorInputs,recoverInterrupted,recove
  sealIntents,readSealedIntent,openIntent,readInput,readWaitingTelegram,sealCheckpoint,persistCheckpoint,resumeExecution,
  sealWorkingNote,readWorkingNote,workingNotePage,unseenWakeInputs,handoffLifetime,inputLifetime,inputView,sealResult,openResult,readSealedResult,pageWork,
  openIntentJson,expandWork,claimDelivery,switchExecutionScope,supersedeScope} from "./lifecycle.mjs";
-import {claimWakeClock,rearmLegacyWait,claimWakeRouteRetries,discardDequeuedWakeRoutes,expectedWakeAlarm,finishWakeRouteRetry,finishWakeSchedule,
+import {defaultWakeMs as idle,claimWakeClock,rearmLegacyWait,claimWakeRouteRetries,discardDequeuedWakeRoutes,expectedWakeAlarm,finishWakeRouteRetry,finishWakeSchedule,
  isDirectTelegramMessage,pruneWakeIngress,queueWakeRouteRetry,resolveWakeRoute,routeAcceptedWake,saveWakeIngress,scheduleWake,
  setupWakeIngress,takeWakeTrigger,wakeIngress,wakeRouteRetryAt} from "./wake-policy.mjs";
 import {accountCloudflareInference,gemmaNeurons,reserveCloudflareInference} from "./inference-budget.mjs";
@@ -35,13 +35,12 @@ const dialogPeer=`coalesce(json_extract(updates.payload,'$.message.chat.id'),jso
  json_extract(updates.payload,'$.callback_query.message.chat.id'),wake_replies.chat_id)`;
 const formatKey="core-decision-formats-v1";
 const intentKey=env=>derivePrivateKey(env.DEMO_ADMIN_TOKEN,"misslea-execution-intents-v1","ledger/aes-v1");
-const idle=7200000,mailDefault=120000;
+const mailDefault=120000;
 const watchdogMs=executionWindow.watchdog;
 const segmentLimits={milliseconds:watchdogMs-2*executionWindow.cleanup-executionWindow.tool};
 const firstSegmentDelay=1500;
 const maxSegmentDelay=300000;
 const dayMs=86400000;
-const gemmaModel="@cf/google/gemma-4-26b-a4b-it";
 const segmentTimedOut=Symbol("segment_watchdog");
 const bytes=new TextEncoder();
 // Optional owner-local readings must not delay the foreground decision when

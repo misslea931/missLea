@@ -1,9 +1,6 @@
-// Workers Free enforces a 10,000-Neuron account ceiling at midnight UTC.
-// One ledger tracks foreground and Dreaming confirmed costs without treating
-// failed calls' worst-case estimates as actual billing.
+// The provider owns quota admission. Estimates are accounting evidence only.
 const dayMs=86_400_000;
 const reservationLifetime=120_000;
-const freeNeurons=10_000;
 const finite=value=>typeof value==="number"&&Number.isFinite(value)&&value>=0;
 const count=value=>Number.isSafeInteger(value)&&value>=0;
 export const gemmaNeurons=(input,output)=>(9091*input+27273*output)/1_000_000;
@@ -57,24 +54,14 @@ function reportReserved(daily){
  daily.probeNeuronsReserved=reservedNeurons(daily,"probe");
 }
 function snapshot(daily){
- return {limit:freeNeurons,foregroundNeurons:daily.foregroundNeurons,dreamNeurons:daily.dreamNeurons,probeNeurons:daily.probeNeurons,
+ return {foregroundNeurons:daily.foregroundNeurons,dreamNeurons:daily.dreamNeurons,probeNeurons:daily.probeNeurons,
    reservedNeurons:daily.foregroundNeuronsReserved+daily.dreamNeuronsReserved+daily.probeNeuronsReserved,
    unconfirmedEstimate:daily.foregroundNeuronsUnconfirmed+daily.dreamNeuronsUnconfirmed+daily.probeNeuronsUnconfirmed};
 }
 
 export function reserveCloudflareInference(daily,now,id,estimate,activity="foreground"){
  prepare(daily,now);
- const actual=daily.foregroundNeurons+daily.dreamNeurons+daily.probeNeurons;
  if(daily.foregroundQuotaRetryAt>now)return {status:429,retryAt:daily.foregroundQuotaRetryAt,resource:"provider_daily_neurons",budget:snapshot(daily)};
- if(actual>=freeNeurons)return {status:429,retryAt:reset(now),resource:"daily_neurons",budget:snapshot(daily)};
- // An active, concurrent request may still spend the remaining allowance.
- // Once that request completes or expires, the reservation is reconciled.
- const outstanding=daily.foregroundNeuronsReserved+daily.dreamNeuronsReserved+daily.probeNeuronsReserved;
- if(actual+outstanding>=freeNeurons){
-   const retryAt=Math.min(...Object.values(daily.foregroundInferenceReservations)
-     .filter(entry=>!entry.expired).map(entry=>entry.at+reservationLifetime));
-   return {status:429,retryAt,resource:"inference_pending",budget:snapshot(daily)};
- }
  daily.foregroundInferenceReservations[id]={at:now,estimate,activity};
  reportReserved(daily);
  return {id};
@@ -101,7 +88,7 @@ export function accountCloudflareInference(daily,now,id,result,gemma,activity="f
    daily[activity+"UnconfirmedCalls"]++;
  }
  if(result?.status===429&&["daily_neurons","provider_daily_neurons"].includes(result.resource))
-   daily.foregroundQuotaRetryAt=reset(now);
+   daily.foregroundQuotaRetryAt=Number.isSafeInteger(result.retryAt)&&result.retryAt>now?result.retryAt:reset(now);
  return {activity,accounting:actual!==undefined?"actual":rejected?"rejected":"unconfirmed",estimatedNeurons:entry.estimate,
    ...(actual!==undefined?{neurons:actual}:{}),budget:snapshot(daily)};
 }

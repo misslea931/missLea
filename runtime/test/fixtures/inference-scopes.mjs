@@ -60,20 +60,20 @@ export class PrivacyFixture extends Fixture{
      data:{id,thread:"thread-private-fixture",sender:"mail-private-fixture@example.test"}});
    await this.mutate((state,now)=>{
      state.daily.foregroundNeuronsAccounting=2;
-     state.daily.foregroundNeurons=10000;
+     state.daily.foregroundQuotaRetryAt=Date.now()+3_600_000;
      scheduleWake(state,now+100,"scheduled");
    });
  }
  async restoreCloudflare(){
    return this.mutate((state,now)=>{
-     state.daily.foregroundNeurons=0;
+     delete state.daily.foregroundQuotaRetryAt;
      for(const id of Object.keys(state.pending.scopeTimes))state.pending.scopeTimes[id]=now;
      state.pending.providerRevision=(state.pending.providerRevision??0)+1;
      scheduleWake(state,now+100,"continuation");
    });
  }
  async exhaustCloudflare(){
-   return this.mutate(state=>{state.daily.foregroundNeuronsAccounting=2;state.daily.foregroundNeurons=10000;});
+   return this.mutate(state=>{state.daily.foregroundNeuronsAccounting=2;state.daily.foregroundQuotaRetryAt=Date.now()+3_600_000;});
  }
  async parkAsLegacy(){
    const state=await this.ctx.storage.get(stateKey);

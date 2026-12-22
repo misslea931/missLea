@@ -1,7 +1,7 @@
 import {currentCognitiveSnapshot} from "./cognitive-view.mjs";
 import {groqModels,subscriptionOnly} from "./llm-router.mjs";
 import {hasLocalSubscription} from "./astra-route.mjs";
-import {wakeCauses} from "./wake-policy.mjs";
+import {defaultWakeMs as idle,wakeCauses} from "./wake-policy.mjs";
 
 const scope="runtime";
 const timestamp=value=>Number.isSafeInteger(value)&&value>=0;
@@ -11,7 +11,6 @@ const outcomes=new Set(["no_action","acted","unrecognized","decision_error","exe
 const routes=new Set(["cloudflare","gemini","groq","custom","subscription"]);
 const platforms=new Set(["win32","linux","darwin","freebsd","openbsd","aix","sunos"]);
 const modes=new Set(["foreground","wake"]);
-const idle=7200000;
 
 // All fields below are allowlisted local observations. No text from dialogue,
 // memory, remote results, editable configuration, or credentials can enter
