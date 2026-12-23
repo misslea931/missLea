@@ -179,15 +179,15 @@ test("the initiating event and pending references survive large histories and re
  const built=buildContext({job:{messages,segment:{index:2,triggerEventIds:["telegram:4"]},sequence:62},iteration:19,
    events,decisions:[],receipts,history:[],memories:[],system:"Prompt. ".repeat(1200),
    candidate:{provider:"cloudflare"},progress:{withoutProgress:15,repeatedReads:17,workingNote:note}});
- const {situation,work}=JSON.parse(built.encoded);
+ const {currentInput:situation,situation:present,work,workingNote}=JSON.parse(built.encoded);
  assert.ok(built.inputBytes<=built.maxRequestBytes);
  assert.deepEqual(built.visibleInputIds,messages.map(message=>message.inputId));
  assert.equal(situation.newEvents[0].text,messages[3].text);
- assert.equal(work.progress.workingNote,note);
+ assert.equal(workingNote,note);
  assert.equal(work.progress.repeatedReads,17);
  assert.ok(work.receipts.some(receipt=>receipt.action==="reply"&&receipt.delivered.text==="I am considering it."));
  assert.ok(work.receipts.filter(receipt=>receipt.observation?.kind==="reused").length<=1);
- assert.equal(situation.segment.index,2);
+ assert.equal(present.segment.index,2);
  assert.equal(situation.pendingEvents.length,3);
  assert.ok(situation.pendingEvents.every(event=>event.text||event.textRef));
  assert.ok(built.quietEligibleInputIds.includes("telegram:4"));

@@ -79,11 +79,12 @@ async function clock(db,options){
  const experience=options.experience??await db.prepare("SELECT material_count FROM experience_meta WHERE id=1").first("material_count");
  return {experience,now:options.now??Date.now()};
 }
+const providerRestriction=`(m.sensitivity='restricted' OR EXISTS(SELECT 1 FROM living_memory_sources s JOIN experience_stream x ON x.id=s.event_id
+  WHERE s.memory_id=m.id AND x.origin='external' AND json_extract(x.compact,'$.provenance') IS NOT 'independent'))`;
 const provenance=`COALESCE((SELECT json_group_array(json_object('id',event_id,'revision',revision,'role',role))
  FROM (SELECT event_id,revision,role FROM living_memory_sources WHERE memory_id=m.id
  ORDER BY revision DESC,event_id)),'[]') AS sources,
- (m.sensitivity='restricted' OR EXISTS(SELECT 1 FROM living_memory_sources s JOIN experience_stream x ON x.id=s.event_id
-  WHERE s.memory_id=m.id AND x.origin='external' AND json_extract(x.compact,'$.provenance') IS NOT 'independent')) AS provider_restricted`;
+ ${providerRestriction} AS provider_restricted`;
 function record(row,stamp,full=false){
  const {id,revision,kind,content,origin,sensitivity,confidence,significance,accessibility,stability,fidelity}=row;
  const view={id,revision,kind,text:content,origin,confidence,significance,accessibility,
@@ -121,16 +122,107 @@ async function adjacent(db,stamp,seeds,limit,options={}){
  ), neighbors AS (
    SELECT p.*,c.id AS cue,CASE WHEN p.source=c.id THEN p.target ELSE p.source END AS other
    FROM paths p JOIN cues c ON c.id=p.source OR c.id=p.target
+   ${options.counterOnly?"WHERE p.type='contradicts'":""}
  ), ranked AS (
    SELECT *,row_number() OVER (PARTITION BY other ORDER BY weight DESC,confidence DESC,cue,type) AS n
    FROM neighbors WHERE other NOT IN (SELECT id FROM cues)
  )
  SELECT m.*,${provenance},e.cue,e.type,e.weight,e.source,e.target
  FROM ranked e JOIN available m ON m.id=e.other WHERE e.n=1 AND m.sensitivity='private' AND ${excluded}
+ ${options.contextOnly?`AND NOT ${providerRestriction}`:''}
  ORDER BY e.weight DESC,e.confidence DESC,m.seq DESC LIMIT ?`,
  JSON.stringify(seeds),JSON.stringify(options.excludeSourceIds??[]),limit);
  return edges.map(r=>({...preview(r,stamp,options),association:{cue:r.cue,source:r.source,target:r.target,type:r.type,weight:r.weight}}));
 }
+// A single opportunity belongs to a logical wake. A technical continuation,
+// provider retry or additional thought does not buy another draw.
+export function recallOpportunity(elapsed,random=Math.random){
+ if(!Number.isFinite(elapsed)||elapsed<=0)return null;
+ // Initial calibration: a 12% chance over one elapsed day.
+ const probability=-Math.expm1(Math.log1p(-.12)*elapsed/day);
+ return random()<probability?random():null;
+}
+
+const tokens=text=>new Set(text.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}]+/gu)??[]);
+const drawWeight=row=>.05+row.current_strength*(1+row.significance);
+
+// Use the functional projection only. Match independent sources before filling
+// the ordinary scope from intrinsic accessibility. One scan supplies term
+// frequencies and the optional weighted draw; no new persistent index.
+export async function contextRecall(db,{cues={},excludeSourceIds=[],draw,...options}={}){
+ const stamp=await clock(db,options);
+ const scope=(await memoryPolicy(db)).scope,limit=scopes[scope].cap;
+ const signals=["input","world","thought","experience","dialogue"].flatMap(name=>{
+   const text=cues[name];
+   if(typeof text!=="string"||!text.trim())return [];
+   return [{name,terms:tokens(text)}];
+ });
+ const wanted=new Set(signals.flatMap(s=>[...s.terms])),frequency=new Map(),pool=[];
+ const eligible=`m.sensitivity='private' AND m.current_strength>0 AND ${excluded} AND NOT ${providerRestriction}`;
+ const excludedIds=JSON.stringify(excludeSourceIds);
+ // Page the D1 transport, never truncate the accessible population at a page boundary.
+ let before=Number.MAX_SAFE_INTEGER;
+ for(;;){
+   const page=await rows(db,`${lifetime(stamp,{seedsOnly:true})}
+     SELECT m.id,m.seq,m.content,m.revision,m.current_strength,m.significance,m.accessibility
+     FROM available m WHERE m.seq<? AND ${eligible} ORDER BY m.seq DESC LIMIT 128`,before,excludedIds);
+   for(const {content,...m} of page){
+     const hits=wanted.size?[...tokens(content)].filter(w=>wanted.has(w)):[];
+     for(const w of hits)frequency.set(w,(frequency.get(w)??0)+1);
+     pool.push({...m,hits,rank:m.accessibility+m.significance*.7+m.current_strength*.35});
+   }
+   if(page.length<128)break;
+   before=page.at(-1).seq;
+ }
+ if(!pool.length)return [];
+ pool.sort((a,b)=>b.rank-a.rank||b.seq-a.seq);
+ const queues=signals.map(({name,terms})=>pool.map(m=>({m,name,
+   score:m.hits.reduce((score,w)=>score+(terms.has(w)?Math.log((1+pool.length)/(.5+frequency.get(w))):0),0)}))
+   .filter(x=>x.score>0).sort((a,b)=>b.score-a.score).slice(0,limit));
+ const direct=new Map();
+ for(let depth=0;depth<limit;depth++)for(const q of queues){
+   const x=q[depth];
+   if(x&&!direct.has(x.m.id)&&direct.size<limit)direct.set(x.m.id,x.name);
+ }
+ const roots=[...new Set(queues.filter(q=>q.length).map(q=>q[0].m.id))];
+ for(const m of pool)if(direct.size<limit&&!direct.has(m.id))direct.set(m.id,"accessible");
+ const revisions=pool.filter(x=>direct.has(x.id)).map(({id,revision})=>[id,revision]);
+ const projected=await rows(db,`${lifetime(stamp,{seedsOnly:true})}
+   SELECT m.*,${provenance} FROM available m WHERE ${eligible} AND (m.id,m.revision) IN
+     (SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?))`,
+   excludedIds,JSON.stringify(revisions));
+ const byId=new Map(projected.map(m=>[m.id,{...record(m,stamp),via:direct.get(m.id)}]));
+ const cuesFound=roots.filter(id=>byId.has(id));
+ const linkOptions={wholeRecords:true,contextOnly:true,excludeSourceIds};
+ const neighbors=scope==="minimal"||!cuesFound.length?[]:await adjacent(db,stamp,cuesFound,limit,linkOptions);
+ // A remembered intention and its later reconsideration have no special
+ // status. Check a reached neighbor for counterevidence just like any other node.
+ const reached=neighbors.map(x=>x.id);
+ const corrections=reached.length?(await adjacent(db,stamp,reached,limit,{...linkOptions,counterOnly:true}))
+   .filter(x=>x.association.type==="contradicts"&&!cuesFound.includes(x.id)):[];
+ const selected=new Map();
+ const offer=m=>{if(m&&selected.size<limit&&!selected.has(m.id))selected.set(m.id,m);};
+ for(const id of cuesFound)offer(byId.get(id));
+ for(const m of neighbors){
+   if(!selected.has(m.association.cue))continue;
+   offer({...m,via:"association"});
+   for(const correction of corrections)if(correction.association.cue===m.id&&selected.has(m.id))
+     offer({...correction,via:"association"});
+ }
+ for(const id of direct.keys())offer(byId.get(id));
+ if(Number.isFinite(draw)&&draw>=0&&draw<1){
+   const others=pool.filter(x=>!selected.has(x.id));
+   let at=others.reduce((sum,m)=>sum+drawWeight(m),0)*draw;
+   const hit=others.find(m=>(at-=drawWeight(m))<0);
+   if(hit){
+     const [item]=await rows(db,`${lifetime(stamp,{seedsOnly:true})} SELECT m.*,${provenance}
+       FROM available m WHERE ${eligible} AND m.id=? AND m.revision=?`,excludedIds,hit.id,hit.revision);
+     if(item)selected.set(item.id,{...record(item,stamp),via:"spontaneous"});
+   }
+ }
+ return [...selected.values()];
+}
+
 export async function searchMemory(db,options={}){
  const stamp=await clock(db,options);
  const scope=options.scope??(await memoryPolicy(db)).scope;
@@ -176,7 +268,7 @@ function initial(d,stamp,origin){
    gist:d.gist??null};
 }
 
-export function dreamMemoryStatements(db,{id,content,gist,sourceIds,parents=[],links=[],interpretation=false,
+export function dreamMemoryStatements(db,{id,content,gist,sourceIds,parents=[],contextIds=[],contextParents=[],links=[],interpretation=false,
  stability,experience,now,observedAt,guard,purgeEpoch}){
  if(!key(id)||!nonempty(content)||!Array.isArray(sourceIds)||!(sourceIds.length||parents.length)||
    !sourceIds.every(key)||!parents.every(key)||!integer(purgeEpoch)||purgeEpoch<0)throw Error("invalid dream memory basis");
@@ -191,7 +283,9 @@ export function dreamMemoryStatements(db,{id,content,gist,sourceIds,parents=[],l
    (memory_id,event_id,revision,role)
    SELECT ?,value,1,'evidence' FROM json_each(?) WHERE changes()=1
    UNION ALL SELECT ?,s.event_id,1,'context' FROM living_memory_sources s JOIN json_each(?) j ON j.value=s.memory_id
-   WHERE changes()=1`,id,JSON.stringify(uniqueSources),id,JSON.stringify(parents))];
+   WHERE changes()=1
+   UNION ALL SELECT ?,value,1,'context' FROM json_each(?) WHERE changes()=1`,
+   id,JSON.stringify(uniqueSources),id,JSON.stringify([...new Set([...parents,...contextParents])]),id,JSON.stringify(contextIds))];
  if(links.length)statements.push(stmt(db,`INSERT OR IGNORE INTO living_memory_edges
    (source,target,type,weight,confidence,born_at,experience_anchor)
    SELECT ?,json_extract(value,'$.to'),json_extract(value,'$.type'),coalesce(json_extract(value,'$.weight'),.5),.5,?,?

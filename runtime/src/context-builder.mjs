@@ -380,7 +380,7 @@ export function shareContent(selection){
 }
 
 function selectContext({job,iteration,events,decisions,receipts,history,memories,system,candidate,serializeRequest,
- evidenceSystem,restrictedContext,reduction=1,progress,cognitiveSnapshot},extra=0){
+ evidenceSystem,restrictedContext,reduction=1,progress,cognitiveSnapshot,cognitiveExpected,cognitiveReader},extra=0){
  const route=candidate.profile||candidate.origin||candidate.handle?"custom":candidate.provider;
  const configured=candidate.contextBytes;
  const serialize=serializeRequest??(encoded=>requestBody(route,system,encoded,candidate.model));
@@ -416,22 +416,7 @@ function selectContext({job,iteration,events,decisions,receipts,history,memories
      openInputsOmitted:job.openWork?.length||undefined,openInputsBefore:job.openWorkBefore??undefined},
    history:{pastDialogue:[],omitted:history.length},
    memory:{recollections:[],omitted:memories.length}};
- // Reserve the first view before filling optional history. It stays separate
- // from trusted host measurements and never becomes an input or open work.
- if(subscription&&job.subscriptionMode&&job.subscriptionOnly&&!restrictedContext&&iteration===1){
-   const world=cognitiveSnapshot?.world??{coverage:"World cache unavailable",cards:[],...clockView(Date.now())};
-   const own=memories.find(m=>m.origin==="deliberate"&&!m.providerRestricted&&!m.partial&&m.text&&m.sensitivity!=="restricted");
-   const self={...world.self,...(own?{recollection:{id:own.id,revision:own.revision,kind:own.kind,
-     excerpt:Array.from(own.text.slice(0,200)).slice(0,155).join("")}}:{})};
-   const remaining=evidenceCeiling-bytes(JSON.stringify(measure(JSON.stringify(context))));
-   const choices=[{...world,self},{...world,cards:world.cards.slice(0,2)},
-     {...world,self:undefined,cards:world.cards.slice(0,1)}];
-   for(const view of choices){
-     const safe=protectInference(view);
-     if(size(safe)+24<=remaining/3){context.world=safe;break;}
-   }
- }
- const frame=bytes(JSON.stringify(measure(JSON.stringify(context))));
+ const frame=bytes(JSON.stringify(measure(JSON.stringify(present(context)))));
  let room=Math.max(0,evidenceCeiling-frame+extra);
  const referenceBytes=events.reduce((sum,event)=>sum+size(inputReference(event))+1,0);
  const currentReceipt=receipts.length?size(receiptReference(receipts.at(-1),false))+1:0;
@@ -445,14 +430,6 @@ function selectContext({job,iteration,events,decisions,receipts,history,memories
    context.situation[field].push(entry);
  }
  room-=fitProgress(note.progress,context.work,Math.max(0,room-currentReceipt));
- if(job.openWork?.length){
-   const {items,used}=selectOpenWork(job.openWork,room,subscription);
-   if(items.length){
-     context.work.openInputs=items;
-     context.work.openInputsOmitted=job.openWork.length-items.length;
-     room-=used+32;
-   }
- }
  const newestReceipt=receipts.findLast(receipt=>receipt.result!==undefined&&receipt.observation?.kind==="changed")??
    receipts.findLast(receipt=>receipt.result!==undefined&&receipt.observation?.kind!=="reused");
  const recentDelivery=receipts.findLast(receipt=>receipt.delivered);
@@ -465,7 +442,64 @@ function selectContext({job,iteration,events,decisions,receipts,history,memories
  const receiptFloor=essentials.reduce((sum,item)=>sum+size(receiptReference(item,false))+1,0);
  const carriedWork=latest(previous.receipts);
  const carryFloor=carriedWork.length?size(priorChoices(carriedWork[0],priorRoute).at(-1))+1:0;
- const aboveCarry=()=>Math.max(0,room-carryFloor);
+ // The size of an actual witness, not a byte share, determines what can be
+ // reserved alongside the current input, note, work references and recent thread.
+ const normal=memories.filter(row=>row.via!=="spontaneous");
+ const chance=memories.find(row=>row.via==="spontaneous");
+ const lastDialogue=newestTurn?size(historyReference(newestTurn))+1:0;
+ let trace=normal[0]?size(memoryReference(normal[0]))+1:0;
+ const free=()=>Math.max(0,room-receiptFloor-carryFloor-lastDialogue-trace);
+ if(subscription&&job.subscriptionMode&&job.subscriptionOnly&&!restrictedContext&&iteration===1){
+   const world=cognitiveSnapshot?.world??{coverage:"World cache unavailable",cards:[],...clockView(job.now??Date.now())};
+   const own=normal.find(m=>m.origin==="deliberate"&&!m.providerRestricted&&!m.partial&&m.text&&m.sensitivity!=="restricted");
+   const self={...world.self,...(own?{recollection:{id:own.id,revision:own.revision,kind:own.kind,
+     excerpt:Array.from(own.text.slice(0,200)).slice(0,155).join("")}}:{})};
+   const choices=[{...world,self},world,...world.cards.map((_,i)=>({...world,self:undefined,cards:world.cards.slice(0,world.cards.length-1-i)}))];
+   for(const view of choices){
+     const safe=protectInference(view),cost=fieldSize("world",safe);
+     if(cost<=free()){context.world=safe;room-=cost;break;}
+   }
+ }
+ if(cognitiveExpected||cognitiveSnapshot){
+   const describe=view=>protectInference(cognitiveReader?{...view,reader:cognitiveReader}:view);
+   const cost=view=>fieldSize("observations",describe(view));
+   let view;
+   try{
+     if(cognitiveSnapshot)view=projectCognitiveView(cognitiveSnapshot,{budget:free(),measure:cost});
+   }catch{}
+   const selected=view?describe(view):{unavailable:true};
+   const used=fieldSize("observations",selected);
+   if(used<=free()){context.observations=selected;room-=used;}
+ }
+ // Keep the first recollection readable when it fits alongside the latest
+ // turn and the current evidence. A long memory can still fall back to its ID.
+ if(normal[0]&&(!normal[0].partial||normal[0].fidelity==="fragment")){
+   const whole=size(normal[0])+1;
+   const turn=newestTurn?size(newestTurn)+1:0;
+   if(whole+turn+receiptFloor+carryFloor<=room)trace=whole;
+ }
+ // Select the latest episodes first. Preserve causal identifiers and restore
+ // chronological order for presentation. Expiration belongs to Experience.
+ const recent=cognitiveSnapshot?.recentExperience;
+ if(recent?.length){
+   const entries=[];
+   const overhead=fieldSize("recentExperience",[])+fieldSize("omittedExperience",recent.length);
+   const used=append(latest(recent),entries,free()-overhead,row=>[row]);
+   if(entries.length){
+     context.history.recentExperience=entries.reverse();
+     context.history.omittedExperience=recent.length-entries.length;
+     room-=used+overhead;
+   }
+ }
+ if(job.openWork?.length){
+   const {items,used}=selectOpenWork(job.openWork,free(),subscription);
+   if(items.length){
+     context.work.openInputs=items;
+     context.work.openInputsOmitted=job.openWork.length-items.length;
+     room-=used+32;
+   }
+ }
+ const aboveCarry=()=>Math.max(0,room-carryFloor-trace);
  const anchorCapacity=()=>Math.floor(Math.max(0,aboveCarry()-receiptFloor)*reduction);
  const includedHistory=new Set();
  const addExact=(item,target,selected)=>{
@@ -494,10 +528,10 @@ function selectContext({job,iteration,events,decisions,receipts,history,memories
    })}]);
  context.work.receipts.sort((a,b)=>a.iteration-b.iteration||a.index-b.index);
  context.work.decisions.reverse();
- const carryBudget=room;
+ const carryBudget=Math.max(0,room-trace);
  const usedCarry=append(carriedWork,context.work.previous.actions,carryBudget,row=>priorChoices(row,priorRoute));
  room-=usedCarry;
- room-=append(latest(previous.decisions),context.work.previous.decisions,room,item=>[item]);
+ room-=append(latest(previous.decisions),context.work.previous.decisions,Math.max(0,room-trace),item=>[item]);
  const carryOrder=new Map(previous.receipts.map((row,index)=>[row.id,index]));
  context.work.previous.actions.sort((a,b)=>carryOrder.get(a.id)-carryOrder.get(b.id));
  context.work.previous.decisions.reverse();
@@ -505,13 +539,15 @@ function selectContext({job,iteration,events,decisions,receipts,history,memories
  room=Math.floor(room*reduction);
  // Alternate available records. No class receives a fixed byte share or a guaranteed slot.
  const turns=recentHistory.filter(row=>!includedHistory.has(row));
- for(let i=0;room>0&&i<Math.max(turns.length,memories.length);i++){
+ for(let i=0;room>0&&i<Math.max(turns.length,normal.length);i++){
+   if(normal[i])room-=append([normal[i]],context.memory.recollections,room,
+     row=>row.partial&&row.fidelity!=="fragment"?[memoryReference(row)]:[row,memoryReference(row)]);
    if(turns[i])room-=append([turns[i]],context.history.pastDialogue,room,row=>[row,historyReference(row)]);
-   if(memories[i])room-=append([memories[i]],context.memory.recollections,room,
-     row=>row.partial?[memoryReference(row)]:[row,memoryReference(row)]);
  }
  // Held work stays addressable. Optional excerpts use only residual space
  // after current inputs, evidence, recent dialogue and recollections.
+ // A spontaneous offer can disappear without displacing another recollection.
+ if(chance&&chance.text&&!normal.some(m=>m.id===chance.id))room-=append([chance],context.memory.recollections,room,row=>[row]);
  if(subscription)fillOpenPreviews(job.openWork,context.work.openInputs,room);
  context.history.pastDialogue.sort((a,b)=>a.dialogSeq-b.dialogSeq);
  const memoryOrder=new Map(memories.map((row,index)=>[row.id,index]));
@@ -543,13 +579,27 @@ function selectContext({job,iteration,events,decisions,receipts,history,memories
    visibleInputIds,quietEligibleInputIds};
 }
 
+const fieldSize=(key,value)=>size({[key]:value})-1;
+
+// Packing order and event time are independent of the order in which the
+// reader encounters them. The protocol and catalog precede this entire object.
+function present(c){
+ const {newEvents,pendingEvents,omitted,...situation}=c.situation;
+ const {previous,progress,...current}=c.work;
+ const {workingNote,workingNotePage,...counters}=progress??{};
+ return {history:c.history,work:{previous,...current,progress:progress?counters:undefined},
+   content:c.content,privateContent:c.privateContent,memory:c.memory,situation,world:c.world,
+   observations:c.observations,workingNote,workingNotePage,
+   currentInput:newEvents.length||pendingEvents.length||omitted?{newEvents,pendingEvents,omitted}:undefined};
+}
+
 export function buildContext(input){
  const encode=selection=>{
    const {context,serialize,...coverage}=selection;
    const shared=shareContent(protectInference(context));
-   const encoded=JSON.stringify(shared.context);
+   const encoded=JSON.stringify(present(shared.context));
    const inputBytes=bytes(JSON.stringify(serialize(encoded)));
-   const duplicateBytes=Math.max(0,bytes(JSON.stringify(serialize(JSON.stringify(context))))-inputBytes);
+   const duplicateBytes=Math.max(0,bytes(JSON.stringify(serialize(JSON.stringify(present(context)))))-inputBytes);
    return {encoded,inputBytes,...coverage,fidelity:{...coverage.fidelity,
      textReferences:shared.textReferences,argumentReferences:shared.argumentReferences,duplicateBytes,reinvestedBytes:0}};
  };
@@ -562,40 +612,7 @@ export function buildContext(input){
      selected=expanded;
    }
  }
- return appendCognitiveView(selected,input);
-}
-
-// The existing selection is immutable here. Its input, note, continuity and
-// receipt guarantees therefore hold even when a new observation cannot fit.
-function appendCognitiveView(selected,input){
- if(!input.cognitiveExpected&&!input.cognitiveSnapshot)return selected;
- const route=input.candidate.profile||input.candidate.origin||input.candidate.handle?"custom":input.candidate.provider;
- const serialize=input.serializeRequest??(encoded=>requestBody(route,input.system,encoded,input.candidate.model));
- const measure=typeof input.evidenceSystem==="string"?
-   encoded=>requestBody("cloudflare",input.evidenceSystem,encoded):serialize;
- const normalizedBytes=bytes(JSON.stringify(measure(selected.encoded)));
- const context=JSON.parse(selected.encoded);
- const budget=Math.min(selected.maxRequestBytes-selected.inputBytes,selected.evidenceCeiling-normalizedBytes);
- if(budget<=0)return selected;
- const describe=view=>input.cognitiveReader?{...view,reader:input.cognitiveReader}:view;
- const encode=view=>JSON.stringify({...context,observations:protectInference(describe(view))});
- const cost=view=>{
-   const encoded=encode(view);
-   return Math.max(bytes(JSON.stringify(describe(view))),bytes(JSON.stringify(serialize(encoded)))-selected.inputBytes,
-     bytes(JSON.stringify(measure(encoded)))-normalizedBytes);
- };
- let view;
- try{
-   if(input.cognitiveSnapshot)view=projectCognitiveView(input.cognitiveSnapshot,{budget,measure:cost});
- }catch{}
- // A missing frame is distinct from an authoritative view with no observations.
- if(!view){
-   view={unavailable:true};
-   if(cost(view)>budget)return selected;
- }
- const encoded=encode(view),inputBytes=bytes(JSON.stringify(serialize(encoded)));
- if(inputBytes>selected.maxRequestBytes||bytes(JSON.stringify(measure(encoded)))>selected.evidenceCeiling)return selected;
- return {...selected,encoded,inputBytes};
+ return selected;
 }
 
 // Store what was selected, not another copy of the private dialogue. Stable
@@ -605,18 +622,44 @@ export function contextCoverage(encoded){
  const text=row=>row.detailsOmitted?"reference":typeof row.text==="string"||row.textRef!==undefined?"text":"metadata";
  return {
    ...(c.world?{world:{asOf:c.world.asOf,objects:c.world.cards.map(({id,revision,lane})=>({id,revision,lane}))}}:{}),
-   inputs:[...c.situation.newEvents,...c.situation.pendingEvents].map(row=>({id:row.inputId,coverage:text(row),role:row.role})),
+   inputs:[...(c.currentInput?.newEvents??[]),...(c.currentInput?.pendingEvents??[])].map(row=>({id:row.inputId,coverage:text(row),role:row.role})),
    history:c.history.pastDialogue.map(row=>({dialogSeq:row.dialogSeq,id:row.inputId,role:row.role,coverage:text(row),
      open:row.workOpen,afterActiveInput:row.afterActiveInput})),
-   memories:c.memory.recollections.map(row=>({id:row.id,revision:row.revision,coverage:text(row)})),
+   memories:c.memory.recollections.map(row=>({id:row.id,revision:row.revision,coverage:text(row),via:row.via,fidelity:row.fidelity})),
    receipts:[...c.work.receipts,...c.work.previous.actions].map(row=>({id:row.actionId??row.id,state:row.state,
      result:row.result!==undefined?(row.resultDetailOmitted?"partial":"whole"):row.resultDetailOmitted||row.detailsOmitted?"reference":undefined})),
-   workingNote:typeof c.work.progress?.workingNote==="string",
+   workingNote:typeof c.workingNote==="string",
+   recentExperience:c.history.recentExperience?.map(({wake,sequence,title})=>({wake,sequence,title:typeof title==="string"}))??[],
    openInputs:c.work.openInputs?.map(row=>({id:row.inputId,state:row.workState,preview:typeof row.preview==="string"})),
    openInputsOmitted:c.work.openInputsOmitted,openInputsBefore:c.work.openInputsBefore,
    ...(c.observations?{observations:c.observations.unavailable?{unavailable:true}:
      {asOf:c.observations.asOf,records:c.observations.records?.length,omitted:c.observations.omitted}}:{})
  };
+}
+
+// A trace selection is not a delivery. Call only on the final protected
+// context and a matching response. Multiple projections of the same revision
+// in one request are one exposure, retaining the most complete visible form.
+export function memoryExposures(c){
+ const visible=new Map();
+ function add(row,via,excerpt=false){
+   const text=excerpt?row?.excerpt:row?.text;
+   if(!row?.id||!Number.isSafeInteger(row.revision)||row.detailsOmitted||typeof text!=="string"||
+      !text.trim()||text.includes("[redacted]")||row.providerRestricted)return;
+   const key=JSON.stringify([row.id,row.revision]);
+   const form=excerpt?"excerpt":row.fidelity??(row.partial?"fragment":"full");
+   const prior=visible.get(key);
+   if(prior&&(prior.form==="full"||form==="excerpt"||prior.form===form))return;
+   visible.set(key,{memoryId:row.id,revision:row.revision,mode:"context",form,via,characters:Array.from(text).length});
+ }
+ for(const row of c.memory?.recollections??[])add(row,row.via??"accessible");
+ add(c.world?.self?.recollection,"self",true);
+ for(const r of [...(c.work?.receipts??[]),...(c.work?.previous?.actions??[])]){
+   if(r.action!=="memory"||r.state!=="confirmed"||r.resultDetailOmitted||r.detailsOmitted)continue;
+   add(r.result?.memory,"tool");
+   for(const row of Array.isArray(r.result?.matches)?r.result.matches:[])add(row,"tool");
+ }
+ return [...visible.values()];
 }
 
 // Namespace diagnostics use only identifiers actually offered in the semantic
@@ -654,10 +697,10 @@ export function checkContextFidelity(){
    decisions:[],receipts:[latest,large],history:[{dialogSeq:1,text:repeated},{dialogSeq:2,text:repeated}],memories:[],system:"fidelity canary",
    candidate:{provider:"gemini"},progress:{workingNote:note}});
  const context=JSON.parse(encoded);
- const [input]=context.situation.pendingEvents;
+ const [input]=context.currentInput.pendingEvents;
  const [complete,reference]=context.work.receipts;
  return inputBytes<=maxRequestBytes&&input?.text===text&&input.reply?.state==="served"&&
-   context.work.progress?.workingNote===note&&JSON.stringify(complete?.result)===JSON.stringify(body)&&
+   context.workingNote===note&&JSON.stringify(complete?.result)===JSON.stringify(body)&&
    context.history.pastDialogue.every(row=>context.content?.[row.textRef]===repeated)&&context.history.pastDialogue.length===2&&
    reference?.read?.id===large.actionId&&reference.result===undefined;
 }

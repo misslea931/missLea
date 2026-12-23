@@ -273,7 +273,7 @@ test("Workerd resumes a parked legacy wake and Groq handles the independent owne
  assert.equal(finished.sequence,parked.sequence);
  const [,mail]=await host.requests();
  assert.equal(mail.route,"cloudflare");
- assert.deepEqual(mail.context.situation.pendingEvents.map(event=>event.inputId),["external:mail:a","external:mail:b"]);
+ assert.deepEqual(mail.context.currentInput.pendingEvents.map(event=>event.inputId),["external:mail:a","external:mail:b"]);
  assert.equal(sends,1);
  assert.equal((await db.prepare("SELECT count(*) n FROM experience_stream WHERE kind='input_accepted'").first()).n,3);
 });
@@ -306,7 +306,7 @@ test("Workerd retains answered but open work across independent Telegram inputs,
  assert.equal(sameWake.lifecycle.pending,4);
  assert.equal(sameWake.nextAt,parked.nextAt);
 
- const activeIds=context=>[...context.situation.newEvents,...context.situation.pendingEvents].map(event=>event.inputId);
+ const activeIds=context=>[...(context.currentInput?.newEvents??[]),...(context.currentInput?.pendingEvents??[])].map(event=>event.inputId);
  const readText=(context,row)=>row?.text??context.content?.[row?.textRef]??context.privateContent?.[row?.textRef];
  const assertContinuity=context=>{
    const history=context.history.pastDialogue;
@@ -315,7 +315,7 @@ test("Workerd retains answered but open work across independent Telegram inputs,
    assert.equal(earlier.workOpen,true);
    assert.equal(earlier.replyStatus,"confirmed");
    assert.ok(history.some(row=>row.role==="lea"&&readText(context,row)===reply));
-   assert.equal(context.work.progress?.workingNote,note);
+   assert.equal(context.workingNote,note);
    assert.ok(context.work.previous.actions.some(row=>row.action==="reply"&&row.state==="confirmed"));
    assert.equal(readText(context,context.memory.recollections.find(row=>row.id==="permitted-fact")),memory);
    assert.doesNotMatch(JSON.stringify(context),/mail-private|thread-private|Restricted workspace memory marker/);
@@ -329,8 +329,8 @@ test("Workerd retains answered but open work across independent Telegram inputs,
  await host.restoreCloudflare();
  await waitForStatus(host,s=>!s.hasInFlight&&s.lifecycle.pending===2);
  const mail=(await host.requests()).find(row=>row.route==="cloudflare");
- assert.deepEqual(mail.context.situation.pendingEvents.map(event=>event.inputId),["external:mail:a","external:mail:b"]);
- assert.equal(mail.context.work.progress.workingNote,note);
+ assert.deepEqual(mail.context.currentInput.pendingEvents.map(event=>event.inputId),["external:mail:a","external:mail:b"]);
+ assert.equal(mail.context.workingNote,note);
 
  await host.exhaustCloudflare();
  await post(183,42,"Как продвигается открытое поручение?");
@@ -363,7 +363,7 @@ test("Workerd cancels stale #91-style work, holds an empty decision and explicit
  await waitForStatus(host,s=>s.replies===1&&s.lifecycle.pending===4&&s.lifecycle.leased===2&&s.execution?.running===false);
  assert.deepEqual(sent,["Resumed fixture work"]);
  const requests=await host.requests();
- const active=row=>[...row.context.situation.newEvents,...row.context.situation.pendingEvents].map(event=>event.inputId);
+ const active=row=>[...(row.context.currentInput?.newEvents??[]),...(row.context.currentInput?.pendingEvents??[])].map(event=>event.inputId);
  assert.equal(requests.slice(oldCalls).filter(row=>active(row).includes("telegram:201")).length,0);
  const resumed=requests.filter(row=>active(row).includes("telegram:203")).at(-1).context;
  assert.ok(resumed.history.pastDialogue.some(row=>row.inputId==="telegram:204"&&row.afterActiveInput===true));

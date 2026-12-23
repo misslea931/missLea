@@ -15,7 +15,7 @@ export class PrivacyFixture extends Fixture{
    const activeBroker=replay?replayBroker:broker;
    const run=async(body,route,selectedModel)=>{
      const context=JSON.parse(body.messages[1].content);
-     const events=[...context.situation.newEvents,...context.situation.pendingEvents];
+     const events=[...(context.currentInput?.newEvents??[]),...(context.currentInput?.pendingEvents??[])];
      const requests=await ctx.storage.get("fixture-inference")??[];
      await ctx.storage.put("fixture-inference",[...requests,{route,model:selectedModel,context}]);
      if(reliability&&events[0]?.inputId?.startsWith("telegram:")){
@@ -23,14 +23,14 @@ export class PrivacyFixture extends Fixture{
        if(id==="telegram:201")return null;
        if(id==="telegram:202")return JSON.stringify({actions:[{tool:"event",arguments:{op:"cancel",id:"telegram:201"}}]});
        if(id==="telegram:203"){
-         if(!requests.some(request=>[...request.context.situation.newEvents,...request.context.situation.pendingEvents].some(event=>event.inputId===id)))
+         if(!requests.some(request=>[...(request.context.currentInput?.newEvents??[]),...(request.context.currentInput?.pendingEvents??[])].some(event=>event.inputId===id)))
            return JSON.stringify({actions:[],again:false});
          return JSON.stringify({actions:[{tool:"reply",arguments:{event_id:id,text:"Resumed fixture work"}},resolve(id)]});
        }
        if(id==="telegram:204")return JSON.stringify({actions:[{tool:"event",arguments:{op:"list"}},
          {tool:"event",arguments:{op:"resume",id:"telegram:203"}}]});
        if(id==="telegram:205"){
-         const attempted=requests.some(request=>[...request.context.situation.newEvents,...request.context.situation.pendingEvents]
+         const attempted=requests.some(request=>[...(request.context.currentInput?.newEvents??[]),...(request.context.currentInput?.pendingEvents??[])]
            .some(event=>event.inputId===id));
          return JSON.stringify({actions:[{tool:"event",arguments:{op:"cancel",id:"telegram:304",
            relatedIds:[attempted?"telegram:305":"telegram:306"]}}],again:!attempted});

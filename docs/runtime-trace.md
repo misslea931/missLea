@@ -2,6 +2,10 @@
 
 The host records a separate, short-lived diagnostic history for each logical wake. A wake can have multiple technical segments. The Stream of Experience and Living Memory use their own storage and retention. Trace entries stay out of automatic model context and public Observatory snapshots.
 
+## Selection and delivery
+
+The request coverage describes selection. For a primary local decision, a matching model response allows the Host to record `exposure` against the final protected request. Its presentation ID connects the response, the delivered memory forms and the newly recorded perceptions. A retry can have its own presentation. A pointer and a masked body cannot establish exposure to memory text. Repeated projections of one memory revision count once per presentation. A deliberate read or a reference in a later decision is separately observable. None of these receipts demonstrates understanding or agreement.
+
 ## Reconstructing one wake
 
 Read a wake by number. Check the completion flag, event order, clock, and source revision before interpreting the record. `start` denotes the first segment. Later `segment_start` events show the physical trigger, segment index, and whether the watchdog is recovering an interrupted invocation. A `segment_finish` that yields is paired with the next segment of the same wake. A watchdog recovery can identify an interruption whose previous segment ended without a terminal receipt. `finish` denotes the final outcome of the logical wake. The archive summarizes multipart wakes by segment.

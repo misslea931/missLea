@@ -132,7 +132,7 @@ test("shorthand, canonical actions, identity instruction and no implicit replay"
  const repeated=JSON.parse(a.inputs[1].context);
  assert.equal(repeated.work.receipts[0].result.ok,true);
  assert.equal(repeated.work.receipts[0].delivered.text,"hi");
- assert.equal(repeated.situation.newEvents[0].reply.state,"served");
+ assert.equal(repeated.currentInput.newEvents[0].reply.state,"served");
  assert.equal(a.events.find(e=>e.kind==="accepted").data.dispatch,"shorthand");
  assert.equal(scrub(a.inputs[0].system,{}).data,a.inputs[0].system);
  assert.equal(a.inputs[0].system.split("\n")[0],"You are Miss Lea. Decisions about your goals and actions are yours.");
@@ -324,7 +324,7 @@ test("new working notes do not reset unchanged-observation progress across #91-s
    checkpoint:async encoded=>{checkpoints.push(JSON.parse(encoded));return true;}},[input],jsonRoute,{segment:segmentFixture()});
  assert.equal(result.result.continuationReason,undefined);
  assert.ok(checkpoints.at(-1).progress.withoutProgress>=4);
- assert.equal(JSON.parse(result.inputs.at(-1).context).work.progress.workingNote,"Observation 4");
+ assert.equal(JSON.parse(result.inputs.at(-1).context).workingNote,"Observation 4");
  assert.ok(!checkpoints.some(cp=>"workingNote" in cp));
 });
 
@@ -390,7 +390,7 @@ test("Groq quota falls back with the same input and Gmail never reaches the Groq
  const result=await play([quota,{actions:[]}],[],false,segmentChannel,[claimed],routes,settings);
  assert.deepEqual(result.inputs.map(row=>row.provider),["groq","cloudflare"]);
  assert.equal(result.inputs[0].body.response_format.type,"json_schema");
- const events=result.inputs.map(({body})=>JSON.parse(body.messages[1].content).situation.newEvents);
+ const events=result.inputs.map(({body})=>JSON.parse(body.messages[1].content).currentInput.newEvents);
  assert.deepEqual(events[0],events[1]);
  assert.equal(result.result.code,"no_action");
  const privateWake=await play([{actions:[]}],[],false,segmentChannel,[claimed,gmail],routes,settings);
@@ -570,7 +570,7 @@ test("a scheduled wake cannot reactivate archived input as a reply",async()=>{
  const a=await play([{reply:"already sent",again:true},{actions:[]}],old);
  assert.deepEqual(a.sends,[]);
  const context=JSON.parse(a.inputs[1].context);
- assert.equal(context.situation.newEvents.length,0);
+ assert.equal(context.currentInput,undefined);
  assert.deepEqual(context.history.pastDialogue.map(row=>row.role),["owner","lea"]);
  assert.equal(context.work.receipts[0].error,"reply_event_required");
  assert.equal(a.journal.some(e=>e.kind==="action_attempt"),false);
@@ -588,7 +588,7 @@ test("a separately chosen reply remains possible after an uncertain delivery",as
    }},[owner]);
  assert.deepEqual(tried,[8,8,8,undefined]);
  const context=JSON.parse(a.inputs.at(-1).context);
- assert.equal(context.situation.newEvents[0].reply.state,"served");
+ assert.equal(context.currentInput.newEvents[0].reply.state,"served");
  assert.equal(context.work.decisions.length,4);
  assert.deepEqual(context.work.receipts.map(row=>row.state),["failed","uncertain","confirmed","confirmed"]);
  const delivered=context.work.receipts[3].delivered;
@@ -661,10 +661,10 @@ test("per-provider UTF-8 request caps keep roles, mandatory inputs and display e
    const context=JSON.parse(encoded);
    assert.equal(inputBytes,Buffer.byteLength(JSON.stringify(requestBody(route,system,encoded,candidate.model))));
    assert.ok(inputBytes<=maxRequestBytes);
-   assert.deepEqual(context.situation.newEvents.map(event=>event.role),["owner","telegram"]);
-   assert.equal(context.situation.newEvents[0].detailsOmitted,true);
-   assert.deepEqual(context.situation.newEvents[0].read,{tool:"event",op:"read",id:"telegram:8"});
-   assert.equal(context.situation.newEvents[0].text,undefined);
+   assert.deepEqual(context.currentInput.newEvents.map(event=>event.role),["owner","telegram"]);
+   assert.equal(context.currentInput.newEvents[0].detailsOmitted,true);
+   assert.deepEqual(context.currentInput.newEvents[0].read,{tool:"event",op:"read",id:"telegram:8"});
+   assert.equal(context.currentInput.newEvents[0].text,undefined);
    assert.ok(omitted.history>0||context.history.pastDialogue.some(row=>row.detailsOmitted));
    assert.ok(!encoded.includes("duplicate"));
  }
@@ -691,11 +691,11 @@ test("the Journal audit pattern retains original tool values and exposes provide
    candidate:{provider:"gemini"},progress:{workingNote:note}});
  const context=JSON.parse(encoded);
  assert.ok(inputBytes<=maxRequestBytes);
- assert.equal(context.situation.pendingEvents[0].text,text);
- assert.equal(context.situation.pendingEvents[0].reply.state,"served");
+ assert.equal(context.currentInput.pendingEvents[0].text,text);
+ assert.equal(context.currentInput.pendingEvents[0].reply.state,"served");
  assert.deepEqual(context.situation.segment.provider,job.providerDelay);
  assert.deepEqual(context.situation.segment.previous,job.segment.previous);
- assert.equal(context.work.progress.workingNote,note);
+ assert.equal(context.workingNote,note);
  assert.deepEqual(context.work.receipts.find(r=>r.actionId==="69:2:0").result,original);
  const large=context.work.receipts.find(r=>r.actionId==="69:4:0");
  assert.equal(large.result,undefined);
@@ -715,8 +715,8 @@ test("the Groq budget preserves a fitting active input, earlier open work, and a
  const tight=buildContext({...input,system:"Fixed tool catalog. ".repeat(550)});
  assert.ok(tight.inputBytes<=tight.maxRequestBytes);
  assert.equal(tight.fidelity.inputReferences,0);
- assert.equal(JSON.parse(tight.encoded).situation.pendingEvents[0].text,text);
- assert.equal(JSON.parse(tight.encoded).work.progress.workingNote,workingNote);
+ assert.equal(JSON.parse(tight.encoded).currentInput.pendingEvents[0].text,text);
+ assert.equal(JSON.parse(tight.encoded).workingNote,workingNote);
 
  const assignment="Choose what is worth retaining from our discussions and store it.";
  const history=historyContext([
@@ -728,7 +728,7 @@ test("the Groq budget preserves a fitting active input, earlier open work, and a
  const memory={id:"dream:relevant",revision:2,text:"The owner prefers direct answers that retain context."};
  const huge={id:"dream:oversized",revision:1,text:"Larger recollection. ".repeat(2800)};
  const built=buildContext({...input,history,memories:[huge,memory],system:"Fixed tool catalog. ".repeat(475)});
- const {situation,history:{pastDialogue},memory:{recollections}}=JSON.parse(built.encoded);
+ const {currentInput:situation,history:{pastDialogue},memory:{recollections}}=JSON.parse(built.encoded);
  assert.ok(built.inputBytes<=built.maxRequestBytes);
  assert.equal(situation.pendingEvents[0].text,text);
  assert.deepEqual(pastDialogue.filter(row=>[1,20,21].includes(row.dialogSeq)).map(row=>row.text),
@@ -893,13 +893,13 @@ test("an oversized note preserves current input, pages on request and clears pag
  },[owner],jsonRoute,{workingNote:note,segment:segmentFixture()});
  assert.equal(result.inputs.length,3);
  const [first,second,third]=result.inputs.map(input=>JSON.parse(input.context));
- assert.equal(first.situation.newEvents[0].text,owner.text);
- const page=first.work.progress.workingNotePage;
+ assert.equal(first.currentInput.newEvents[0].text,owner.text);
+ const page=first.workingNotePage;
  assert.ok(page.nextOffset>0&&page.nextOffset<offset);
  assert.equal(page.nextOffset%2,0);
- assert.equal(first.work.progress.workingNote,note.slice(0,page.nextOffset));
+ assert.equal(first.workingNote,note.slice(0,page.nextOffset));
  assert.equal(second.work.receipts[0].result.workingNote.text,"only the last page");
- assert.equal(third.work.progress.workingNote,undefined);
+ assert.equal(third.workingNote,undefined);
  assert.ok(!result.inputs[2].context.includes("only the last page"));
  assert.ok(checkpoints.length&&!checkpoints.some(cp=>cp.includes("only the last page")||cp.includes("🌙")));
  assert.ok(checkpoints.some(cp=>JSON.parse(cp).receipts.some(r=>r.read?.op==="note"&&r.read.offset===offset)));

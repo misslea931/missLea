@@ -3,7 +3,7 @@ import {changeModels,consultation} from "./cognitive-resources.mjs";
 import {defaultSubscription,readModelRoutes} from "./llm-router.mjs";
 // This whole ES module can be replaced by its own running instance.
 import {WorkerEntrypoint} from "cloudflare:workers";
-import {buildContext,checkContextFidelity,contextCoverage,currentEvents,decisionReferences,historyContext,recallQuery,checkpointReceipt,requestBody,resolveReply,workReceipt} from "./context-builder.mjs";
+import {buildContext,checkContextFidelity,contextCoverage,memoryExposures,currentEvents,decisionReferences,historyContext,recallQuery,checkpointReceipt,requestBody,resolveReply,workReceipt} from "./context-builder.mjs";
 import {runJournal} from "./journal.mjs";
 import {fields,decode,int,object,text} from "./tool-catalog.mjs";
 import {decisionModes,decisionProfile,decisionRequest,readDecision,decisionInstruction as instruction} from "./decision-protocol.mjs";
@@ -44,7 +44,7 @@ async function model(env,io,r,system="",context="",signal){
    await mark(io,"custom_response",{status:q.value?.status,raw,error:q.error});
    return {status:q.value?.status,raw,data};
  }
- return io.model(r.provider,system,context,r.model,r.input);
+ return io.model(r.provider,system,context,r.model,r.input,r.iteration);
 }
 export async function execute(env,io,d,meta={}){
  switch(d.action){
@@ -292,13 +292,6 @@ export async function think(env,io,job){
      iterationMaterial=false;
    }
    iteration=resuming?.iteration??Math.max(iteration,resume.iteration??0)+1;
-   if(!memories){
-     try{
-       memories=io.contextMemory?await io.contextMemory(query,undefined,{excludeSourceIds:sourceIds,continuityQuery}):[];
-       if(memories.length)stats.recalls++;
-     }catch(e){memories=[];await mark(io,"memory_error",fault(e));}
-   }
-   await mark(io,"iteration",{iteration,history:history.length,memories:memories.length,privateResults});
    let plan=resuming?{...resuming,actions:resuming.steps.map(step=>step.action)}:undefined;
    let quietEligibleInputIds=resuming?.quietInputIds??[],rejection;
    let budgetRetryAt=Infinity,providerRetryAt=Infinity;
@@ -323,8 +316,6 @@ export async function think(env,io,job){
      await mark(io,"plan_resume",{iteration,remaining:resuming.steps.length});
    }
    let attempt=0,formatExhausted=0;
-   const personal=!!(events.length||history.length||memories.length||decisions.length||receipts.length||
-     workingNote||job.openWork?.length||job.carry?.receipts.length||job.carry?.decisions.length);
    // Read a fresh, locally authorized observation at each decision boundary.
    // Missing observations must never stop the established lifecycle or imply an empty world.
    let cognitiveSnapshot;
@@ -332,6 +323,26 @@ export async function think(env,io,job){
      try{cognitiveSnapshot=await withCallDeadline(segment,1500,()=>io.cognitiveSnapshot(privateResults));}
      catch(e){await mark(io,"observation_error",fault(e));}
    }
+   // Only admitted, visible text can supply cues. A note or observation can
+   // change between decisions even if the input and dialogue did not.
+   if(!plan){
+     const result=receipts.findLast(r=>r.state==="confirmed"&&r.result&&!r.resultDetailOmitted)?.result;
+     const cues=protectInference({
+       input:query,dialogue:continuityQuery,
+       world:iteration===1?recallQuery((cognitiveSnapshot?.world?.cards??[]).map(c=>({text:c.title}))):undefined,
+       thought:workingNotePrivate&&!privateResults?undefined:workingNote,
+       experience:[...(cognitiveSnapshot?.recentExperience??[]).map(row=>row.title),
+         result?.item?.title,result?.title,result?.text].filter(x=>typeof x==="string").join(" ")
+     });
+     try{
+       memories=io.contextMemory?await io.contextMemory(query,undefined,{excludeSourceIds:sourceIds,continuityQuery,cues,
+         draw:iteration===1?job.recallDraw:undefined}):[];
+       if(memories.length)stats.recalls++;
+     }catch(e){memories=[];await mark(io,"memory_error",fault(e));}
+   }else memories=[];
+   await mark(io,"iteration",{iteration,history:history.length,memories:memories.length,privateResults});
+   const personal=!!(events.length||history.length||memories.length||decisions.length||receipts.length||
+     workingNote||job.openWork?.length||job.carry?.receipts.length||job.carry?.decisions.length);
    const stagedSchedule=pause||listen||afterMs!=null?{tool:"sleep",allowEarlyWake:!pause,minutes:afterMs===undefined?undefined:afterMs/60000,actionId:scheduleActionId}:undefined;
    const contextJob={...job,openWork,stagedSchedule,providerDelay:Object.keys(providerDelay).length?{...providerDelay}:undefined};
    const evidenceSystem=instruction("json");
@@ -417,10 +428,11 @@ export async function think(env,io,job){
          if(candidateRoute==="subscription")lastPrimary={requestedModel:candidate.model,requestedEffort:candidate.effort,
            modelConfirmed:result?.model===candidate.model,effortConfirmed:result?.effortConfirmed===true,
            status:result?.status??(result?.raw?200:502),usage:result?.usage,ms:result?.ms};
-         if(candidateRoute!=="subscription"&&typeof result?.raw==="string"){
-           for(const row of JSON.parse(encoded).memory?.recollections??[]){
-             if(row.text)await journal(io,"recall",{iteration,memoryId:row.id,revision:row.revision,mode:"context"});
-           }
+         if(candidateRoute!=="subscription"&&(!result?.status||result.status>=200&&result.status<300)&&
+           (typeof result?.raw==="string"||result?.data?.choices?.[0]?.message?.tool_calls?.length||
+            result?.data?.tool_calls?.length||result?.data?.candidates?.[0]?.content?.parts?.length)){
+           const presentation=crypto.randomUUID();
+           for(const row of result.exposures??memoryExposures(JSON.parse(encoded)))await journal(io,"recall",{iteration,presentation,...row});
          }
          custom(candidate,result);
        }catch(e){

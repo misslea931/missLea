@@ -23,8 +23,9 @@ export class Fixture extends FirstDemo{
   const model=await infer({AI:{run:async name=>({response:name})}},"cloudflare","","","@cf/other/model");
   return {blocked:blocked.status,media:media.role,other:other.role,model:model.raw};
  }
- async scheduleFixture(){
+ async scheduleFixture(elapsed=0){
   const s=await this.ctx.storage.get("demo-v1-state");
+  if(elapsed&&s.lastExecution)s.lastExecution.startedAt=Date.now()-elapsed;
   s.nextAt=Date.now()+80;s.alarmCause="scheduled";
   await this.ctx.storage.put("demo-v1-state",s);
   await this.ctx.storage.setAlarm(s.nextAt);

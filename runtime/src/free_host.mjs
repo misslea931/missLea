@@ -1,3 +1,4 @@
+import {recentExperience} from "./experience.mjs";
 import {defaultGemma as gemmaModel,groqModels,infer,privateInferenceRoutes,subscriptionOnly} from "./llm-router.mjs";
 import {executionWindow,inferenceDeadline,astraOwnerInput,partitionSubscriptionInputs,autonomousDue,hasLocalSubscription,historicalSubscriptionInput,localAstraWake,localSubscriptionCall,subscriptionEvidence,subscriptionProvider,subscriptionSources} from "./astra-route.mjs";
 import {benchmarkAdmission} from "./benchmark-admission.mjs";
@@ -5,7 +6,7 @@ export {infer} from "./llm-router.mjs";
 import {archive,traceName,setupArchive,purge,append,readArchive,reader,recorder,scrub,derivePrivateKey} from "./trace.mjs";
 import {enqueue,publish} from "./publish.mjs";
 import {snapshot,setup,metrics,memory,reading} from "./observatory.mjs";
-import {requestBody} from "./context-builder.mjs";
+import {requestBody,memoryExposures,contextCoverage} from "./context-builder.mjs";
 import {projectCognitiveView} from "./cognitive-view.mjs";
 import {runtimeCognitiveSnapshot} from "./cognitive-sources.mjs";
 import {deliveredWorld,inspectWorld,recordWorld,sourceStatus,worldAction} from "./world.mjs";
@@ -14,7 +15,7 @@ import {selectPage} from "./read-interface.mjs";
 import {inferenceScopes,inferenceSecrets,protectInference,workspaceEvent} from "./inference-policy.mjs";
 import {decisionProbe} from "./decision-protocol.mjs";
 import {cognition,setupExperience,journalEvent,flushExperience,readExperience,initialRetention} from "./experience.mjs";
-import {searchMemory,memoryAction} from "./living-memory.mjs";
+import {contextRecall,recallOpportunity,searchMemory,memoryAction} from "./living-memory.mjs";
 import {Dreaming,commitDream} from "./dreaming.mjs";
 import {setupLifecycle,claimInputs,classifyPriorInputs,recoverInterrupted,recoverSegment,finishInputScope,finishLifecycle,recoveryDelay,lifecycleCounts,
  persistDecision,startAction,completeAction,settleInput,lastWork,inspectWork,recoverAuditedInputs,retireLifecycle,
@@ -415,18 +416,17 @@ class Channel extends RpcTarget{
    const result=await localSubscriptionCall(this.#host.env,this.#subscriptionMode,request,AbortSignal.timeout(inferenceDeadline+executionWindow.cleanup));
    if(!await this.#host.subscriptionAdmission(this.#sequence,this.#token,this.#subscriptionMode))return {status:403,resource:"subscription_expired"};
    this.stats.calls.subscription=(this.stats.calls.subscription??0)+1;
-   this.#record("primary",request,result,{iteration,requestBytes});
+   const presentation=crypto.randomUUID();
+   this.#record("primary",request,result,{iteration,requestBytes,presentation});
    if(typeof result.raw==="string"&&result.model===model){
      try{
        const delivered=JSON.parse(request.context);
-       const seen=new Set();
-       for(const row of [...(delivered.memory?.recollections??[]),delivered.world?.self?.recollection]){
-         if(!row?.text||seen.has(row.id))continue;
-         seen.add(row.id);
-         this.#host.journal("recall",{wake:this.#sequence,iteration,origin:"host",memoryId:row.id,revision:row.revision,mode:"context"});
-       }
+       const exposed=memoryExposures(delivered);
+       for(const entry of exposed)this.#host.journal("recall",{wake:this.#sequence,iteration,origin:"host",presentation,...entry});
+       this.#note("exposure",{iteration,presentation,coverage:contextCoverage(request.context),
+         forms:exposed.map(({via,form,characters})=>({via,form,characters}))},true);
        const cards=deliveredWorld(request.context);
-       if(cards.length)await this.#host.presented(this.#sequence,this.#token,this.#subscriptionMode,iteration,cards);
+       if(cards.length)await this.#host.presented(this.#sequence,this.#token,this.#subscriptionMode,iteration,cards,presentation);
      }catch{this.#note("world_receipt_unavailable",{iteration},true);}
    }
    return result;
@@ -489,7 +489,7 @@ class Channel extends RpcTarget{
    }
    return group?{results}:results[0];
  }
- async model(route,system="",context="",model,input){
+ async model(route,system="",context="",model,input,iteration){
    if(subscriptionOnly(this.#host.env))return {status:403,resource:"subscription_only"};
    if(!["cloudflare","gemini","groq"].includes(route)||typeof system!=="string"||typeof context!=="string")return {};
    if(this.#workspace&&route!=="cloudflare")return {status:403,resource:"source_policy"};
@@ -512,6 +512,11 @@ class Channel extends RpcTarget{
      if(Number.isSafeInteger(r.usage)&&r.usage>=0){this.stats.reported++;this.stats.tokens+=r.usage;}
    }
    delete r.usage;
+   if(Number.isSafeInteger(iteration)&&input&&(!r.status||r.status>=200&&r.status<300)){
+     // The decision request passes through the same host secret filter in infer.
+     const delivered=protectInference(context,inferenceSecrets(this.#host.env));
+     try{r.exposures=memoryExposures(JSON.parse(delivered));}catch{r.exposures=[];}
+   }
    return r;
  }
  async send(text,eventId,chatId,actionId,preview=false){
@@ -679,6 +684,8 @@ export class FirstDemo extends DurableObject {
    try{return (await this.env.MEMORY_DB.prepare("SELECT id FROM experience_meta WHERE id=1").first())?.id===1;}catch{return false;}
  }
  async contextMemory(query,limit,options){
+   if(options?.cues)return contextRecall(this.env.MEMORY_DB,{cues:options.cues,
+     excludeSourceIds:options.excludeSourceIds,draw:options.draw});
    return searchMemory(this.env.MEMORY_DB,{query,limit,...options,wholeRecords:true});
  }
  relatedInput(conversation,scope,id){
@@ -848,7 +855,7 @@ export class FirstDemo extends DurableObject {
    return worldAction(this.ctx.storage,d,now,d.view==="self"?this.worldSelf(state,now,12):undefined,
      async tx=>this.#subscriptionAdmitted(await tx.get(key),sequence,token,mode,false),sequence);
  }
- async presented(sequence,token,mode,iteration,cards){
+ async presented(sequence,token,mode,iteration,cards,presentation){
    const now=Date.now();
    const added=await this.ctx.storage.transaction(async tx=>{
      if(!this.#subscriptionAdmitted(await tx.get(key),sequence,token,mode,false))return [];
@@ -856,13 +863,13 @@ export class FirstDemo extends DurableObject {
      if(newCards.length)await tx.put(profileKey,profile);
      return newCards;
    });
-   for(const card of added)this.journal("perception",{wake:sequence,iteration,origin:"host",card,eligible:card.lane==="read",actionId:card.actionId},now);
+   for(const card of added)this.journal("perception",{wake:sequence,iteration,origin:"host",card,presentation,eligible:card.lane==="read",actionId:card.actionId},now);
  }
  async channelEvent(sequence,kind,data,token){
    if(!["decision_rejected","decision_accepted","action_attempt","action_result","memory_revision","recall"].includes(kind)||
       !await this.channelActive(sequence,token))return false;
    if(kind==="recall")return !!this.journal("recall",{wake:sequence,iteration:data.iteration,origin:"host",
-     memoryId:data.memoryId,revision:data.revision,mode:"context"});
+     memoryId:data.memoryId,revision:data.revision,mode:"context",via:data.via,form:data.form,characters:data.characters,presentation:data.presentation});
    if(kind==="action_result"&&data?.selection?.stored===true&&data.status==="confirmed"){
      const routes=data.selection.configured;
      for(const [index,entry] of (Array.isArray(routes)?routes:[null]).entries())
@@ -1193,9 +1200,13 @@ export class FirstDemo extends DurableObject {
    const snapshot=runtimeCognitiveSnapshot(this.env,state,{asOf,instance,workspace:workspace===true,restrictedContext:restrictedContext===true,retained,mail,earlierWakes,
      subscriptionMode:admitted?mode:null});
    if(snapshot&&admitted&&!restrictedContext&&subscriptionOnly(this.env)&&this.env.MIGRATION_LOCAL_IMPORT==="yes"){
-     const world=await localReading(()=>inspectWorld(this.ctx.storage,asOf,this.worldSelf(state,asOf,3)));
+     const [world,recent]=await Promise.all([
+       localReading(()=>inspectWorld(this.ctx.storage,asOf,this.worldSelf(state,asOf,3))),
+       localReading(()=>recentExperience(this.env.MEMORY_DB,state.lastExecution?.wake,asOf))
+     ]);
      if(!await this.channelActive(sequence,token))return undefined;
      if(world)snapshot.world=world;
+     if(recent?.length)snapshot.recentExperience=recent;
    }
    return snapshot;
  }
@@ -1565,6 +1576,7 @@ export class FirstDemo extends DurableObject {
      s.wakeEventIds=unseenWakeInputs(this.sql,s.wakeEventIds??[],now);
      const initialCause=claimed.some(item=>item.source==="external")?"event":claimed.length?"telegram":"scheduled";
      const pending=resuming?prior:{sequence,index:0,startedAt:now,logicalTrigger:trigger,
+       recallDraw:recallOpportunity(now-(s.lastExecution?.startedAt??s.lastExecution?.at??now)),
        cause:initialCause,reactive:false,interruptions:0,yields:0,budgetYields:0,brokerOps:0,workMs:0,stalls:0};
      const {selected,otherAt,due}=chooseInferenceScope(this.sql,pending,claimed,now,resuming);
      if(!selected){scheduleWake(s,due,"continuation");return null;}
@@ -1600,7 +1612,7 @@ export class FirstDemo extends DurableObject {
      const openWork=conversation.startsWith("peer:telegram:")?this.pendingInputs(conversation,selected.id,pending.scopeIds,
        {limit:12,excludeActive:true}):!messages.length&&conversation==="background"?
        this.pendingInputs("peer:telegram:"+this.env.TELEGRAM_OWNER_ID,"owner-work",[],{limit:12}):null;
-     return {token,expires,logicalStartAt:pending.startedAt,job:{sequence,now,messages,wake:pending.cause,trigger,segment,
+     return {token,expires,logicalStartAt:pending.startedAt,job:{sequence,now,messages,wake:pending.cause,trigger,segment,recallDraw:pending.recallDraw,
        scope:selected.id,conversation,otherAt,freshRemaining,providerRevision:pending.providerRevision??0,
        ...(hasLocalSubscription(this.env)&&pending.astraMode?{subscriptionMode:pending.astraMode,subscriptionRaw:subscriptionOnly(this.env)||s.subscriptionOwnerOnly===true}:{}),
        ...(openWork?{openWork:openWork.items,openWorkBefore:openWork.before}:{}),
@@ -1730,7 +1742,7 @@ export class FirstDemo extends DurableObject {
        .flatMap(([scope,nextAt])=>(pending.scopeMembers?.[scope]??[scope]).map(id=>({id,nextAt})));
      finishLifecycle(this.sql,current.sequence,code,r,now,pending.scopeIds,parked);
      s.pending=null;s.lastOutcome=code;s.outcomes[code]=(s.outcomes[code]??0)+1;
-     s.lastExecution={wake:current.sequence,outcome:code,at:now,provider:r?.providerDelay,
+     s.lastExecution={wake:current.sequence,outcome:code,at:now,startedAt:pending.startedAt,provider:r?.providerDelay,
        previous:pending.previousSegment};
      s.lastRoute=["cloudflare","gemini","groq","custom","subscription"].includes(r?.route)?r.route:pending.lastScopeRoute??null;
      s.memoryWrites+=(pending.writes??0)+(Number.isSafeInteger(r?.writes)&&r.writes>0?r.writes:0);

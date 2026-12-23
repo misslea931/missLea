@@ -150,10 +150,10 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
  const inputs=events.filter(e=>e.kind==="request").map(e=>e.data.body.messages);
  const firstContext=JSON.parse(inputs[0][1].content);
  const repeatedContext=JSON.parse(inputs[1][1].content);
- assert.equal(firstContext.situation.newEvents.length,1);
+ assert.equal(firstContext.currentInput.newEvents.length,1);
  assert.equal(firstContext.history.pastDialogue.length,0);
  assert.equal(repeatedContext.work.receipts.length,3);
- assert.equal(repeatedContext.situation.newEvents.find(event=>event.role==="owner").reply.state,"served");
+ assert.equal(repeatedContext.currentInput.newEvents.find(event=>event.role==="owner").reply.state,"served");
  assert.equal(repeatedContext.work.receipts.find(receipt=>receipt.action==="reply").result.sent,2);
  assert.ok(events.some(e=>e.data?.kind==="context"&&e.data.data.inputBytes<=e.data.data.maxRequestBytes));
  assert.equal(events.filter(e=>e.data?.kind==="tool_result").length,3);

@@ -280,3 +280,40 @@ test("twelve simulated years of independent reconstructions outlive originals an
  assert.equal((await db.prepare("SELECT material_count FROM experience_meta").first()).material_count,0);
  assert.equal((await dream.tick()).code,"idle");
 });
+
+
+test("passive perceptions and recollections accompany only an admitted dream and share its commit fence",async t=>{
+ const {db,dream,host,add}=await serveDreams(t);
+ const iso=new Date(now).toISOString();
+ const passive=(id,kind,fields)=>db.prepare(`INSERT INTO experience_stream(id,kind,at,origin,compact,detail,eligible,material,detail_until,expires_at)
+ VALUES(?,?,?,'host',?,?,0,0,?,?)`).bind(id,kind,now-120*minute,JSON.stringify(fields),JSON.stringify(fields),now+60*minute,now+120*minute);
+ const card={id:"space:00000000000000000001",lane:"common",revision:1,source:"space",title:"Faint stars"};
+ const recall={memoryId:"old",mode:"context",form:"full",revision:1,via:"spontaneous",characters:12};
+ await db.batch([db.prepare(`INSERT INTO living_memory(id,kind,content,strength,confidence,significance,accessibility,stability,created_at,updated_at)
+  VALUES('old','experience','River lights',.8,.7,.5,.5,.5,?,?)`).bind(iso,iso),
+  passive("duplicate","perception",card),passive("view","perception",card),passive("shown","recall",recall),
+  passive("stale","recall",{...recall,revision:2}),passive("self","perception",{...card,lane:"self",title:"Ignored"})]);
+ const idle=await dream.tick();
+ assert.equal(idle.code,"idle");
+ assert.equal(idle.checkpoint.cursor,0);
+ assert.equal(idle.cycleLog.recent[0].calls,0);
+ await add("source");
+ await host.update({scenario:"withdraw"});
+ const stale=await dream.tick();
+ assert.equal(stale.code,"commit_deferred",JSON.stringify(stale));
+ assert.equal(stale.checkpoint.cursor,0);
+ assert.equal(await db.prepare("SELECT count(*) n FROM living_memory WHERE origin='dream'").first("n"),0);
+ await db.prepare("UPDATE experience_stream SET detail_until=? WHERE id='view'").bind(now+60*minute).run();
+ await host.update({scenario:"impressions"});
+ const ok=await dream.tick();
+ assert.equal(ok.code,"consolidated",JSON.stringify(ok));
+ assert.equal(ok.cycleLog.recent[0].impressions,2);
+ assert.equal(ok.cycleLog.recent[0].calls,1);
+ assert.equal(ok.checkpoint.cursor,6);
+ assert.equal(ok.checkpoint.unstored,0);
+ assert.equal(ok.checkpoint.retained,1);
+ assert.deepEqual((await db.prepare("SELECT event_id,role FROM living_memory_sources ORDER BY event_id").all()).results,
+   [{event_id:"shown",role:"context"},{event_id:"source",role:"evidence"},{event_id:"view",role:"context"}]);
+ assert.equal(await db.prepare("SELECT material_count FROM experience_meta").first("material_count"),1);
+ assert.equal((await dream.tick()).code,"idle");
+});

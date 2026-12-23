@@ -1,6 +1,6 @@
 import {defaultGemma,dreamRoutes,groqModels,infer,readModelRoutes,subscriptionOnly,defaultSubscription} from "./llm-router.mjs";
 import {cognition} from "./experience.mjs";
-import {localSubscriptionCall,executionWindow,dreamDeadline} from "./astra-route.mjs";
+import {localSubscriptionCall,executionWindow,dreamDeadline,subscriptionRequestBytes} from "./astra-route.mjs";
 import {protectInference,inferenceSecrets} from "./inference-policy.mjs";
 import {DurableObject} from "cloudflare:workers";
 import {migrationFreeze,migrationRestore,migrationSnapshot,migrationStatus,migrationThaw,migrationWork} from "./state-migration.mjs";
@@ -104,6 +104,59 @@ async function reflect(db,evidence,sources,stamp){
  for(const row of await searchMemory(db,{...stamp,scope:"minimal",limit:1,spontaneous:true}))add(row);
  return {memories,references};
 }
+// Admission and the primary high-water mark have already been decided.
+// Passive impressions can only accompany this batch. Never read old raw
+// wording to restore a faded or superseded recollection.
+async function impressions(db,basis,evidence,memories,sources,start,local){
+ const passive=[],witnesses=[];
+ const seen=new Set();
+ for(const x of sources.values()){
+   const c=JSON.parse(x.compact);
+   if(c.id||c.memoryId)seen.add(JSON.stringify([x.kind,c.id??c.memoryId,c.revision]));
+ }
+ const encoder=new TextEncoder();
+ const charge=prompt=>encoder.encode(JSON.stringify(prompt)).length;
+ const ceiling=local?subscriptionRequestBytes:24000-768;
+ let used=0;
+ const stamp={now:start,experience:basis.experience};
+ const candidates=await rows(db.prepare(`${lifetime(stamp)}
+   SELECT e.id,e.kind,e.at,e.compact,e.detail,m.content,m.fidelity FROM experience_stream e
+   LEFT JOIN available m ON e.kind='recall' AND m.id=json_extract(e.compact,'$.memoryId')
+    AND m.revision=json_extract(e.compact,'$.revision') AND m.sensitivity='private'
+   WHERE e.sequence>? AND e.sequence<=? AND e.origin='host' AND e.eligible=0 AND e.material=0
+    AND e.detail_until>? AND e.expires_at>? AND e.detail IS NOT NULL AND (
+      (e.kind='perception' AND json_extract(e.compact,'$.lane') IN ('common','personal','journal','social')) OR
+      (e.kind='recall' AND json_extract(e.compact,'$.mode')='context' AND m.id IS NOT NULL
+       AND json_extract(e.compact,'$.via')<>'tool' AND NOT EXISTS(
+        SELECT 1 FROM living_memory_sources s JOIN experience_stream x ON s.event_id=x.id
+        WHERE s.memory_id=m.id AND x.origin='external' AND json_extract(x.compact,'$.provenance') IS NOT 'independent')))
+   ORDER BY e.sequence DESC`).bind(basis.after,basis.through,start,start));
+ for(const row of candidates){
+   const c=JSON.parse(row.compact),detail=JSON.parse(row.detail);
+   const id=c.id??c.memoryId,key=JSON.stringify([row.kind,id,c.revision]);
+   if(!id||!Number.isSafeInteger(c.revision)||seen.has(key))continue;
+   seen.add(key);
+   const item={passive:true,type:row.kind,at:new Date(row.at).toISOString()};
+   if(row.kind==="perception"){
+     if(!boundedEvidence(detail.title))continue;
+     Object.assign(item,{source:c.source,text:detail.title,stale:detail.stale,archived:detail.archived});
+   }else{
+     if(c.form!==row.fidelity&&!(c.form==="excerpt"&&row.fidelity==="full"))continue;
+     const text=c.form==="excerpt"?Array.from(row.content).slice(0,c.characters).join(""):row.content;
+     if(!boundedEvidence(text)||Array.from(text).length!==c.characters)continue;
+     Object.assign(item,{text,form:c.form});
+   }
+   // Charge the escaped envelope once, then only the additional array items.
+   const next=used?used+1+charge(JSON.stringify(item))-2:charge(proposalPrompt([...evidence,item],memories));
+   if(next>ceiling)continue;
+   used=next;
+   passive.push(item);
+   witnesses.push({id:row.id,kind:row.kind,compact:row.compact,detail:row.detail,
+     ...(row.kind==="recall"?{memoryId:c.memoryId,revision:c.revision}:{})});
+ }
+ return {passive:passive.reverse(),witnesses};
+}
+
 function assemble(result,eligible,sources,references){
  const events=new Map(eligible.map(row=>[row.id,row]));
  const resolve=(basis,links=[])=>{
@@ -142,7 +195,22 @@ export async function commitDream(db,basis,selections,now=Date.now()){
      WHERE m.revision=json_extract(j.value,'$.revision') AND m.sensitivity='private')=?`,
    args:[basis.generation,basis.after,basis.purgeEpoch,JSON.stringify(basis.events),basis.after,basis.through,now,now,ids.size,
      JSON.stringify(basis.memories),parents.size]};
+ const passive=basis.passive??[];
+ if(!Array.isArray(passive)||passive.length&&(!ids.size||new Set(passive.map(x=>x.id)).size!==passive.length))
+   return {committed:false};
+ if(passive.length){
+   guard.sql+=` AND (SELECT count(*) FROM experience_stream e JOIN json_each(?) j ON e.id=json_extract(j.value,'$.id')
+    WHERE sequence>? AND sequence<=? AND origin='host' AND eligible=0 AND material=0 AND expires_at>? AND detail_until>?
+    AND e.kind=json_extract(j.value,'$.kind') AND compact=json_extract(j.value,'$.compact') AND detail=json_extract(j.value,'$.detail')
+    AND ((e.kind='perception' AND json_extract(compact,'$.lane') IN ('common','personal','journal','social'))
+     OR (e.kind='recall' AND json_extract(compact,'$.mode')='context'
+       AND json_extract(compact,'$.memoryId')=json_extract(j.value,'$.memoryId')
+       AND json_extract(compact,'$.revision')=json_extract(j.value,'$.revision'))))=?`;
+   guard.args.push(JSON.stringify(passive),basis.after,basis.through,now,now,passive.length);
+ }
  const prepared=selections.flatMap((note,index)=>dreamMemoryStatements(db,{...note,
+   contextIds:note.interpretation?passive.map(x=>x.id):[],
+   contextParents:note.interpretation?passive.filter(x=>x.memoryId).map(x=>x.memoryId):[],
    id:note.interpretation?`reflection:${basis.through}:${index}`:"dream:"+note.sourceIds[0],
    experience:basis.experience,now,guard,purgeEpoch:basis.purgeEpoch}));
  const used=new Set(selections.flatMap(s=>s.sourceIds));
@@ -224,6 +292,7 @@ export class Dreaming extends DurableObject {
    const tokens=Math.max(0,(budget?.tokens??0)-(baseline?.tokens??0));
    const cycle={at:lease.start,endedAt:result.endedAt,next:result.next??null,code:result.code,calls,tokens,
      ...(Number.isSafeInteger(result.pending)?{pending:result.pending}:{}),
+     ...(result.impressions?{impressions:result.impressions}:{}),
      ...(Number.isSafeInteger(result.lastYield)?{retained:result.lastYield}:{}),
      ...(result.route?{route:result.route}:{}),...(result.routing?{routing:result.routing}:{})};
    await store.put("cycle-log-v1",{total:prior.total+1,interruptions:prior.interruptions+(result.code==="interrupted"?1:0),
@@ -382,7 +451,14 @@ export class Dreaming extends DurableObject {
      },undefined,groqModels(this.env),subscriptionOnly(this.env));
      const context=await reflect(db,eligible,sources,{now:start,experience:lease.experience});
      basis.memories=[...context.references.values()];
-     const result=await this.select(start,eligible,admission,stats,dreamRoutes(this.env,configured),routing,context.memories);
+     const extra=await impressions(db,basis,eligible,context.memories,sources,start,local).catch(()=>null);
+     if(extra?.passive.length){
+       basis.passive=extra.witnesses;
+       stat.impressions=extra.passive.length;
+       for(const w of basis.passive)if(w.memoryId&&!basis.memories.some(m=>m.id===w.memoryId))
+         basis.memories.push({id:w.memoryId,revision:w.revision});
+     }
+     const result=await this.select(start,[...eligible,...(extra?.passive??[])],admission,stats,dreamRoutes(this.env,configured),routing,context.memories);
      if(!result.keep)return {...result,...stat,routing,route:null};
      route=result.route;
      selections=assemble(result,eligible,sources,context.references);

@@ -170,6 +170,6 @@ test("the decision context refreshes only on a new iteration, and observe honors
  assert.deepEqual(seen.map(x=>x.context.observations.asOf),[100,101]);
  assert.ok(seen.every(x=>x.system.startsWith("You are Miss Lea. Decisions about your goals and actions are yours.")));
  assert.ok(seen.every(x=>!x.system.includes("The situation contains active work.")));
- assert.ok(seen.every(x=>x.context.situation.newEvents.length===0&&x.context.situation.pendingEvents.length===0));
+ assert.ok(seen.every(x=>x.context.currentInput===undefined));
  assert.equal(seen[1].context.work.receipts[0].state,"confirmed");
 });

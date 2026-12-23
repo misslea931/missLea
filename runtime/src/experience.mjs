@@ -70,7 +70,14 @@ export function experienceEvent(sql,kind,data={},now=Date.now(),pressure=false,l
  if(kind==="recall"){
    if(typeof data.memoryId!=="string"||!data.memoryId||!number(data.revision))return null;
    Object.assign(compact,{memoryId:data.memoryId,revision:data.revision,mode:data.mode});
+   if(data.mode==="context"&&["full","fragment","gist","excerpt"].includes(data.form)){
+     compact.form=data.form;
+     compact.characters=number(data.characters);
+     if(["input","world","thought","experience","dialogue","association","accessible","spontaneous","self","tool"].includes(data.via))
+       compact.via=data.via;
+   }
  }
+ if(["cognition","perception","recall"].includes(kind)&&opaque(data.presentation))compact.presentation=data.presentation;
  const detail={...compact};
  if(kind==="perception"){
    const {title,at,seen,value,change,stale,archived}=data.card;
@@ -155,4 +162,28 @@ export async function maintainExperience(db,now=Date.now(),pressure=false){
     (SELECT sequence FROM experience_stream WHERE expires_at<=? ORDER BY expires_at LIMIT 400)`).bind(now);
  await db.batch([compacted,db.prepare("UPDATE experience_meta SET compacted=compacted+changes() WHERE id=1"),
    expired,db.prepare("UPDATE experience_meta SET expired=expired+changes() WHERE id=1")]);
+}
+
+
+// Only previously delivered public perceptions and non-textual own outcomes
+// from the preceding wake. Conversation bodies remain in their scoped stores.
+export async function recentExperience(db,wake,now){
+ if(!Number.isSafeInteger(wake))return [];
+ const {results}=await db.prepare(`SELECT sequence,at,kind,causal_id,compact,
+   CASE WHEN detail_until>? THEN detail END detail FROM experience_stream
+   WHERE wake=? AND at<=? AND expires_at>? AND
+   ((origin='host' AND kind IN ('perception','wake_finished')) OR
+    (origin='agent_action' AND kind='action_result')) ORDER BY sequence`).bind(now,wake,now,now).all();
+ const events=[];
+ for(const row of results){
+   const c=JSON.parse(row.compact);
+   const item={wake,sequence:row.sequence,at:row.at,kind:row.kind};
+   if(row.kind==="perception"){
+     if(!["common","journal","social","personal","read"].includes(c.lane))continue;
+     const detail=row.detail?JSON.parse(row.detail):null;
+     events.push({...item,source:c.source,id:c.id,revision:c.revision,lane:c.lane,
+       title:detail?.title,stale:detail?.stale,actionId:row.causal_id??undefined});
+   }else if(c.status)events.push({...item,action:c.action,status:c.status,actionId:row.causal_id??undefined});
+ }
+ return events;
 }

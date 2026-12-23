@@ -55,6 +55,13 @@ export class ModelFixture extends WorkerEntrypoint{
    if(rows.length===gateFixture.rows.length)return {response:JSON.stringify({keep:await host.testGate()?[]:gateFixture.keep}),usage:{total_tokens:500}};
    if(await host.privateFailure())throw Error("fixture provider unavailable");
    const scenario=await host.scenario();
+   if(scenario==="impressions"||scenario==="withdraw"){
+     const {passive}=JSON.parse(body.messages[1].content);
+     if(rows.length!==1||passive?.length!==2||passive[0].text!=="Faint stars"||passive[1].text!=="River lights"||
+        !passive.every(x=>x.passive&&!x.id))throw Error("passive_context");
+     if(scenario==="withdraw")await this.env.MEMORY_DB.prepare("UPDATE experience_stream SET detail_until=0 WHERE id='view'").run();
+     return {response:JSON.stringify({memories:[{text:"I associate the report with a faint glow.",basis:["e0"]}]}),usage:{total_tokens:80}};
+   }
    if(scenario==="evolve"){
      const {memories}=JSON.parse(body.messages[1].content);
      if(!rows[0].recalled||!memories.find(m=>m.id===rows[0].recalled))throw Error("broken_continuity");

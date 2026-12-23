@@ -702,7 +702,7 @@ test("public maintenance is silent; real scheduled requests see the world and re
    const action=(op,args)=>({tool:"world",arguments:{op,...args}});
    const actions=contexts.length===1?[{tool:"memory",arguments:{op:"read",id:"known"}},action("read",{id}),action("set",{common:1})]:
      contexts.length===3?[action("history",{id}),action("read",{id})]:[];
-   reply.response.output[0].content[0].text=JSON.stringify(actions.length?{actions,again:true}:{actions:[]});
+   reply.response.output[0].content[0].text=JSON.stringify(actions.length?{actions,again:true}:contexts.length===2?{actions:[],workingNote:"Lens"}:{actions:[]});
    return stream([reply]);
  }});
  const storage=await mkdtempDisposable(join(tmpdir(),"misslea-world-"));
@@ -737,7 +737,7 @@ test("public maintenance is silent; real scheduled requests see the world and re
  const perceptions=async()=>(await db.prepare("SELECT detail,material,eligible FROM experience_stream WHERE kind='perception' ORDER BY sequence").all()).results;
  assert.equal((await perceptions()).length,0);
  async function wake(n){
-   await host.scheduleFixture();
+   await host.scheduleFixture(n===2?365*86400000:0);
    for(let i=0;i<100;i++){
      await delay(100);
      const state=await host.status();
@@ -753,15 +753,33 @@ test("public maintenance is silent; real scheduled requests see the world and re
  assert.equal(contexts[1].work.receipts.find(x=>x.operation==="read"&&x.action==="world")?.result?.item?.id,id);
  assert.equal(contexts[1].work.receipts.find(x=>x.operation==="set")?.result?.stored,true);
  await mf.dispose();await boot();
+ await db.batch(["lens","nearby",...Array.from({length:24},(_,i)=>"other"+i)].map(key=>
+   db.prepare(`INSERT INTO living_memory(id,kind,content,strength,confidence,significance,accessibility,stability,created_at,updated_at)
+     VALUES (?,'fact',?,.8,.8,.8,.8,.8,?,?)`).bind(key,key,when,when)));
+ await db.prepare(`INSERT INTO living_memory_edges(source,target,type,weight,confidence,born_at,experience_anchor)
+   VALUES ('lens','nearby','related',.9,.8,?,0)`).bind(Date.now()).run();
  await wake(2);
  assert.equal(contexts.length,4);
  assert.equal(contexts[2].world.cards.filter(x=>x.lane==="common").length,1);
  assert.equal(contexts[2].world.self.previous.wake,1);
+ const resumed=contexts[2],seen=resumed.memory.recollections;
+ assert.equal(resumed.workingNote,"Lens");
+ assert.ok(resumed.history.recentExperience.some(r=>r.wake===1&&r.title==="Sketches"));
+ assert.ok(seen.some(r=>r.id==="lens"&&r.via==="thought"));
+ assert.ok(seen.some(r=>r.id==="nearby"&&r.via==="association"));
+ assert.equal(seen.filter(r=>r.via==="spontaneous").length,1);
+ assert.ok(!contexts[3].memory.recollections.some(r=>r.via==="spontaneous"));
+ assert.deepEqual(Object.keys(resumed).filter(k=>["memory","history","world","workingNote","currentInput"].includes(k)),
+   ["history","memory","world","workingNote"]);
  assert.equal(contexts[2].world.self.actions[0].action,"world");
  assert.equal(contexts[3].work.receipts.find(x=>x.operation==="history")?.result?.items[0].id,id);
  const recalls=(await db.prepare("SELECT compact,eligible,material FROM experience_stream WHERE kind='recall'").all()).results;
  assert.ok(recalls.some(x=>JSON.parse(x.compact).mode==="read"&&x.eligible===1));
  assert.ok(recalls.some(x=>JSON.parse(x.compact).mode==="context"&&x.eligible===0));
+ const surprise=recalls.map(x=>JSON.parse(x.compact)).filter(r=>r.via==="spontaneous");
+ assert.equal(surprise.length,1);
+ assert.equal(surprise[0].memoryId,seen.find(r=>r.via==="spontaneous").id);
+ assert.ok(surprise[0].presentation&&surprise[0].form==="full");
  assert.ok(recalls.every(x=>!x.material&&!x.compact.includes("synthetic prior thought")));
  assert.equal((await db.prepare("SELECT revision FROM living_memory WHERE id='known'").first()).revision,1);
  const rows=await perceptions();

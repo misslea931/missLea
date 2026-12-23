@@ -69,7 +69,7 @@ test("retains unsettled messages through rejected plans and exposes them once as
  const context=buildContext({job:{sequence:2,now},iteration:1,events:currentEvents(retried.messages),
    decisions:[],receipts:[],history:[],memories:[],system:"test",candidate:{provider:"cloudflare"},
    serializeRequest:encoded=>({content:encoded})});
- const {situation}=JSON.parse(context.encoded);
+ const {currentInput:situation}=JSON.parse(context.encoded);
  assert.equal(situation.newEvents.length,0);
  assert.equal(situation.pendingEvents.length,2);
  assert.deepEqual(context.visibleInputIds,["telegram:9","telegram:10"]);

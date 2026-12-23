@@ -34,7 +34,7 @@ test("#92 decision 37: compatible routes and formats select identical evidence",
  const coverage=contextCoverage(baseline.encoded);
  assert.ok(coverage.history.length>3);
  assert.ok(coverage.memories.length>1);
- assert.equal(context.work.progress.workingNote,note);
+ assert.equal(context.workingNote,note);
  assert.equal(context.work.openInputs[0].preview,"An earlier related task");
  assert.equal(context.work.progress.repeatedEffects,3);
  assert.equal(context.work.progress.communicationContinuations,1);
@@ -65,7 +65,7 @@ test("an explicit measured request cap remains authoritative and reports capacit
  assert.ok(json.inputBytes<=json.maxRequestBytes);
 });
 
-test("the cognitive view uses residual capacity and preserves the selected history without replacing protected evidence",()=>{
+test("current observations precede optional history while input, working note and work evidence survive",()=>{
  const asOf=100000;
  const rows=[
    {id:"build",facet:"self",key:"build",value:"revision-21",source:"host"},
@@ -97,11 +97,14 @@ test("the cognitive view uses residual capacity and preserves the selected histo
    const original=JSON.parse(base.encoded);
    assert.deepEqual(context.situation,original.situation);
    assert.deepEqual(context.work,original.work);
-   for(const anchor of original.history.pastDialogue.filter(x=>[1,23,24].includes(x.dialogSeq)))
-     assert.deepEqual(context.history.pastDialogue.find(x=>x.dialogSeq===anchor.dialogSeq),anchor);
-   if(original.memory.recollections[0]&&!original.memory.recollections[0].detailsOmitted)
-     assert.deepEqual(context.memory.recollections[0],original.memory.recollections[0]);
-   assert.deepEqual(context.history,original.history);
+   assert.deepEqual(context.currentInput,original.currentInput);
+   assert.equal(context.workingNote,original.workingNote);
+   assert.equal(context.history.pastDialogue.length+context.history.omitted,sharedInput.history.length);
+   if(cap>=18000){
+     assert.equal(context.observations.records.length,5);
+     assert.equal(context.memory.recollections[0].id,original.memory.recollections[0].id);
+     assert.ok(context.history.pastDialogue.some(x=>x.dialogSeq===24));
+   }
    // A cap below the baseline framing is already rejected by Agent Core.
    // The supplemental view cannot worsen or conceal that rejection.
    if(base.inputBytes>base.maxRequestBytes)assert.equal(integrated.inputBytes,base.inputBytes);
@@ -176,6 +179,44 @@ test("subscription evidence covers a multilingual owner window before optional h
  const pressure=build("subscription","json",{fixture:{...fixture,history:fixture.history.map(x=>({...x,text:x.text.repeat(4)}))}});
  assert.ok(pressure.inputBytes<=pressure.maxRequestBytes);
  assert.ok(pressure.omitted.history>0||pressure.fidelity.historyReferences>0);
- assert.deepEqual(JSON.parse(pressure.encoded).history,JSON.parse(build("subscription","json",{fixture:{...fixture,cognitiveSnapshot:undefined,history:fixture.history.map(x=>({...x,text:x.text.repeat(4)}))}}).encoded).history);
+ assert.equal(contextCoverage(pressure.encoded).observations.records,18);
+ assert.ok(contextCoverage(pressure.encoded).history.length>0);
+ assert.ok(contextCoverage(pressure.encoded).memories.length>0);
  assert.equal(build("cloudflare","json",{fixture}).maxRequestBytes,23232);
+});
+
+
+test("chronology, final presentation and optional recall are distinct under pressure",()=>{
+ const asOf=1700000000000;
+ const snap=currentCognitiveSnapshot([{id:"clock",scope:"runtime",at:asOf,seen:asOf,facet:"present",source:"host",key:"clock",value:"now"}],
+   {asOf,scope:"runtime",revision:1});
+ snap.world={asOf,cards:[],coverage:"Cache empty"};
+ snap.recentExperience=[{wake:91,sequence:74,kind:"perception",title:"Whales"},{wake:91,sequence:76,kind:"wake_finished",status:"acted"}];
+ const fixture={...sharedInput,iteration:1,job:{...sharedInput.job,subscriptionOnly:true,subscriptionMode:"wake"},
+   cognitiveSnapshot:snap,memories:[{id:"old",revision:2,text:"Ships...",partial:true,fidelity:"fragment",via:"association"},
+     {id:"unexpected",revision:1,text:"An unrelated recollection. ".repeat(1200),via:"spontaneous"}]};
+ const full=build("subscription","json",{fixture,contextBytes:100000});
+ const tight=build("subscription","json",{fixture,contextBytes:20000});
+ for(const p of [full,tight]){
+   const c=JSON.parse(p.encoded);
+   assert.deepEqual(Object.keys(c),["history","work","memory","situation","world","observations","workingNote","currentInput"]);
+   assert.deepEqual(c.history.recentExperience,snap.recentExperience);
+   assert.equal(c.observations.records.length,1);
+   assert.equal(c.workingNote,note);
+   assert.equal(c.currentInput.pendingEvents[0].text,sharedInput.events[0].text);
+   assert.equal(c.memory.recollections[0].text,"Ships...");
+   assert.equal(c.memory.recollections[0].fidelity,"fragment");
+   assert.ok(p.inputBytes<=p.maxRequestBytes);
+ }
+ assert.equal(JSON.parse(full.encoded).memory.recollections[1].via,"spontaneous");
+ assert.equal(JSON.parse(tight.encoded).memory.recollections.length,1);
+ const crowded=JSON.parse(build("subscription","json",{contextBytes:20000,fixture:{...fixture,
+   job:{...fixture.job,openWork:Array.from({length:200},(_,i)=>({inputId:"event:"+i,workState:"held"}))}}}).encoded);
+ assert.ok(crowded.work.openInputsOmitted>0);
+ assert.ok(crowded.world&&crowded.observations.records.length);
+ assert.equal(crowded.memory.recollections[0].text,"Ships...");
+ assert.equal(crowded.currentInput.pendingEvents[0].text,sharedInput.events[0].text);
+ const quiet=JSON.parse(build("subscription","json",{fixture:{...fixture,events:[],history:[],progress:{}}}).encoded);
+ assert.equal(quiet.currentInput,undefined);
+ assert.ok(quiet.world&&quiet.history.recentExperience&&quiet.observations);
 });

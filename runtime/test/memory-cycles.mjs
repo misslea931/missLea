@@ -3,7 +3,7 @@ import {DatabaseSync} from "node:sqlite";
 import {readFileSync,readdirSync} from "node:fs";
 import test from "node:test";
 import {experienceEvent,readExperience} from "../src/experience.mjs";
-import {memoryAction,memoryMaintenance,purgeLivingExperience} from "../src/living-memory.mjs";
+import {memoryAction,memoryMaintenance,purgeLivingExperience,contextRecall,recallOpportunity} from "../src/living-memory.mjs";
 import {day,lifetime} from "../src/memory-view.mjs";
 import {selectPage} from "../src/read-interface.mjs";
 
@@ -163,4 +163,84 @@ test("ten simulated years of continued experience, autonomous ageing, scarcity a
  assert.equal(raw.prepare("SELECT count(*) n FROM living_memory").get().n,created-pressure.removed);
  assert.deepEqual(raw.prepare("PRAGMA foreign_key_check").all(),[]);
  t.diagnostic(JSON.stringify({years,evicted:pressure.removed,afterIsolation:0}));
+});
+
+
+test("independent perception, thought and experience recover a cold neighbor and its counterstatement",async t=>{
+ const {db,act,raw}=store(t);
+ const save=async(text,props={})=>(await act("remember",{text,...props})).id;
+ const pier=await save("Fjord on the coast");
+ const note=await save("A lens from the market");
+ const recent=await save("A buoy was found");
+ const old=await save("I once intended to draw it",{halfDays:1,gist:"An old plan"});
+ const change=await save("I changed my mind about making that drawing",{halfDays:1,gist:"A reconsideration"});
+ for(const [id,target,type] of [[pier,old,"related"],[change,old,"contradicts"]])
+   assert.equal((await act("link",{id,target,revision:1,type,halfDays:10,weight:.9})).error,undefined);
+ for(let i=0;i<12;i++)await save("Archive item "+i,{accessibility:1,significance:1});
+ const rare=await save("A butterfly",{accessibility:.01});
+ const params={now:base+day*7,experience:0,cues:{world:"fjord",thought:"lens",experience:"buoy",dialogue:"archive"}};
+ const before=JSON.stringify(raw.prepare("SELECT * FROM living_memory").all());
+ const offered=await contextRecall(db,params);
+ const via=id=>offered.find(x=>x.id===id);
+ assert.equal(via(pier).via,"world");
+ assert.equal(via(note).via,"thought");
+ assert.equal(via(recent).via,"experience");
+ assert.equal(via(old).association.cue,pier);
+ assert.equal(via(change).association.type,"contradicts");
+ assert.equal(via(change).association.source,change);
+ assert.equal(via(change).strength,0);
+ assert.equal(via(change).text,"A reconsideration");
+ assert.ok(!via(rare));
+ const drawn=await contextRecall(db,{...params,draw:.99999999});
+ assert.deepEqual(drawn.slice(0,-1),offered);
+ assert.equal(drawn.at(-1).via,"spontaneous");
+ assert.equal(drawn.at(-1).id,rare);
+ assert.deepEqual(drawn,await contextRecall(db,{...params,draw:.99999999}));
+ assert.equal(JSON.stringify(raw.prepare("SELECT * FROM living_memory").all()),before);
+ assert.ok(!(await contextRecall(db,{...params,now:base+60*day})).some(m=>[old,change].includes(m.id)));
+});
+
+test("one elapsed-time opportunity is invariant to subdivisions and never forced",()=>{
+ const never=()=>{throw Error("no opportunity")};
+ assert.equal(recallOpportunity(0,never),null);
+ assert.equal(recallOpportunity(-day,never),null);
+ assert.equal(recallOpportunity(day,()=>.13),null);
+ assert.equal(recallOpportunity(day,()=>.11),.11);
+ assert.equal(recallOpportunity(day/12,()=>.11),null);
+ assert.equal(recallOpportunity(2*day,()=>.13),.13);
+});
+
+test("exposures use the protected form and the exact delivered revision",async()=>{
+ const {memoryExposures}=await import("../src/context-builder.mjs");
+ const row={id:"one",revision:4,text:"visible"};
+ const c={memory:{recollections:[row,{...row,id:"mask",text:"[redacted]"},
+   {...row,id:"ref",detailsOmitted:true},{...row,id:"old",fidelity:"fragment",via:"association"}]},
+   world:{self:{recollection:{id:"one",revision:4,excerpt:"vis"}}},
+   work:{receipts:[{state:"confirmed",action:"memory",result:{memory:{...row,revision:5}}},
+      {state:"confirmed",action:"memory",resultDetailOmitted:true,result:{memory:{...row,id:"missing"}}}]}};
+ assert.deepEqual(memoryExposures(c).map(x=>[x.memoryId,x.revision,x.form]),[["one",4,"full"],["old",4,"fragment"],["one",5,"full"]]);
+ c.memory.recollections=[];
+ assert.deepEqual(memoryExposures(c)[0],{memoryId:"one",revision:4,mode:"context",form:"excerpt",via:"self",characters:3});
+});
+
+test("direct recall pages the same visible seeds across validity and decay boundaries",async t=>{
+ const {db,act,raw}=store(t);
+ const key=(await act("remember",{text:"Snowdrop",halfDays:40})).id;
+ const faint=(await act("remember",{text:"Secret word",halfDays:1,gist:"Earlier"})).id;
+ await act("link",{id:key,revision:1,target:faint,type:"related"});
+ const stamp={now:base+day*7,experience:0};
+ const cues={thought:"snowdrop"};
+ assert.deepEqual((await contextRecall(db,{...stamp,cues})).map(x=>x.text),["Snowdrop","Earlier"]);
+ const add=raw.prepare(`INSERT INTO living_memory(id,kind,content,strength,confidence,significance,accessibility,stability,created_at,updated_at,valid_until)
+  VALUES (?,'fact','Same archive',.8,.5,.5,.5,.8,'2026-01-01','2026-01-01',?)`);
+ for(let i=0;i<270;i++)add.run("entry"+i,i%4?null:base+day);
+ const visible=fast=>raw.prepare(lifetime(stamp,{seedsOnly:fast})+
+   " SELECT id,content,fidelity FROM available WHERE current_strength>0 ORDER BY seq").all();
+ assert.deepEqual(visible(true),visible(false));
+ const selected=await contextRecall(db,{...stamp,cues,draw:.7});
+ assert.equal(selected[0].id,key);
+ assert.equal(selected[1].id,faint);
+ assert.equal(selected[1].fidelity,"gist");
+ assert.equal(selected.at(-1).via,"spontaneous");
+ assert.equal(selected.some(x=>x.text.includes("Secret")),false);
 });
