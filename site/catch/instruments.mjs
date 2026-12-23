@@ -1,20 +1,22 @@
+import {contours} from './contours.mjs';
 // Optional instruments. Rendering and sound only; no simulation state changes.
 export function instruments(canvas, redraw) {
  const row=document.createElement('div');row.className='row';
- row.innerHTML='<strong>Полевые очки</strong><label><input type="checkbox"> Круги</label><label><input type="checkbox"> Стрелки</label><label><input type="checkbox" checked> Музыка</label>';
+ row.innerHTML='<strong>Полевые очки</strong><label><input type="checkbox"> Общее поле</label><label><input type="checkbox"> Круги</label><label><input type="checkbox"> Стрелки</label><label><input type="checkbox" checked> Музыка</label>';
  canvas.before(row);
- const [rings,vectors,music]=row.querySelectorAll('input');
- rings.onchange=vectors.onchange=redraw;
+ const [combined,rings,vectors,music]=row.querySelectorAll('input');
+ combined.onchange=rings.onchange=vectors.onchange=redraw;
  const layer=document.createElement('canvas');layer.width=canvas.width;layer.height=canvas.height;
  const ctx=layer.getContext('2d');let last='';
  function field(c,parts,w,colors){
-  if(!rings.checked&&!vectors.checked)return;
-  const key=JSON.stringify([rings.checked,vectors.checked,parts,w]);
+  if(!combined.checked&&!rings.checked&&!vectors.checked)return;
+  const key=JSON.stringify([combined.checked,rings.checked,vectors.checked,parts,w,colors]);
   if(key!==last){
    ctx.clearRect(0,0,layer.width,layer.height);
    const sources=parts.map(p=>({x:(p.x+p.u)/2,y:(p.y+p.v)/2,a:w.attraction*w.materials[p.m].mass*(p.bell?3:1),color:colors[p.m]}));
+   if(combined.checked)contours(ctx,sources,layer.width,layer.height);
    if(rings.checked)for(const p of sources){
-    const scale=Math.sqrt(p.a/1000000);
+    const scale=Math.sqrt(Math.abs(p.a)/1000000);
     for(const r of [14,22,32,45,63,88,124,176,250,355]){
      const radius=r*Math.sqrt(scale);
      ctx.globalAlpha=Math.min(.48,.08+.24*scale)/(1+radius/125);
