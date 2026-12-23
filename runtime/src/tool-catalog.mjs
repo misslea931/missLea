@@ -12,7 +12,7 @@ export const fields={
  telegram:"method body files",fetch:"url method body headers",patch:"find replacement",
  runtime:"op fallbackMs retryMs mailMs suspend",help:"op id text url session",
  github:"path api method body accept format select asUser renew upload contentType text base64 fresh",worker:"op name path method body format select text base64 source version public modules bindings flags date migrations query contentType upload",
- config:"op id value",session:"op",backup:"op id keys archive fileId",
+ config:"op id value",session:"op",backup:"op id keys archive fileId",crypto:"op id text base64 body",
  browser:"op id tab url keepAlive selector text handle totp key",
  gmail:"op offset limit path method body to subject text threadId files mimeFile message attachment part file format origin kind index handle cursor since",
  storage:"op offset limit service path method name body data upload contentType bucket fileId cursor account format select etag text base64",
@@ -31,6 +31,7 @@ export const operations={
  browser:"list open go read tabs newTab closeTab back forward reload scroll focus hover select click fill press save restore handoff status close forgetProfile githubIdentity",
  gmail:"grant fileRead fileDelete proof parts attachment mime draft send changes insert import",
  storage:"inspect grant api save list read delete",backup:"create list inspect restore delete export import",
+ crypto:"list create describe sign oafProfile oafMessage",
  secret:"list generate describe promote acquire rotate use revoke forget",infisical:"create update list describe restore delete",
  ackuna:"start verify use"
 };
@@ -75,7 +76,7 @@ export const mandatory={
  world:"op",
  event:"op",work:"op",journal:"op",reply:"text",send:"text chat_id",remember:"text",revise:"id revision",memory:"op",
  sql:"sql",telegram:"method",fetch:"url",patch:"find replacement",runtime:"op",help:"op",github:"path",worker:"op",
- config:"op",session:"op",backup:"op",browser:"op",storage:"op service",secret:"op",infisical:"op",cloudflare:"path",ackuna:"op"
+ config:"op",session:"op",backup:"op",crypto:"op",browser:"op",storage:"op service",secret:"op",infisical:"op",cloudflare:"path",ackuna:"op"
 };
 function fieldType(tool,key){
  if(key==="op"&&operations[tool])return allowed(...operations[tool].split(" "));
@@ -192,6 +193,15 @@ function valid(d){
  case "config":return (d.op==="list"||text(d.id))&&("value" in d)===(d.op==="set");
  case "backup":return (d.op==="list"||text(d.id))&&(d.op!=="import"||text(d.archive))&&
    (!("keys" in d)||Array.isArray(d.keys)&&d.keys.every(text));
+ case "crypto":{
+   const data=["text","base64","body"].filter(k=>Object.hasOwn(d,k));
+   const validId=typeof d.id==="string"&&/^[a-z0-9][a-z0-9._-]{0,63}$/.test(d.id);
+   if(d.op==="list")return !("id" in d)&&data.length===0;
+   if(!validId)return false;
+   if(["create","describe"].includes(d.op))return data.length===0;
+   if(d.op==="sign")return data.length===1&&(!("base64" in d)||typeof d.base64==="string");
+   return data.length===1&&object(d.body);
+ }
  case "secret":return (d.op==="list"||text(d.id))&&(d.op!=="generate"||text(d.origin))&&
    (d.op!=="promote"||text(d.candidate))&&(d.op!=="acquire"||text(d.field))&&
    (!["acquire","use","revoke"].includes(d.op)||text(d.path)&&!readHasBody(d,["body"]));
@@ -229,6 +239,7 @@ export const operationRequirements={
  worker:{stage:"name source",deploy:"source",restore:"version",compatible:"version",visibility:"public",account:"path",api:"path"},
  help:{request:"text",status:"id",cancel:"id"},config:{get:"id",set:"id value",delete:"id"},
  backup:{create:"id",inspect:"id",restore:"id",delete:"id",export:"id",import:"id archive"},
+ crypto:{create:"id",describe:"id",sign:"id",oafProfile:"id body",oafMessage:"id body"},
  secret:{generate:"id origin",describe:"id",promote:"id candidate",acquire:"id path field",rotate:"id",use:"id path",revoke:"id path",forget:"id"},
  infisical:{create:"name id",update:"name id",describe:"name",restore:"name id",delete:"name"},
  browser:{closeTab:"id",reload:"id",back:"id",forward:"id",scroll:"id selector",focus:"id selector",hover:"id selector",select:"id selector text",tabs:"id",handoff:"id",forgetProfile:"id",githubIdentity:"id",open:"id",go:"id url",newTab:"id url",read:"id",click:"id selector",fill:"id selector",press:"id key",save:"id",restore:"id",close:"id",status:"id"},

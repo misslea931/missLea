@@ -35,6 +35,7 @@ const byOperation={
  browser:{list:{},open:{id,url:origin},go:{id,url:origin},read:{id},tabs:{id},closeTab:{id},back:{id},forward:{id},reload:{id},scroll:{id,selector:"main"},focus:{id,selector:"input"},hover:{id,selector:"a"},select:{id,selector:"select",text},newTab:{id,url:origin},click:{id,selector:"#fixture"},fill:{id,selector:"#fixture",text},press:{id,key:"Enter"},save:{id},restore:{id},handoff:{id},status:{id},close:{id},forgetProfile:{id},githubIdentity:{id}},
  gmail:{grant:{},fileRead:{file:id,format:"text"},fileDelete:{file:id},proof:{message:id,origin,kind:"link"},parts:{message:id},attachment:{message:id,part:"1"},mime:{message:id},draft:{to:"self@example.test",text},send:{to:"self@example.test",text},changes:{cursor:"1"},insert:{mimeFile:id},import:{mimeFile:id}},
  storage:{inspect:{service:"drive"},grant:{service:"drive"},api:{service:"drive",path:"files?fields=id"},save:{service:"b2",name:id,data:{text}},list:{service:"b2"},read:{service:"b2",name:id},delete:{service:"b2",name:id,fileId:id}},
+ crypto:{list:{},create:{id},describe:{id},sign:{id,text},oafProfile:{id,body:{}},oafMessage:{id,body:{}}},
  backup:{create:{id,keys:["key:fixture"]},list:{},inspect:{id},restore:{id,keys:["key:fixture"]},delete:{id},export:{id},import:{id,archive:"fixture.json"}},
  secret:{list:{},generate:{id,origin},describe:{id},promote:{id,candidate:"fixture-new"},acquire:{id,path:"/token",field:"token"},rotate:{id},use:{id,path:"/"},revoke:{id,path:"/"},forget:{id}},
  infisical:{create:{id,name:id},update:{id,name:id},list:{},describe:{name:id},restore:{id,name:id},delete:{name:id}},
@@ -87,7 +88,7 @@ test("each advertised operation traverses the actual Decision Protocol and execu
      const parsed=parse(action,"json");
      await execute(env,io,parsed);
      const a=action.action;
-     const expected=a==="fetch"?"Internet":a==="model"&&action.origin?"TOOLS":local.has(a)?"Host":["worker","backup","patch"].includes(a)?"BROKER":"TOOLS";
+     const expected=a==="fetch"?"Internet":a==="model"&&action.origin?"TOOLS":local.has(a)?"Host":["worker","backup","crypto","patch"].includes(a)?"BROKER":"TOOLS";
      assert.ok(calls.some(call=>call.binding===expected),JSON.stringify({action,calls,expected}));
    }
  }finally{globalThis.fetch=originalFetch;}

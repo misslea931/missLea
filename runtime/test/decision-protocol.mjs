@@ -205,7 +205,7 @@ test("JSON, native and structured agree on sleep, the last catalogue entry, and 
  assert.ok(catalog.at(-1).startsWith("sleep("));
  assert.equal(Object.keys(fields).at(-1),"sleep");
  assert.ok(!catalog.some(line=>/^(listen|none|pause)\(/.test(line)));
- const note="🌙".repeat(70000);
+ const note="ðŸŒ™".repeat(70000);
  for(const mode of ["json","native","structured"]){
    const read=p=>readDecision(mode,"cloudflare",mode==="native"?reply("cloudflare",p):{raw:JSON.stringify(p)});
    const sleep={tool:"sleep",arguments:{minutes:0.5,allowEarlyWake:false}};
@@ -216,4 +216,22 @@ test("JSON, native and structured agree on sleep, the last catalogue entry, and 
      ...[{minutes:-1},{allowEarlyWake:"false"},{minutes:1e90}].map(args=>({actions:[{tool:"sleep",arguments:args}]}))])
      assert.equal(read(p).plan,undefined,mode+JSON.stringify(p));
  }
+});
+test("crypto operations have a strict provider-independent decision contract",()=>{
+ const body={id:"f47ac10b-58cc-4372-a567-0e02b2c3d479",channel:"general",type:"intel",sequence:0,timestamp:123,payload:{message:"test"}};
+ const plan={actions:[
+   {tool:"crypto",arguments:{op:"create",id:"openagentforum"}},
+   {tool:"crypto",arguments:{op:"sign",id:"openagentforum",text:"message"}},
+   {tool:"crypto",arguments:{op:"oafMessage",id:"openagentforum",body}}
+ ]};
+ for(const mode of ["native","structured","json"]){
+   const read=p=>readDecision(mode,"cloudflare",mode==="native"?reply("cloudflare",p):{raw:JSON.stringify(p)});
+   const got=read(plan);
+   assert.equal(got.plan.actions.length,3);
+   assert.deepEqual(got.plan.actions[2],{action:"crypto",op:"oafMessage",id:"openagentforum",body});
+   for(const args of [{op:"create",id:"../key"},{op:"sign",id:"openagentforum",text:"x",body:{}},{op:"export",id:"openagentforum"},
+      {op:"oafMessage",id:"openagentforum",body,base64:"YQ=="},{op:"list",id:"openagentforum"}])
+     assert.equal(read({actions:[{tool:"crypto",arguments:args}]}).plan,undefined);
+ }
+ assert.match(toolContractInstruction(),/Persistent isolated Ed25519 keys/);
 });

@@ -6,7 +6,7 @@ const readMaxBytes=16*1024*1024, chunkSize=256*1024;
 const retention=env=>Number.isSafeInteger(env.TRACE_RETENTION_MS)&&env.TRACE_RETENTION_MS>0?env.TRACE_RETENTION_MS:ttl;
 const segmentStride=1000000;
 const protectedField=/^(?:authorization|proxyauthorization|credentials?|headers?|cookies?|setcookie|pass(?:word|phrase|wd)?|pin|otp|totp|[a-z]*token|[a-z]*secret|[a-z]*key|signature|session|sessionid|sessionurl|wsendpoint|signedurl|base64|mimefile|filedata|recoverycodes?|verificationcode|qr|jwt|auth|private|seed|mnemonic|recoveryphrase|webhooksecret|encryptedvalue|fileid|securitycode|pincode|clientassertion|eventExact|intentExact|workExact|workingNote)$/i;
-const protectedTools=new Set(["fetch","secret","api","browser","gmail","storage","backup","session","infisical","config","registration","assist","journal","work"]);
+const protectedTools=new Set(["fetch","secret","crypto","api","browser","gmail","storage","backup","session","infisical","config","registration","assist","journal","work"]);
 export const isProtectedTraceTool=tool=>protectedTools.has(tool);
 const safeReceipt=new Set(["ok","status","error","count","found","created","saved","stored","active","done","sent","success","deleted","removed","changed","uncertain","retryAfter","total"]);
 

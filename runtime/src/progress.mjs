@@ -39,6 +39,7 @@ export function isObservation(action){
  case "event":return ["list","archive","read"].includes(action.op);
  case "secret":return ["list","describe"].includes(action.op)||
    action.op==="use"&&["GET","HEAD"].includes(methodOf(action))&&!hasBody(action);
+ case "crypto":return ["list","describe"].includes(action.op);
  case "infisical":return ["list","describe"].includes(action.op);
  case "storage":return ["list","read","inspect","grant"].includes(action.op)||action.op==="api"&&methodOf(action)==="GET"&&!action.upload&&!hasBody(action);
  case "gmail":return ["grant","parts","fileRead","changes"].includes(action.op)||!action.op&&methodOf(action)==="GET"&&!hasBody(action);

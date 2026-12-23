@@ -15,7 +15,7 @@ export {decode};
 export {routeEvent};
 
 async function broker(env,command,signal){
- const backend=env.TOOLS&&!["worker","backup"].includes(command.action)?env.TOOLS:env.BROKER;
+ const backend=env.TOOLS&&!["worker","backup","crypto"].includes(command.action)?env.TOOLS:env.BROKER;
  const response=await backend.fetch("https://broker.internal/",{method:"POST",body:JSON.stringify(command),signal});
  if(!response.ok)return {error:"broker_http",status:response.status};
  return response.json();

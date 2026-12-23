@@ -278,3 +278,19 @@ test("SQLite migration, RPC, uncapped actions, plain Telegram, native rearm and 
  assert.equal(afterRetention.compacted,beforeRetention.compacted+2);
  assert.equal(afterRetention.expired,beforeRetention.expired+1);
 });
+
+test("cryptography uses the protected broker binding and returns public results",async()=>{
+ const source=(await build({stdin:{contents:'import {execute} from "../src/agent.mjs"; export default {async fetch(req,env){return Response.json(await execute(env,{},await req.json()));}}',
+   resolveDir:fileURLToPath(new URL(".",import.meta.url))},bundle:true,external:["cloudflare:workers"],format:"esm",write:false,platform:"browser"})).outputFiles[0].text;
+ const commands=[];
+ const mf=new Miniflare(convertV4MiniflareOptions({workers:[{...common,name:"crypto-fixture",script:source,serviceBindings:{
+   TOOLS:()=>{throw Error("mutable tool path");},
+   BROKER:async req=>{commands.push(await req.json());return Response.json({value:{algorithm:"Ed25519",publicKey:"ab".repeat(32),signature:"cd".repeat(64)}});}
+ }}]}));
+ try{
+   const action={action:"crypto",op:"sign",id:"openagentforum",text:"test"};
+   const result=await mf.dispatchFetch("https://local/",{method:"POST",body:JSON.stringify(action)});
+   assert.equal((await result.json()).value.signature,"cd".repeat(64));
+   assert.deepEqual(commands,[action]);
+ }finally{await mf.dispose();}
+});
