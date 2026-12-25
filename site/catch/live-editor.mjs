@@ -1,11 +1,12 @@
 import {forecast,pick,transform} from './editor.mjs';
+import {editorUI} from './ru.mjs';
 
 export function liveEditor(canvas,shape,redraw){
   const option=document.createElement('option');
-  option.value='move';option.textContent='Двигать и растягивать';shape.add(option,2);
+  option.value='move';option.textContent=editorUI.move;shape.add(option,2);
   const label=document.createElement('label'),toggle=document.createElement('input');
   toggle.type='checkbox';toggle.checked=true;toggle.onchange=redraw;
-  label.append(toggle,' Траектория');canvas.previousElementSibling.append(label);
+  label.append(toggle,' '+editorUI.trajectory);canvas.previousElementSibling.append(label);
   let cacheKey='',prediction;
   function preview(c,start,parts,world){
     if(!toggle.checked)return;

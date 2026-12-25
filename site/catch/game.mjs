@@ -2,7 +2,7 @@ import {W,H,R,dt,universe,initial,advance,transfer} from './physics.mjs';
 import {instruments} from './instruments.mjs';
 import {readSession,writeSession} from './session.mjs';
 import {liveEditor} from './live-editor.mjs';
-import {ru,ui} from './ru.mjs';
+import {ru,ui,editorUI} from './ru.mjs';
 const $=id=>document.getElementById(id),canvas=$('field'),c=canvas.getContext('2d');
 for(const el of document.querySelectorAll('[data-ui]'))el.textContent=ui[el.dataset.ui];
 for(const el of document.querySelectorAll('[data-ru]'))el.textContent=ru[el.dataset.ru];
@@ -56,7 +56,7 @@ canvas.onpointerdown=e=>{
   if(mode==='bell'){edit([...parts,{x,y,u:x,v:y,m,bell:true}]);return}
   if(mode==='move'){
     drag=editor.begin(parts,x,y,e.pointerId);
-    if(!drag){say('Возьми колокольчик, середину или конец перекладины.');return}
+    if(!drag){say(editorUI.pick);return}
   }else{
     if(parts.length>=24){say(ru.full);return}
     drag={x,y,m,id:e.pointerId};
