@@ -1,5 +1,6 @@
 import {contours} from './contours.mjs';
 import {ru} from './ru.mjs';
+import {createVoice} from './voice.mjs';
 // Optional instruments. Rendering and sound only; no simulation state changes.
 export function instruments(canvas, redraw) {
  const row=document.createElement('div');row.className='row';
@@ -41,19 +42,7 @@ export function instruments(canvas, redraw) {
   }
   c.drawImage(layer,0,0);
  }
- const previous=new WeakMap();
- function strike(audio,p){
-  if(!audio||!music.checked)return;
-  const t=audio.currentTime;if(t-(previous.get(p)??-1)<.045)return;previous.set(p,t);
-  const length=Math.hypot(p.u-p.x,p.v-p.y);
-  const note=Math.round(12*Math.log2(240/Math.max(40,length)));
-  const hz=261.63*2**(note/12);
-  const tones=[[1,3.8],[1,2.01],[1,4.2]][p.m];
-  tones.forEach((ratio,i)=>{
-   const o=audio.createOscillator(),g=audio.createGain(),duration=[.22,.42,.65][p.m]*(i?.48:1);
-   o.frequency.value=hz*ratio;g.gain.setValueAtTime(.0001,t);g.gain.exponentialRampToValueAtTime(i?.021:.073,t+.004);g.gain.exponentialRampToValueAtTime(.0001,t+duration);
-   o.connect(g).connect(audio.destination);o.start(t);o.stop(t+duration+.01);
-  });
- }
- return {field,strike,music};
+ const play=createVoice();
+ function strike(audio,p,time){play(audio,p,music.checked,time);}
+ return {field,strike,music,resetVoice:play.reset};
 }
