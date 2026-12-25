@@ -5,11 +5,12 @@ export function forecast(start,parts,world){
   const b={...start},points=[[b.x,b.y]],hits=[];
   for(let n=0;n<7200;n++){
     const result=advance(b,parts,world);
-    if(b.t%4===0||result.hits.length||result.exit||result.timeout)points.push([b.x,b.y]);
+    const stop=result.exit||result.timeout||result.lost;
+    if(b.t%4===0||result.hits.length||stop)points.push([b.x,b.y]);
     for(const index of result.hits)hits.push({index,tick:b.t,time:b.t*dt,x:b.x,y:b.y});
-    if(result.exit||result.timeout)return {points,hits,end:b,exit:result.exit};
+    if(stop)return {points,hits,end:b,exit:result.exit,lost:result.lost??null,timeout:result.timeout};
   }
-  return {points,hits,end:b,exit:false};
+  return {points,hits,end:b,exit:false,lost:null,timeout:true};
 }
 
 const clamp=(v,min,max)=>Math.max(min,Math.min(max,v));
