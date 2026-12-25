@@ -32,9 +32,15 @@ test('completed link preserves the physical entrance to the final room',()=>{
 
 test('a completed session retains the last room objects',()=>{
   const rooms=Array.from({length:7},()=>[]);
-  rooms.push([[10,10,10,10,0,1]]);
+  rooms.push([[800,500,800,500,0,1]]);
   const session=readSession(link(42,rooms),deps);
   assert.equal(session.complete,true);
-  assert.deepEqual(session.parts,[{x:10,y:10,u:10,v:10,m:0,bell:true}]);
+  assert.deepEqual(session.parts,[{x:800,y:500,u:800,v:500,m:0,bell:true}]);
   assert.equal(session.rooms.length,7);
+});
+
+test('a physically unfinished final room cannot be replayed as complete',()=>{
+  const rooms=Array.from({length:7},()=>[]);
+  rooms.push([[10,10,10,10,0,1]]);
+  assert.throws(()=>readSession(link(42,rooms),deps),/Room has no exit/);
 });
