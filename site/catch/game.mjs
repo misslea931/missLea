@@ -3,7 +3,7 @@ import {instruments} from './instruments.mjs';
 import {readSession,writeSession} from './session.mjs';
 import {liveEditor} from './live-editor.mjs';
 import {pitch} from './pitch.mjs';
-import {ru,ui,editorUI} from './ru.mjs';
+import {ru,ui,editorUI,boundaryUI} from './ru.mjs';
 import {gameOver,lossMessage} from './game-over.mjs';
 const $=id=>document.getElementById(id),canvas=$('field'),c=canvas.getContext('2d');
 for(const el of document.querySelectorAll('[data-ui]'))el.textContent=ui[el.dataset.ui];
@@ -19,7 +19,7 @@ const say=s=>$('status').textContent=s;
 function pack(p){return [p.x,p.y,p.u,p.v,p.m,+p.bell]}
 function unpack(a){if(!Array.isArray(a)||a.length!==6||!a.every(Number.isInteger))throw Error();const [x,y,u,v,m,k]=a;if(Math.min(x,y,u,v,m,k)<0||x>W||u>W||y>H||v>H||m>2||k>1||(k&&(x!==u||y!==v)))throw Error();return {x,y,u,v,m,bell:!!k}}
 function finish(b,ps,w){for(let i=0;i<7200;i++){const r=advance(b,ps,w);if(r.exit)return transfer(b);if(r.timeout||r.lost)break}throw Error(ru.unfinished)}
-function setWorld(){world=universe(seed,version);const hint=document.querySelector('[data-ui="hint"]');if(hint)hint.textContent=ui.hint+(version===2?' Вылет слева, сверху или снизу завершает попытку.':' В этой вселенной стены отражают шарик.')}
+function setWorld(){world=universe(seed,version);const hint=document.querySelector('[data-ui="hint"]');if(hint)hint.textContent=ui.hint+(version===2?boundaryUI.open:boundaryUI.closed)}
 function load(){let warning='',complete=false;try{if(location.hash){({version,seed,rooms,start,parts,complete}=readSession(location.hash,{initial,universe,unpack,finish}))}}catch{warning=ru.broken}setWorld();reset(false);if(complete){won=true;controls();say(ru.complete)}else if(warning)say(warning)}
 function controls(){const locked=replaying||!!drag;$('room').textContent=(replaying?ru.replay:ru.room)+(replaying?scene+1:rooms.length+1)+' / 8';$('run').textContent=running?ru.pause:done?ru.again:ru.run;$('run').disabled=!!drag;$('pass').textContent=rooms.length===7?ru.share:ru.pass;$('pass').disabled=locked||!won;$('replay').disabled=locked||!won;for(const id of ['undo','clear','shape','material','cmd','step'])$(id).disabled=locked;$('undo').disabled=locked||!history.length;$('clear').disabled=locked||!parts.length}
 function observe(){const b=ball;$('obs').textContent=`${ru.time}${(b.t*dt).toFixed(2)}${ru.seconds} · x=${b.x.toFixed(1)} y=${b.y.toFixed(1)} · vx=${b.vx.toFixed(1)} vy=${b.vy.toFixed(1)}\n`+active().map((p,i)=>`${i+1}. ${p.bell?ru.bell:ru.board} ${p.x} ${p.y} ${p.bell?'':p.u+' '+p.v+' '}${p.m+1}`).join('\n')+'\n'+log.slice(-12).join('\n')}
