@@ -43,6 +43,6 @@ export function instruments(canvas, redraw) {
   c.drawImage(layer,0,0);
  }
  const play=createVoice();
- function strike(audio,p){play(audio,p,music.checked);}
- return {field,strike,music};
+ function strike(audio,p,time){play(audio,p,music.checked,time);}
+ return {field,strike,music,resetVoice:play.reset};
 }

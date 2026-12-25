@@ -1,13 +1,12 @@
 import {pitch} from './pitch.mjs';
+import {contactGate} from './contact-gate.mjs';
 
-// Both voices use the same fundamental as the score and pitch labels.
+// Each room starts with a fresh gate, just like its predicted score.
 export function createVoice(){
-  const previous=new WeakMap();
-  return function play(audio,p,enabled){
-    if(!audio||!enabled)return;
+  let accept=contactGate();
+  function play(audio,p,enabled,time=audio?.currentTime){
+    if(!audio||!enabled||!accept(p,time))return;
     const t=audio.currentTime;
-    if(t-(previous.get(p)??-1)<.045)return;
-    previous.set(p,t);
     const {hz}=pitch(p);
     const partials=p.bell?[[1,.065,1.35],[2.71,.018,.8],[4.13,.009,.42]]:
       [[1,.073,[.22,.42,.65][p.m]],[[3.8,2.01,4.2][p.m],.021,[.106,.202,.312][p.m]]];
@@ -21,5 +20,7 @@ export function createVoice(){
       o.connect(g).connect(audio.destination);
       o.start(t);o.stop(t+duration+.01);
     }
-  };
+  }
+  play.reset=()=>{accept=contactGate();};
+  return play;
 }

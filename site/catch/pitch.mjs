@@ -1,4 +1,5 @@
 import {H} from './physics.mjs';
+import {contactGate} from './contact-gate.mjs';
 
 // Semitones relative to C4. Preserve the tuning of the original game.
 const names=['C','D♭','D','E♭','E','F','G♭','G','A♭','A','B♭','B'];
@@ -12,5 +13,6 @@ export function pitch(p){
 }
 
 export function score(hits,parts){
-  return hits.map(({index,tick,time})=>({index,tick,time,...pitch(parts[index]),bell:!!parts[index].bell}));
+  const accept=contactGate();
+  return hits.filter(({index,time})=>accept(index,time)).map(({index,tick,time})=>({index,tick,time,...pitch(parts[index]),bell:!!parts[index].bell}));
 }
