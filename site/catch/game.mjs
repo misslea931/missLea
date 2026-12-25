@@ -2,6 +2,7 @@ import {W,H,R,dt,universe,initial,advance,transfer} from './physics.mjs';
 import {instruments} from './instruments.mjs';
 import {readSession,writeSession} from './session.mjs';
 import {liveEditor} from './live-editor.mjs';
+import {pitch} from './pitch.mjs';
 import {ru,ui,editorUI} from './ru.mjs';
 const $=id=>document.getElementById(id),canvas=$('field'),c=canvas.getContext('2d');
 for(const el of document.querySelectorAll('[data-ui]'))el.textContent=ui[el.dataset.ui];
@@ -25,7 +26,20 @@ function reset(keep=true){if(keep&&!replaying&&path.length>1){paths.push(path);p
 function line(a,b,color,width){c.beginPath();c.moveTo(...a);c.lineTo(...b);c.strokeStyle=color;c.lineWidth=width;c.stroke()}
 function circle(x,y,r,color){c.beginPath();c.arc(x,y,r,0,Math.PI*2);c.fillStyle=color;c.fill()}
 function trace(a,color){if(a.length<2)return;c.beginPath();c.moveTo(...a[0]);for(const pt of a.slice(1))c.lineTo(...pt);c.lineWidth=1.6;c.strokeStyle=color;c.stroke()}
-function paint(p){const color=colors[p.m];if(p.bell){circle(p.x,p.y,11,color);circle(p.x,p.y,7,'#162638');circle(p.x,p.y+3,3,color)}else{line([p.x,p.y],[p.u,p.v],color,8);line([p.x,p.y-2],[p.u,p.v-2],'#ffffff55',1.8)}}
+function paint(p){
+  const musical=editor.notes.checked,color=musical?pitch(p).color:colors[p.m];
+  if(p.bell){
+    circle(p.x,p.y,11,color);circle(p.x,p.y,7,'#162638');circle(p.x,p.y+3,3,color);
+    if(musical)for(let i=0;i<=p.m;i++)circle(p.x+(i-p.m/2)*4,p.y-3,1.3,color);
+  }else{
+    line([p.x,p.y],[p.u,p.v],color,8);
+    line([p.x,p.y-2],[p.u,p.v-2],'#ffffff55',1.8);
+    if(musical&&p.m){
+      c.save();c.setLineDash(p.m===1?[4,6]:[.1,6]);
+      line([p.x,p.y],[p.u,p.v],'#10182399',2.5);c.restore();
+    }
+  }
+}
 function draw(){
   c.clearRect(0,0,W,H);c.lineCap='round';
   for(let x=30;x<W;x+=30)for(let y=30;y<H;y+=30)circle(x,y,1,'#324658');
@@ -34,14 +48,14 @@ function draw(){
   c.setLineDash([6,9]);line([W-8,12],[W-8,H-12],'#7fe3cc77',2);c.setLineDash([]);
   if($('traces').checked){if(!replaying)for(const a of paths)trace(a,'#93b7d24d');trace(path,'#f9d99d99')}
   if(!replaying&&!running)editor.preview(c,start,visible,world);
+  else editor.strip.hidden=true;
   visible.forEach((p,i)=>{if(ghost&&i===(drag.index??parts.length))c.globalAlpha=.72;paint(p);c.globalAlpha=1});
   if(!replaying&&!running)editor.handles(c,visible);
   const shown=ghost?start:ball;
   c.shadowBlur=16;c.shadowColor='#ffcf88';circle(shown.x,shown.y,R,'#ffe0a2');c.shadowBlur=0;circle(shown.x-3,shown.y-3,2.5,'white')
 }
 function soundOn(){try{audio??=new AudioContext();audio.resume()}catch{}}
-function ring(p){if(!audio||!tools.music.checked)return;const o=audio.createOscillator(),g=audio.createGain(),t=audio.currentTime;o.frequency.value=261.63*2**((Math.round((H-p.y)/45)+p.m*3)/12);g.gain.setValueAtTime(.09,t);g.gain.exponentialRampToValueAtTime(.0001,t+.65);o.connect(g).connect(audio.destination);o.start();o.stop(t+.7)}
-function tick(){const ps=active(),r=advance(ball,ps,world);if(ball.t%4===0||r.exit)path.push([ball.x,ball.y]);for(const i of r.hits){if(ps[i].bell)ring(ps[i]);else tools.strike(audio,ps[i]);log.push(`${(ball.t*dt).toFixed(2)}${ru.seconds} · ${ru.contact}${i+1} → ${Math.round(ball.vx)}, ${Math.round(ball.vy)}`)}if(r.exit||r.timeout){if(replaying&&r.exit&&scene<rooms.length){scene++;ball=transfer(ball);path=[[ball.x,ball.y]];log=[];controls();return true}running=false;done=true;won=r.exit;const was=replaying;replaying=false;say(won?(was?ru.finished:rooms.length===7?ru.eighth:ru.success):ru.timeout);controls();observe();return false}return true}
+function tick(){const ps=active(),r=advance(ball,ps,world);if(ball.t%4===0||r.exit)path.push([ball.x,ball.y]);for(const i of r.hits){tools.strike(audio,ps[i]);log.push(`${(ball.t*dt).toFixed(2)}${ru.seconds} · ${ru.contact}${i+1} → ${Math.round(ball.vx)}, ${Math.round(ball.vy)}`)}if(r.exit||r.timeout){if(replaying&&r.exit&&scene<rooms.length){scene++;ball=transfer(ball);path=[[ball.x,ball.y]];log=[];controls();return true}running=false;done=true;won=r.exit;const was=replaying;replaying=false;say(won?(was?ru.finished:rooms.length===7?ru.eighth:ru.success):ru.timeout);controls();observe();return false}return true}
 function frame(now){if(running){acc+=Math.min(.08,(now-previous)/1000);while(acc>=dt){acc-=dt;if(!tick())break}draw();observe()}previous=now;requestAnimationFrame(frame)}
 $('run').onclick=()=>{soundOn();if(done)reset();running=!running;say(running?ru.watch:ru.paused);controls();draw()};$('reset').onclick=()=>reset();$('step').onclick=()=>{soundOn();if(done)reset();running=false;for(let i=0;i<120;i++)if(!tick())break;if(!done)say(ru.stepped);controls();observe();draw()};
 $('traces').onchange=draw;$('forget').onclick=()=>{paths=[];draw()};

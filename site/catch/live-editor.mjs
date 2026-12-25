@@ -1,5 +1,5 @@
 import {forecast,pick,transform} from './editor.mjs';
-import {editorUI} from './ru.mjs';
+import {editorUI,scoreUI,ru} from './ru.mjs';
 import {pitch,score} from './pitch.mjs';
 import {dt} from './physics.mjs';
 
@@ -12,7 +12,7 @@ export function liveEditor(canvas,shape,redraw){
     input.type='checkbox';input.checked=true;input.onchange=redraw;
     label.append(input,' '+title);row.append(label);return input;
   }
-  const toggle=checkbox(editorUI.trajectory),notes=checkbox('Ноты');
+  const toggle=checkbox(editorUI.trajectory),notes=checkbox(scoreUI.notes);
   const strip=document.createElement('div'),timeline=document.createElement('canvas'),caption=document.createElement('div');
   timeline.width=900;timeline.height=76;
   timeline.style.cssText='margin:4px 0;cursor:default;touch-action:auto;border-radius:10px';
@@ -25,7 +25,7 @@ export function liveEditor(canvas,shape,redraw){
     rendered=prediction;
     const list=score(prediction.hits,parts),duration=Math.max(dt,prediction.end.t*dt);
     ctx.clearRect(0,0,900,76);ctx.font='13px system-ui';ctx.textAlign='center';
-    ctx.fillStyle='#a7bdc8';ctx.fillText('0 с',24,69);ctx.fillText(duration.toFixed(2)+' с',862,69);
+    ctx.fillStyle='#a7bdc8';ctx.fillText('0'+ru.seconds,24,69);ctx.fillText(duration.toFixed(2)+ru.seconds,862,69);
     ctx.fillStyle='#405469';ctx.fillRect(24,46,852,1);
     const lanes=[-100,-100];
     for(const n of list){
@@ -34,8 +34,8 @@ export function liveEditor(canvas,shape,redraw){
       const lane=lanes.findIndex(last=>x-last>38);
       if(lane>=0){ctx.fillText(n.name,x,16+18*lane);lanes[lane]=x;}
     }
-    caption.textContent=list.length?'Удары: '+list.slice(0,48).map(n=>n.name).join(' · ')+(list.length>48?' … ('+list.length+')':''):'Пока ни одного удара. В комнате тишина.';
-    timeline.setAttribute('aria-label',caption.textContent+' Длительность: '+duration.toFixed(2)+' с');
+    caption.textContent=list.length?scoreUI.hits+list.slice(0,48).map(n=>n.name).join(' · ')+(list.length>48?' … ('+list.length+')':''):scoreUI.silent;
+    timeline.setAttribute('aria-label',caption.textContent+scoreUI.duration+duration.toFixed(2)+ru.seconds);
   }
   function preview(c,start,parts,world){
     strip.hidden=!notes.checked;
