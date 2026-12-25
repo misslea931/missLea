@@ -56,5 +56,9 @@
   ],
   "runtime/src/inference-policy.mjs": [
     "a17f215895a9c9f7d569f285f74b91c81586e171d9f3ec0ed518d94e033a22b4"
+  ],
+  "site/catch/ru.mjs": [
+    "0213fd93048b58b68ac0989a5e63b7739269c56ba3e1343f1690c4f19e106f1c",
+    "f1f8c532be7d8e9600ca70cf26014d69f08b7c5e59c3eb867867b097eb370796"
   ]
 }
