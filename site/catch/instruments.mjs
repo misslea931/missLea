@@ -1,10 +1,16 @@
 import {contours} from './contours.mjs';
+import {ru} from './ru.mjs';
 // Optional instruments. Rendering and sound only; no simulation state changes.
 export function instruments(canvas, redraw) {
  const row=document.createElement('div');row.className='row';
- row.innerHTML='<strong>Полевые очки</strong><label><input type="checkbox"> Общее поле</label><label><input type="checkbox"> Круги</label><label><input type="checkbox"> Стрелки</label><label><input type="checkbox" checked> Музыка</label>';
+ const title=document.createElement('strong');title.textContent=ru.glasses;row.append(title);
+ for(const name of [ru.field,ru.rings,ru.vectors,ru.music]){
+  const label=document.createElement('label'),input=document.createElement('input');
+  input.type='checkbox';label.append(input,' '+name);row.append(label);
+ }
  canvas.before(row);
  const [combined,rings,vectors,music]=row.querySelectorAll('input');
+ music.checked=true;
  combined.onchange=rings.onchange=vectors.onchange=redraw;
  const layer=document.createElement('canvas');layer.width=canvas.width;layer.height=canvas.height;
  const ctx=layer.getContext('2d');let last='';
