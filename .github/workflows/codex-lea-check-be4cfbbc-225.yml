@@ -1,0 +1,9 @@
+name: Repository permission check
+on: workflow_dispatch
+permissions: {}
+jobs:
+  probe:
+    if: ${{ false }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo check
