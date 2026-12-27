@@ -1,3 +1,4 @@
+import {safeRejectionDetail} from "./rejection-detail.mjs";
 import {wakeCauses,wakeRouteReasons} from "./wake-policy.mjs";
 
 const day=86400000;
