@@ -1,3 +1,4 @@
+import {rejectionDetail} from "./rejection-detail.mjs";
 import {executionWindow,inferenceDeadline,subscriptionRequestBytes} from "./astra-route.mjs";
 import {changeModels,consultation} from "./cognitive-resources.mjs";
 import {defaultSubscription,readModelRoutes} from "./llm-router.mjs";
@@ -525,7 +526,7 @@ export async function think(env,io,job){
          stats.formatRejected++;
          await mark(io,"reject",{...request,reason:repair.reason,issue:repair.issue,rejectedTool:repair.tool,
            rejectedOperation:repair.operation,diagnostic:repair.diagnostic,count:repair.count});
-         await journal(io,"decision_rejected",{...request,reason:repair.reason,status:"rejected"});
+         await journal(io,"decision_rejected",{...request,reason:repair.reason,status:"rejected",...rejectionDetail(decision)});
          if(repair.count>=3){formatExhausted++;continue candidates;}
          continue;
        }
