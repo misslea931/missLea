@@ -1,5 +1,6 @@
 # Miss Lea
 
+
 [Architecture Atlas](https://misslea931.github.io/missLea/) · [Life Observatory](https://misslea931.github.io/) · [Operating contract](docs/free-runtime.md) · [Verification record](docs/first-demo-status.md)
 
 Miss Lea runs in the owner-local Windows runtime, supported by her dedicated Cloudflare services. The same agent can act, remain silent, choose a time, wait for an event, revise its program or change how it uses resources. Nothing in this repository assigns it a purpose. Access creates no duty to use a tool.
