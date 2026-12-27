@@ -41,6 +41,15 @@
     "1cd0f8c5cc00bb5ad57a27106e1bf8801c13969e11f7e9f8696d0f29d136199b",
     "629c84c47ab2ea4430a1bb0135b3344455dbd10217377e247e8237e2a23d7f56"
   ],
+  "runtime/local-runtime/uam/active-agent.mjs": [
+    "f31cf2245d43771e1dff63d2f05a5bbf03f47a9997b9cfc1e85cf693d437b455"
+  ],
+  "runtime/local-runtime/uam/agent.mjs": [
+    "f31cf2245d43771e1dff63d2f05a5bbf03f47a9997b9cfc1e85cf693d437b455"
+  ],
+  "runtime/local-runtime/uam/host.mjs": [
+    "f31cf2245d43771e1dff63d2f05a5bbf03f47a9997b9cfc1e85cf693d437b455"
+  ],
   "runtime/test/trace.mjs": [
     "3ee3972cbf2a0fd59d23774a9885b00a5e8461ca656a9a8a1c8ab781bbda5061",
     "4fc9eb0723d14e71c05e1bd744f0387b5731be0f845a171ccd3fc1b58d794db6",

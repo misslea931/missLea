@@ -33,10 +33,14 @@ export function withOpenAI(component,key,fetcher=fetch){
     if(typeof job.system!=="string"||!job.system||typeof job.context!=="string")
       return {status:400,resource:"invalid_local_decision"};
     try{
+      // Only primary decisions require a JSON object. Keep consultations free-form.
+      const instructions=consultation?job.system:job.system+
+        "\n\nReturn exactly one JSON object for the decision, without Markdown fences or surrounding prose.";
       const response=await fetcher("https://api.openai.com/v1/responses",{
         method:"POST",redirect:"error",signal,
         headers:{Authorization:"Bearer "+key,"Content-Type":"application/json"},
-        body:JSON.stringify({model,reasoning:{effort:job.effort},instructions:job.system,
+        body:JSON.stringify({model,reasoning:{effort:job.effort},instructions,
+          ...(!consultation?{text:{format:{type:"json_object"}}}:{}),
           input:[{role:"user",content:job.context}],store:false,stream:true})
       });
       if(!response.ok){
