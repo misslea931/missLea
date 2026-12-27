@@ -3,15 +3,12 @@ import {join} from "node:path";
 import {astraModes} from "../src/astra-route.mjs";
 import {protectWindows,verifyPrivateAcl} from "./profile.mjs";
 import {readDecision} from "./responses.mjs";
+import {apiModels,apiInfo} from "./openai-models.mjs";
 
-const model="gpt-6-luna";
-const choice={model:"openai-api/"+model,efforts:["none","low","medium","high","xhigh","max"],
-  transport:"openai_api",billing:"api_credits",inputTokens:1050000};
-const notice="\n\nMiss Lea, the owner has enabled OpenAI API credits as an optional resource alongside SIWC. "+
-  "Use model with provider subscription and model list to inspect the catalog. "+
-  "For an API consultation use model with provider subscription, model "+choice.model+", effort and question. "+
-  "To choose it for your own decisions use the same provider and model with op select and effort. "+
-  "API calls spend credits. You decide whether to use this resource.";
+const notice="\n\nMiss Lea, the API catalog has expanded beyond Luna. Use model with provider subscription and model list to see the available openai-api/ IDs, efforts, capacities and prices. "+
+  "For a consultation give a model, effort and question. For one primary decision use op select with model, effort and again: true. "+
+  "The openai-api/ prefix means API credits, including for Astra. "+
+  "The catalog includes standard USD rates and official pages for current details. The default remains gpt-6.3-astra low through SIWC.";
 
 export async function loadApiKey(root){
   const path=join(root,"openai.dpapi");
@@ -28,26 +25,29 @@ export async function loadApiKey(root){
 export function withOpenAI(component,key,fetcher=fetch){
   const original=component.binding;
   async function decide(job,consultation,signal){
-    if(job.model!==choice.model||!choice.efforts.includes(job.effort))
+    const choice=apiModels.get(job.model);
+    if(!choice?.efforts.includes(job.effort))
       return {status:422,resource:"subscription_model_effort_unavailable"};
     if(typeof job.system!=="string"||!job.system||typeof job.context!=="string")
       return {status:400,resource:"invalid_local_decision"};
     try{
+      const model=job.model.slice("openai-api/".length);
+      const reasoning=model.startsWith("gpt-4")?undefined:{effort:job.effort};
       // Only primary decisions require a JSON object. Keep consultations free-form.
       const instructions=consultation?job.system:job.system+
         "\n\nReturn exactly one JSON object for the decision, without Markdown fences or surrounding prose.";
       const response=await fetcher("https://api.openai.com/v1/responses",{
         method:"POST",redirect:"error",signal,
         headers:{Authorization:"Bearer "+key,"Content-Type":"application/json"},
-        body:JSON.stringify({model,reasoning:{effort:job.effort},instructions,
+        body:JSON.stringify({model,reasoning,instructions,
           ...(!consultation?{text:{format:{type:"json_object"}}}:{}),
-          input:[{role:"user",content:job.context}],store:false,stream:true})
+          input:[{role:"user",content:consultation?job.context:"Return JSON.\n"+job.context}],store:false,stream:true})
       });
       if(!response.ok){
         await response.body?.cancel();
         return {status:response.status,resource:"openai_api_http_"+response.status};
       }
-      const result=await readDecision(response,{model,effort:job.effort,consultation});
+      const result=await readDecision(response,{model,snapshots:choice.snapshots,effort:job.effort,consultation});
       return {...result,model:choice.model};
     }catch(error){
       if(error.name==="Error"&&[413,422].includes(error.status))
@@ -62,8 +62,8 @@ export function withOpenAI(component,key,fetcher=fetch){
     if(request.url==="http://misslea-astra.internal/catalog"){
       const response=await original(request);
       const catalog=await response.json();
-      return Response.json({...catalog,models:[...(catalog.models??[]),choice],
-        openaiApi:{configured:true,model:choice.model},siwcAvailable:catalog.available===true});
+      return Response.json({...catalog,models:[...(catalog.models??[]),...apiModels.values()],
+        openaiApi:apiInfo,siwcAvailable:catalog.available===true});
     }
     if(request.url!=="http://misslea-astra.internal/decision")return original(request);
     const jobs=job.parallel??[job];

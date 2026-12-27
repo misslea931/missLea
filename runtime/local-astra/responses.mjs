@@ -85,7 +85,7 @@ export async function requestDecision(accessToken, {system, context, model=astra
   return readDecision(response,{model,effort,consultation});
 }
 
-export async function readDecision(response,{model,effort,consultation}) {
+export async function readDecision(response,{model,effort,consultation,snapshots=[]}) {
   // SIWC can return valid SSE without the expected media-type header. Require framed events and a complete response.
   for await (const event of events(response)) {
     if (event.type === "response.failed" || event.type === "error") {
@@ -95,7 +95,7 @@ export async function readDecision(response,{model,effort,consultation}) {
     }
     if (event.type !== "response.completed") continue;
     const result = event.response;
-    if (result?.status !== "completed" || result.model !== model || !Array.isArray(result.output)) {
+    if (result?.status !== "completed" || (result.model !== model && !snapshots.includes(result.model)) || !Array.isArray(result.output)) {
       throw new AstraError("unexpected_completed_model_or_status", 422);
     }
     if(result.reasoning?.effort!=null && result.reasoning.effort!==effort){

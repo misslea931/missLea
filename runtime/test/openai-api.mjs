@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {apiModels} from '../local-astra/openai-models.mjs';
 import {withOpenAI} from '../local-astra/openai-api.mjs';
 
 const model='gpt-6-luna';
@@ -29,7 +30,7 @@ test('API primary explicitly requests one JSON object',async()=>{
   assert.deepEqual(body.text,{format:{type:'json_object'}});
   assert.match(body.instructions,/JSON/);
   assert.ok(body.instructions.startsWith(job.system));
-  assert.deepEqual(body.input,[{role:'user',content:job.context}]);
+  assert.deepEqual(body.input,[{role:'user',content:'Return JSON.\n'+job.context}]);
   assert.equal(body.store,false);
   assert.equal(body.stream,true);
 });
@@ -57,4 +58,40 @@ test('completed SSE with invalid decision stays a local 422 without exposing out
     assert.deepEqual(result,{status:422,resource:'decision_output_json'});
     assert.equal(sent.length,1);
   }
+});
+
+test('catalog retains SIWC and exposes each API route with a price and effort list',async()=>{
+  const siwc={model:'gpt-6.3-astra',efforts:['low']};
+  const component=withOpenAI({binding:async()=>Response.json({available:true,models:[siwc]})},'fixture');
+  const response=await component.binding(new Request('http://misslea-astra.internal/catalog',{
+    method:'POST',body:JSON.stringify({mode:'wake',model:'list'})
+  }));
+  const {models,openaiApi}=await response.json();
+  assert.deepEqual(models[0],siwc);
+  assert.deepEqual(models.slice(1),[...apiModels.values()]);
+  for(const entry of models.slice(1)){
+    const name=entry.model.slice('openai-api/'.length);
+    const family=name.replace(/-\d{4}-\d{2}-\d{2}$/,'');
+    assert.ok(openaiApi.prices[family]);
+    assert.ok(entry.efforts.length);
+  }
+});
+
+test('API aliases accept only documented snapshots and reject unsupported efforts before billing',async()=>{
+  const sent=[];
+  const component=withOpenAI({},'fixture',async(url,init)=>{
+    sent.push(JSON.parse(init.body));
+    const data={status:'completed',model:'gpt-5.4-2026-03-05',reasoning:{effort:'medium'},
+      output:[{type:'message',role:'assistant',content:[{type:'output_text',text:'{}'}]}]};
+    return new Response('data: '+JSON.stringify({type:'response.completed',response:data})+'\n\n');
+  });
+  const call=async(model,effort='medium')=>component.binding(new Request('http://misslea-astra.internal/decision',{
+    method:'POST',body:JSON.stringify({...job,model:'openai-api/'+model,effort})
+  }));
+  assert.equal((await call('gpt-5.4')).status,200);
+  assert.equal((await call('gpt-5.4-mini')).status,422);
+  assert.equal((await call('gpt-6.3-astra','none')).status,422);
+  assert.equal((await call('gpt-4o','none')).status,422);
+  assert.equal(sent.length,3);
+  assert.equal(sent[2].reasoning,undefined);
 });
