@@ -13,6 +13,7 @@ import {buildRelease, lockRuntime, startRuntime, validateAgent} from "../local-r
 import {digest, openRevisions, writeAtomic} from "../local-runtime/revisions.mjs";
 import {controlRequest, controlServer} from "../local-runtime/control.mjs";
 import {verifyPrivateAcl} from "../local-astra/profile.mjs";
+import {prepareArchive} from "./fixtures/archive.mjs";
 
 const initial="fixture agent base";
 const acquired="fixture agent revision";
@@ -215,6 +216,7 @@ test("frozen local Workerd state survives a same-authority release upgrade and t
   await ns.get(ns.idFromName("first-goal-free-v1")).seed();
   await post("/migration/freeze",{id:authority});
   const snapshot=await post("/migration/export",{id:authority});
+  prepareArchive(root,snapshot,25);
   await post("/migration/commit",{id:authority});
   const settings={version:1,port:8765,bridgeToken:bridge,bridgeUrl:"https://example.test/local-runtime/bridge",
     memoryId:authority,hostSha256:digest(oldHost),agentSha256:digest(oldAgent),bindings};

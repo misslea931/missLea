@@ -11,11 +11,19 @@ import {digest,openRevisions,ownWorker} from "../local-runtime/revisions.mjs";
 import {statements} from "../local-runtime/d1-transfer.mjs";
 import {protectWindows} from "../local-astra/profile.mjs";
 import {publicAddress} from "../local-runtime/public-outbound.mjs";
+import {prepareArchive} from "./fixtures/archive.mjs";
+import {attachArchive,openArchive} from "../local-runtime/uam/service/archive.mjs";
 
 const root=async()=>realpath(await mkdtemp(join(tmpdir(),"misslea-portable-test-")));
 const failure={ok:false,error:{code:"fixture"}};
 const require=createRequire(import.meta.url);
 const {Miniflare,convertV4MiniflareOptions}=createRequire(require.resolve("wrangler"))("miniflare");
+
+test("archive service refuses a missing archive",async t=>{
+ const directory=await root();
+ t.after(()=>rm(directory,{recursive:true,force:true}));
+ await assert.rejects(openArchive(directory),/archive_required/);
+});
 
 test("SQL boundaries preserve FTS triggers, CASE syntax and multiline data",()=>{
  const sql="-- comment;\nCREATE TABLE t(s TEXT);\nCREATE TRIGGER tr AFTER INSERT ON t BEGIN\nUPDATE t SET s=CASE WHEN s='a;\\\'b' THEN 'c' ELSE 'd' END;\nDELETE FROM t WHERE s='--x';\nEND;\nINSERT INTO t VALUES('multi\nline; text');";
@@ -53,6 +61,8 @@ test("machine DPAPI and user DPAPI can independently protect synthetic bytes",{s
 test("portable Workerd boots original host and agent, preserves D1 across restart, and uses private tool RPC",async t=>{
  const directory=await root(),other=await root();
  t.after(async()=>{for(const path of [directory,other])await rm(path,{recursive:true,force:true});});
+ prepareArchive(directory);
+ prepareArchive(other);
  const source=await buildRelease();
  await validateAgent(source.initialAgent);
  const settings={version:1,port:0,bridgeToken:"fixture".repeat(6),memoryId:"360c7691-cf1c-4c9f-b8ef-876338d1559e",hostSha256:digest(source.hostSource),agentSha256:digest(source.initialAgent),bindings:{
@@ -86,6 +96,7 @@ test("portable Workerd boots original host and agent, preserves D1 across restar
 test("native free-model RPC shim forwards only the explicit service operation and generation",async t=>{
  const directory=await root();
  t.after(()=>rm(directory,{recursive:true,force:true}));
+ prepareArchive(directory);
  const initialAgent=(await buildRelease()).initialAgent;
  const hostSource=`import {DurableObject} from "cloudflare:workers";
  export class FirstDemo extends DurableObject{};export class Dreaming extends DurableObject{};
@@ -142,6 +153,7 @@ test("runner reimports a committed checkpoint only after authority rotation and 
  await ns.get(ns.idFromName("first-goal-free-v1")).seed();
  await cloudCall("/migration/freeze",{id});
  const snapshot=await cloudCall("/migration/export",{id});
+ prepareArchive(left,snapshot,25);
  const settings={version:1,port:0,bridgeToken:bridge,memoryId:randomUUID(),hostSha256:digest(source.hostSource),agentSha256:digest(source.initialAgent),bindings};
  const launch=path=>startRuntime({root:path,settings,...source,call:remote,maintenance:false,subscription:null,outbound:()=>new Response(null,{status:403})});
  let a,b;
@@ -158,6 +170,7 @@ test("runner reimports a committed checkpoint only after authority rotation and 
    assert.equal((await a.manage("/migration/status")).committed,true);
    await a.close();a=null;
    await assert.rejects(launch(left),/local_handoff_complete/);
+   attachArchive(right,checkpoint.snapshot);
    b=await launch(right);
    await b.importState(checkpoint);
    await assert.rejects(b.activate(),/cloud_authority_unverified/);
