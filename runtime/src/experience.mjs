@@ -79,6 +79,10 @@ export function experienceEvent(sql,kind,data={},now=Date.now(),pressure=false,l
    }
  }
  if(["cognition","perception","recall"].includes(kind)&&opaque(data.presentation))compact.presentation=data.presentation;
+ if(kind==="decision_rejected"){
+   if(codes.has(data.reason))compact.reason=data.reason;
+   if(data.reason==="invalid_action")Object.assign(compact,safeRejectionDetail(data));
+ }
  const detail={...compact};
  if(kind==="perception"){
    const {title,at,seen,value,change,stale,archived}=data.card;
