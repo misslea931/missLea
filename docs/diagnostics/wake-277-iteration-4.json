@@ -1,0 +1,62 @@
+{
+  "experience_stream": {
+    "sequence": 19707,
+    "wake": 277,
+    "iteration": 4,
+    "kind": "cognition",
+    "origin": "host",
+    "at": 1798359468798,
+    "detail": {
+      "status": "rejected",
+      "route": "subscription",
+      "purpose": "primary",
+      "requestedEffort": "medium",
+      "modelConfirmed": false,
+      "effortConfirmed": false,
+      "providerStatus": 422
+    }
+  },
+  "trace": {
+    "wake": 277,
+    "events": [
+      {
+        "kind": "response",
+        "at": 1798359468798,
+        "data": {
+          "purpose": "primary",
+          "route": "subscription",
+          "requestedModel": "openai-api/gpt-6-luna",
+          "requestedEffort": "medium",
+          "modelConfirmed": false,
+          "effortConfirmed": false,
+          "status": 422,
+          "resource": "decision_output_json",
+          "providerStatus": 422,
+          "iteration": 4,
+          "requestBytes": 95595,
+          "presentation": "[redacted]",
+          "model": "openai-api/gpt-6-luna",
+          "effort": "medium"
+        },
+        "redactions": 1
+      },
+      {
+        "kind": "agent",
+        "at": 1798359468800,
+        "data": {
+          "kind": "reject",
+          "data": {
+            "iteration": 4,
+            "provider": "subscription",
+            "model": "openai-api/gpt-6-luna",
+            "attempt": 1,
+            "mode": "json",
+            "reason": "provider_schema",
+            "status": 422
+          }
+        },
+        "redactions": 0
+      }
+    ]
+  }
+}

@@ -1,3 +1,4 @@
+import {openArchive,forImport} from "./uam/service/archive.mjs";
 import {createRequire} from "node:module";
 import {createHash,randomUUID} from "node:crypto";
 import {readFile,mkdir,realpath,statfs} from "node:fs/promises";
@@ -6,6 +7,7 @@ import {join,resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 import {build} from "esbuild";
 import {openLocalAstra,bindLocalAstra} from "../local-astra/windows.mjs";
+import {loadApiKey,withOpenAI} from "../local-astra/openai-api.mjs";
 import {digest,openRevisions,ownWorker,writeAtomic} from "./revisions.mjs";
 import {exportD1,importD1} from "./d1-transfer.mjs";
 import {createPublicOutbound} from "./public-outbound.mjs";
@@ -85,7 +87,7 @@ export async function startRuntime({root,settings,hostSource,initialAgent,call=r
   outbound,port=settings.port,log=silent,maintenance=true}){
  root=resolve(root);
  const unlock=await lockRuntime(root);
- let runtime,component,revisionStore,timer,maintenanceWork,publicOutbound;
+ let archive,runtime,component,revisionStore,timer,maintenanceWork,publicOutbound;
  try{
    if(!outbound){publicOutbound=createPublicOutbound();outbound=publicOutbound.handler;}
    if(digest(hostSource)!==settings.hostSha256||digest(initialAgent)!==settings.agentSha256)throw Error("local_release_digest");
@@ -102,6 +104,7 @@ export async function startRuntime({root,settings,hostSource,initialAgent,call=r
    if(imported?.handedOff)throw Error("local_handoff_complete");
    if(imported?.authorityLost)throw Error("local_authority_lost");
    if(imported?.activationAuthorized)await cloudAuthority(imported.authorityId,imported.generation);
+   archive=await openArchive(root,log);
    let signalAuthorityLost,fenced=false;
    const authorityLost=new Promise(resolve=>{signalAuthorityLost=resolve;});
    async function fence(){
@@ -122,6 +125,15 @@ export async function startRuntime({root,settings,hostSource,initialAgent,call=r
    // unavailable, or already revoked.
    if(subscription===undefined){try{component=await openLocalAstra();}catch{log({subscription:"unavailable"});}}
    else component=subscription;
+   if(component&&subscription===undefined&&process.platform==="win32"){
+     try{
+       const key=await loadApiKey(root);
+       if(key){
+         component=withOpenAI(component,key);
+         log({openaiApi:"configured"});
+       }
+     }catch{log({openaiApi:"unavailable"});}
+   }
    let loaded=revisionStore.active;
    const subscriptionOnly=settings.inferenceMode==="subscription-only";
    const broker=operation=>async request=>{
@@ -162,7 +174,7 @@ export async function startRuntime({root,settings,hostSource,initialAgent,call=r
            LOCAL_SUBSCRIPTION_ONLY:subscriptionOnly?"yes":"no",LOCAL_HOST_REVISION:settings.hostSha256,LOCAL_AGENT_REVISION:id,LOCAL_RUNTIME_PLATFORM:process.platform},
          d1Databases:{MEMORY_DB:{id:settings.memoryId}},
          durableObjects:{FirstDemo:{className:"FirstDemo",useSQLite:true},DREAMING:{className:"Dreaming",useSQLite:true}},
-         serviceBindings:{AGENT:workerNames.agent,LOCAL_CAPACITY:async()=>{
+         serviceBindings:{AGENT:workerNames.agent,LIVING:archive.handler,LOCAL_CAPACITY:async()=>{
             const usage=await statfs(root);
             return json({available:usage.bavail*usage.bsize});
           },BROKER:broker("broker"),TOOLS:broker("tools"),
@@ -218,7 +230,7 @@ export async function startRuntime({root,settings,hostSource,initialAgent,call=r
      }
      if(done.length)await invoke("ingressAck",[done]);
    }
-   let maintenancePaused=false,worldWork,nextWorldCheck=0;
+   let maintenancePaused=false,nextDrain=0,worldWork,nextWorldCheck=0;
    async function tick(){
      try{
        if(maintenancePaused||fenced||!imported?.activationAuthorized||imported.handedOff)return;
@@ -237,7 +249,7 @@ export async function startRuntime({root,settings,hostSource,initialAgent,call=r
          }).catch(()=>log({world:"unavailable"}))
            .finally(()=>{worldWork=undefined;});
        }
-       await applyRevision();await ingress();
+       await applyRevision();await ingress();if(Date.now()>=nextDrain){nextDrain=Date.now()+60000;await manage("/archive-drain",{});}
      }catch{log({maintenance:"unavailable"});}
    }
    if(maintenance)timer=setInterval(()=>{
@@ -245,7 +257,7 @@ export async function startRuntime({root,settings,hostSource,initialAgent,call=r
    },5000);
    const database=()=>runtime.getD1Database("MEMORY_DB",workerNames.host);
    async function importState(payload){
-     const snapshot=payload.snapshot??payload;
+     const snapshot=forImport(payload.snapshot??payload,root);
      const id=snapshot.freezeId,authorityId=payload.authorityId??id;
      const generation=payload.generation??id;
      if(typeof id!=="string"||typeof authorityId!=="string"||generation!==id||typeof payload.d1SQL!=="string")throw Error("local_import_payload");
@@ -282,6 +294,7 @@ export async function startRuntime({root,settings,hostSource,initialAgent,call=r
        if(!receipt.ready)throw Error("local_checkpoint_busy");
        frozen=true;
        const snapshot=await manage("/migration/export",{id});
+       snapshot.objects.foreground.uam=await archive.send({method:"portable"});
        const history=revisionStore.history();
        const releases=await Promise.all(history.map(async item=>({...item,source:await revisionStore.source(item.id)})));
        const payload={version:1,authorityId:imported.authorityId,previousGeneration:imported.generation,generation:id,
@@ -305,10 +318,10 @@ export async function startRuntime({root,settings,hostSource,initialAgent,call=r
        else maintenancePaused=false;
      }
    }
-   return {get runtime(){return runtime;},get loadedRevision(){return loaded;},get subscriptionBound(){return !!component;},get authority(){return imported?{id:imported.authorityId,generation:imported.generation,handedOff:!!imported.handedOff}:null;},authorityLost,revisions:revisionStore,manage,tick,importState,activate,checkpoint,
+   return {probe:()=>archive.send({method:"probe"}),get runtime(){return runtime;},get loadedRevision(){return loaded;},get subscriptionBound(){return !!component;},get authority(){return imported?{id:imported.authorityId,generation:imported.generation,handedOff:!!imported.handedOff}:null;},authorityLost,revisions:revisionStore,manage,tick,importState,activate,checkpoint,
      importMemory:async sql=>importD1(await database(),sql),exportMemory:async()=>exportD1(await database()),
-     async close(){clearInterval(timer);await maintenanceWork;await worldWork;await runtime.dispose();await publicOutbound?.close();await revisionStore.close();await component?.close();await unlock();}};
- }catch(error){clearInterval(timer);await runtime?.dispose();await publicOutbound?.close();await revisionStore?.close();await component?.close();await unlock();throw error;}
+     async close(){clearInterval(timer);await maintenanceWork;await worldWork;await runtime.dispose();await archive.close();await publicOutbound?.close();await revisionStore.close();await component?.close();await unlock();}};
+ }catch(error){clearInterval(timer);await runtime?.dispose();await archive?.close();await publicOutbound?.close();await revisionStore?.close();await component?.close();await unlock();throw error;}
 }
 
 export async function loadRelease(root){
@@ -317,6 +330,11 @@ export async function loadRelease(root){
 }
 
 export async function buildRelease(){
+  const hostSource=await readFile(new URL('./uam/host.mjs',import.meta.url),'utf8'),initialAgent=await readFile(new URL('./uam/agent.mjs',import.meta.url),'utf8')
+  if(digest(hostSource)!=='09e630a7392f1d9f315837546d17c65407ca7b71e0c1f996660c46164e700103'||digest(initialAgent)!=='2d4e2c56a15dc1c0589f623127a841c7e989d79fed364ad3f72a0b0af38f368e')throw Error('candidate_digest')
+  return {hostSource,initialAgent}
+ }
+ async function buildBaseRelease(){
  return {hostSource:await buildRuntimeSource(fileURLToPath(new URL("../src/free_host.mjs",import.meta.url))),
    initialAgent:await buildRuntimeSource(fileURLToPath(new URL("../src/agent.mjs",import.meta.url)))};
 }

@@ -42,6 +42,7 @@ export async function controlServer(root,token,runner){
    if(operation){respond({ok:false,error:"control_busy"});return;}
    operation=(async()=>{
      switch(command.op){
+     case "archive-probe":return runner.probe();
      case "status":{
        const [migration,core,memory]=await Promise.all([runner.manage("/migration/status"),runner.manage("/core-status").catch(()=>null),
          runner.manage("/memory-status").catch(()=>null)]);

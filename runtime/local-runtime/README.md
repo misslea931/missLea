@@ -1,5 +1,7 @@
 # Owner-local runtime
 
+**UAM 1, 27 December 2026.** Read the [production memory and recovery contract](AUTOBIOGRAPHICAL-MEMORY.md) first. Use the UAM runner for checkpoints and recovery. Archive capture is automatic. Reflection is voluntary.
+
 This runner hosts the existing Miss Lea Host and replaceable Agent in Workerd on an owner-controlled Windows installation. The existing remote vault retains provider credentials, browser custody, tool grants and free inference services. The Cloudflare Host holds the ingress queue and generation lease after the transfer. Canonical decision state, SQLite storage, memory, Dreaming and alarms reside in the local Host. The SIWC component is optional and its credentials remain in its Windows profile.
 
 See the [portable living state contract](../../docs/portable-runtime.md) for the transfer protocol and [subscription cognition](../../docs/subscription-cognition.md) for provider admission.
@@ -70,3 +72,5 @@ The Windows machine-custody upgrade utility uses the existing protected Host cre
 The offline install is protected by the same runtime lock as startup. It records an exclusive private rollback journal in `release/owner-upgrades/<freeze-id>` and keeps the original initial Agent bundle and earlier Agent revisions. If the readback or startup fails while the runtime is still frozen, stop the new application and run `node local-runtime/owner-upgrade.mjs rollback <instance> <freeze-id>`. Restart the preceding application, compare frozen state again and thaw the same marker. Rollback restores the previous Host, encrypted settings and Agent revision pointer. It should be performed before thaw, while the verified state and authority are still unchanged.
 
 Run `node --test test/local-runtime.mjs` for offline regression checks including persistence, D1 transfer, generation rotation, previous-source fencing, free provider RPC and code restoration.
+ 
+See [decision routing and live acceptance](ROUTING-AND-ACCEPTANCE.md) for the observed primary model, billing path, recovery and post-upgrade reversal test.

@@ -82,6 +82,10 @@ export async function requestDecision(accessToken, {system, context, model=astra
       input:[{role:"user",content:context}], store:false, stream:true})
   });
   await ensureOk(response);
+  return readDecision(response,{model,effort,consultation});
+}
+
+export async function readDecision(response,{model,effort,consultation}) {
   // SIWC can return valid SSE without the expected media-type header. Require framed events and a complete response.
   for await (const event of events(response)) {
     if (event.type === "response.failed" || event.type === "error") {

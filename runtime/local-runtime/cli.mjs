@@ -1,3 +1,4 @@
+import {attachArchive} from "./uam/service/archive.mjs";
 import {mkdir,readFile,writeFile,access} from "node:fs/promises";
 import {resolve,join} from "node:path";
 import {buildRelease,defaultRoot,loadRelease,startRuntime,validateSettings} from "./runner.mjs";
@@ -45,6 +46,7 @@ async function prepareCheckpoint(payload,machine){
     !Array.isArray(revisions?.history)||!revisions.history.every(item=>digest(item.source)===item.id&&Number.isSafeInteger(item.at))||
     !revisions.history.some(item=>item.id===revisions.active)||
     revisions.previous!==null&&!revisions.history.some(item=>item.id===revisions.previous))throw Error("checkpoint_release_digest");
+ attachArchive(root,payload.snapshot);
  await installRelease(payload.hostSource,payload.initialAgent);
  const directory=join(root,"release","agent-revisions");
  await mkdir(directory,{recursive:true});
@@ -69,7 +71,7 @@ async function main(){
    const profile=await openWindowsProfile();
    try{await profile.convertToMachine();return info({converted:true,scope:profile.scope});}finally{await profile.close();}
  }
- if(!["run","status","import","activate","checkpoint","handoff","rollback-agent"].includes(command))throw Error("local_runtime_command");
+ if(!["run","archive-probe","status","import","activate","checkpoint","handoff","rollback-agent"].includes(command))throw Error("local_runtime_command");
  const settings=await loadSettings();
  if(command==="run"){
    const runner=await startRuntime({root,settings,...await loadRelease(root),log});
