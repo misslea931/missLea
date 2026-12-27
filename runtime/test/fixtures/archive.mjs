@@ -26,6 +26,16 @@ export function syntheticArchive(wake=1){
 }
 
 export function prepareArchive(root,snapshot={objects:{foreground:{}}},wake=1){
+  // The legacy cloud fixture has no UAM delivery queue. Model an empty
+  // queue on both non-trace FirstDemo objects, in snapshot table order.
+  for(const name of ['foreground','mail']){
+    const tables=snapshot.objects[name]?.sql;
+    if(!tables||tables.some(table=>table.name==='lm_pending'))continue;
+    const index=tables.findIndex(table=>table.name>'lm_pending');
+    tables.splice(index<0?tables.length:index,0,{
+      name:'lm_pending',columns:['serial','kind','wake','body'],rows:[]
+    });
+  }
   snapshot.objects.foreground.uam??=syntheticArchive(wake);
   attachArchive(root,snapshot);
   return snapshot;
