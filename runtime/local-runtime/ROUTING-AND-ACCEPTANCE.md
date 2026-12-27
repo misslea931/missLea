@@ -8,7 +8,7 @@ The deployed Agent's readModelRoutes reads the owner-side models configuration. 
 
 The Agent may inspect the existing catalog. Its model select operation validates a model and effort against that catalog and stores a one-entry list. The configuration interface can also store ordered alternatives and a dreaming preference. A confirmed change includes readback and applies at the next decision. Reset removes the list. During voluntary reflection a route marked dreaming is preferred when available. Model consultation is separate from changing the primary route.
 
-Subscription-only is a routing namespace on this installation. The existing OpenAI adapter exposes openai-api/gpt-6-luna through the same provider label as SIWC. That route uses API credits. An enabled subscription binding alone cannot establish the billing source. The migration kept the profile, model configuration and autonomy intact. The optional API profile is kept outside the portable checkpoint. Reattach it through existing owner custody when recovering to a new device.
+Subscription-only is a routing namespace on this installation. The OpenAI adapter exposes openai-api/ routes through the same provider label as SIWC. These routes use API credits. An enabled subscription binding alone cannot establish the billing source. The migration kept the profile, model configuration and autonomy intact. The optional API profile is kept outside the portable checkpoint. Reattach it through existing owner custody when recovering to a new device.
 
 ## Confirmed observations
 
