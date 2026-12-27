@@ -1,5 +1,5 @@
 import {day,horizons,lifetime} from "./memory-view.mjs";
-import {maintainExperience} from "./experience.mjs";
+import {maintainExperience} from "./experience-maintenance.mjs";
 const kinds=["experience","fact","skill","belief","goal","value","interpretation"];
 const scopes={minimal:{cap:4,preview:420},ordinary:{cap:8,preview:640},deep:{cap:20,preview:1000}};
 const edgeTypes=["related","supports","contradicts","derived_from"];
