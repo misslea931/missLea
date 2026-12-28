@@ -91,7 +91,8 @@ export async function startRuntime({root,settings,hostSource,initialAgent,call=r
  let archive,runtime,component,revisionStore,timer,maintenanceWork,publicOutbound;
  try{
    if(!outbound){publicOutbound=createPublicOutbound();outbound=publicOutbound.handler;}
-   if(digest(hostSource)!==settings.hostSha256||digest(initialAgent)!==settings.agentSha256)throw Error("local_release_digest");
+   const startupHost=digest(hostSource),startupAgent=digest(initialAgent);
+   if(startupHost!==settings.hostSha256||startupAgent!==settings.agentSha256)throw Error("local_release_digest");
    const authorityPath=join(root,"migration.json");
    let imported;
    try{imported=JSON.parse(await readFile(authorityPath,"utf8"));}catch(error){if(error.code!=="ENOENT")throw error;}
