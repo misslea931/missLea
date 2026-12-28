@@ -1,4 +1,5 @@
 import {openArchive,forImport} from "./uam/service/archive.mjs";
+import {componentInventory} from "./component-inventory.mjs";
 import {createRequire} from "node:module";
 import {createHash,randomUUID} from "node:crypto";
 import {readFile,mkdir,realpath,statfs} from "node:fs/promises";
