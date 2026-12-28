@@ -1,4 +1,5 @@
 import {openArchive,forImport} from "./uam/service/archive.mjs";
+import {componentInventory} from "./component-inventory.mjs";
 import {createRequire} from "node:module";
 import {createHash,randomUUID} from "node:crypto";
 import {readFile,mkdir,realpath,statfs} from "node:fs/promises";
@@ -90,7 +91,8 @@ export async function startRuntime({root,settings,hostSource,initialAgent,call=r
  let archive,runtime,component,revisionStore,timer,maintenanceWork,publicOutbound;
  try{
    if(!outbound){publicOutbound=createPublicOutbound();outbound=publicOutbound.handler;}
-   if(digest(hostSource)!==settings.hostSha256||digest(initialAgent)!==settings.agentSha256)throw Error("local_release_digest");
+   const startupHost=digest(hostSource),startupAgent=digest(initialAgent);
+   if(startupHost!==settings.hostSha256||startupAgent!==settings.agentSha256)throw Error("local_release_digest");
    const authorityPath=join(root,"migration.json");
    let imported;
    try{imported=JSON.parse(await readFile(authorityPath,"utf8"));}catch(error){if(error.code!=="ENOENT")throw error;}
@@ -318,7 +320,13 @@ export async function startRuntime({root,settings,hostSource,initialAgent,call=r
        else maintenancePaused=false;
      }
    }
-   return {probe:()=>archive.send({method:"probe"}),get runtime(){return runtime;},get loadedRevision(){return loaded;},get subscriptionBound(){return !!component;},get authority(){return imported?{id:imported.authorityId,generation:imported.generation,handedOff:!!imported.handedOff}:null;},authorityLost,revisions:revisionStore,manage,tick,importState,activate,checkpoint,
+   return {probe:()=>archive.send({method:"probe"}),get runtime(){return runtime;},get loadedRevision(){return loaded;},
+     get inventory(){
+       return componentInventory({components:{
+         host:{loaded:startupHost,packaged:startupHost},
+         agent:{selected:revisionStore.active,loaded,packaged:startupAgent}
+       }});
+     },get subscriptionBound(){return !!component;},get authority(){return imported?{id:imported.authorityId,generation:imported.generation,handedOff:!!imported.handedOff}:null;},authorityLost,revisions:revisionStore,manage,tick,importState,activate,checkpoint,
      importMemory:async sql=>importD1(await database(),sql),exportMemory:async()=>exportD1(await database()),
      async close(){clearInterval(timer);await maintenanceWork;await worldWork;await runtime.dispose();await archive.close();await publicOutbound?.close();await revisionStore.close();await component?.close();await unlock();}};
  }catch(error){clearInterval(timer);await runtime?.dispose();await archive?.close();await publicOutbound?.close();await revisionStore?.close();await component?.close();await unlock();throw error;}
