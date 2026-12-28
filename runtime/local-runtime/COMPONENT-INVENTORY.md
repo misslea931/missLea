@@ -19,6 +19,16 @@ The optional top-level `archiveTest: {writer, reader, result}` applies only to t
 
 ## Boundaries
 
-Supply trusted plain data containing only the necessary evidence. Do not pass runtime settings, credentials, database rows or private paths. The report is not an attestation, a deployment gate or a recovery procedure. No production collector or runtime binding is introduced here.
+Supply trusted plain data containing only the necessary evidence. Do not pass runtime settings, credentials, database rows or private paths. The report is not an attestation, a deployment gate or a recovery procedure. The projection itself introduces no runtime bindings.
+
+## Local runner evidence
+
+The authenticated local control `status` operation includes an `inventory` snapshot. The runner retains the Host and initial Agent digests verified against settings at startup. These are the packaged artifacts for this process, not a fresh inspection of files on disk. The Host uses the verified startup source throughout the process lifetime.
+
+The Agent selection comes from the revision store. Its loaded digest is the revision tracked by the runner after startup or successful activation. A newly selected revision may differ from both the loaded and packaged revisions until an idle activation boundary. Reading status does not activate a revision.
+
+The runner supplies no independent observed artifact digests, adapter or Archive revisions, behavior test results or Archive compatibility verdicts. Those fields remain null or unknown. A configured binding is not evidence that a component passed a behavior test. The inventory adds no public endpoint and contains no settings, credentials, source text or filesystem paths.
+
+Run `node --test test/local-runtime.mjs` from the runtime directory to exercise the authenticated control operation and pending Agent selection in an isolated Workerd fixture.
 
 Run the synthetic tests from the runtime directory with `node --test test/component-inventory.mjs`.

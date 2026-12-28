@@ -75,6 +75,51 @@ test("portable Workerd boots original host and agent, preserves D1 across restar
  let first=await start(directory);
  try{
    assert.equal((await first.manage("/migration/status")).active,false);
+   const {controlRequest,controlServer}=await import('../local-runtime/control.mjs');
+   const original=digest(source.initialAgent);
+   const inventory=first.inventory;
+   assert.equal(inventory.components.host.loaded,digest(source.hostSource));
+   assert.equal(inventory.components.host.packagedVsLoaded,'match');
+   assert.equal(inventory.components.agent.loaded,original);
+   assert.equal(inventory.components.agent.selectedVsLoaded,'match');
+   assert.equal(inventory.components.agent.behavior,'unknown');
+   assert.equal(inventory.components.subscriptionAdapter.loaded,null);
+   assert.equal(inventory.components.apiAdapter.loaded,null);
+   assert.equal(inventory.archiveCompatibility,'unknown');
+   const candidate=await first.revisions.publish(source.initialAgent+'\n// Pending fixture revision\n',validateAgent);
+   assert.notEqual(candidate,original);
+   const closeControl=await controlServer(directory,settings.bindings.DEMO_ADMIN_TOKEN,first);
+   try{
+     await assert.rejects(controlRequest(directory,'incorrect',{op:'status'}),/control_authorization/);
+     const status=await controlRequest(directory,settings.bindings.DEMO_ADMIN_TOKEN,{op:'status'});
+     assert.deepEqual(status.inventory,first.inventory);
+     assert.equal(status.inventory.components.agent.selected,candidate);
+     assert.equal(status.inventory.components.agent.loaded,original);
+     assert.equal(status.inventory.components.agent.packaged,original);
+     assert.equal(status.inventory.components.agent.selectedVsLoaded,'different');
+     assert.equal(status.inventory.components.agent.packagedVsLoaded,'match');
+     assert.equal(status.inventory.components.agent.behavior,'unknown');
+     assert.equal(status.inventory.archiveCompatibility,'unknown');
+   }finally{await closeControl();}
+   // Restart loads the persisted selection without changing the packaged Agent.
+   await first.close();first=null;
+   first=await start(directory);
+   const activated=first.inventory.components.agent;
+   assert.equal(activated.selected,candidate);
+   assert.equal(activated.loaded,candidate);
+   assert.equal(activated.packaged,original);
+   assert.equal(activated.selectedVsLoaded,'match');
+   assert.equal(activated.packagedVsLoaded,'different');
+   assert.equal(activated.behavior,'unknown');
+   assert.equal(first.inventory.components.host.loaded,digest(source.hostSource));
+   await first.revisions.restore(original);
+   const pendingRollback=first.inventory.components.agent;
+   assert.equal(pendingRollback.selected,original);
+   assert.equal(pendingRollback.loaded,candidate);
+   assert.equal(pendingRollback.selectedVsLoaded,'different');
+   await first.close();first=null;
+   first=await start(directory);
+   assert.deepEqual(first.inventory,inventory);
    assert.equal((await first.manage("/core-wake-preview",{})).ready,true);
    assert.equal(calls.at(-1).op,"tools");
    await first.importMemory("CREATE TABLE living_memory(seq INTEGER PRIMARY KEY AUTOINCREMENT,content TEXT);\n"+
