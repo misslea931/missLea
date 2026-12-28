@@ -320,7 +320,13 @@ export async function startRuntime({root,settings,hostSource,initialAgent,call=r
        else maintenancePaused=false;
      }
    }
-   return {probe:()=>archive.send({method:"probe"}),get runtime(){return runtime;},get loadedRevision(){return loaded;},get subscriptionBound(){return !!component;},get authority(){return imported?{id:imported.authorityId,generation:imported.generation,handedOff:!!imported.handedOff}:null;},authorityLost,revisions:revisionStore,manage,tick,importState,activate,checkpoint,
+   return {probe:()=>archive.send({method:"probe"}),get runtime(){return runtime;},get loadedRevision(){return loaded;},
+     get inventory(){
+       return componentInventory({components:{
+         host:{loaded:startupHost,packaged:startupHost},
+         agent:{selected:revisionStore.active,loaded,packaged:startupAgent}
+       }});
+     },get subscriptionBound(){return !!component;},get authority(){return imported?{id:imported.authorityId,generation:imported.generation,handedOff:!!imported.handedOff}:null;},authorityLost,revisions:revisionStore,manage,tick,importState,activate,checkpoint,
      importMemory:async sql=>importD1(await database(),sql),exportMemory:async()=>exportD1(await database()),
      async close(){clearInterval(timer);await maintenanceWork;await worldWork;await runtime.dispose();await archive.close();await publicOutbound?.close();await revisionStore.close();await component?.close();await unlock();}};
  }catch(error){clearInterval(timer);await runtime?.dispose();await archive?.close();await publicOutbound?.close();await revisionStore?.close();await component?.close();await unlock();throw error;}
